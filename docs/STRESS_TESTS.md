@@ -8,7 +8,7 @@ import ComparisonBarChart from '@site/src/components/ComparisonBarChart';
 # Stress tests
 
 :::info Automated results
-Generated 2026-11-22 10:13 UTC from commit `e50626e1b416`. See the [GitHub Actions run](https://github.com/thomhurst/Respire/actions/runs/45007468916) for logs, JSON results, and downloadable artifacts.
+Generated 2026-11-29 10:39 UTC from commit `1a796545811b`. See the [GitHub Actions run](https://github.com/thomhurst/Respire/actions/runs/46249621359) for logs, JSON results, and downloadable artifacts.
 :::
 
 3 min measured (+10s warmup) per scenario/client pass, 50 concurrent workers, 1,024 B values, .NET 11.0.0, Ubuntu 26.04.1 LTS.
@@ -19,17 +19,17 @@ Generated 2026-11-22 10:13 UTC from commit `e50626e1b416`. See the [GitHub Actio
   title="Sustained throughput"
   description="Operations per second. Longer bars are better."
   format="integer"
-  data={[{"label":"ping","other":231337,"respire":350146},{"label":"get","other":164998,"respire":283948},{"label":"set","other":183784,"respire":250262},{"label":"incr","other":204155,"respire":317857},{"label":"hash","other":81440,"respire":133996},{"label":"list","other":82030,"respire":119142},{"label":"mixed","other":169388,"respire":251928}]}
+  data={[{"label":"ping","other":219392,"respire":284373},{"label":"get","other":147678,"respire":225912},{"label":"set","other":158361,"respire":214855},{"label":"incr","other":191567,"respire":260103},{"label":"hash","other":74627,"respire":105198},{"label":"list","other":75252,"respire":93889},{"label":"mixed","other":144900,"respire":208737}]}
 />
 | Scenario | StackExchange.Redis ops/s | Respire ops/s | Respire / StackExchange |
 |---|---:|---:|---:|
-| ping | 231,337 | 350,146 | 1.51x |
-| get | 164,998 | 283,948 | 1.72x |
-| set | 183,784 | 250,262 | 1.36x |
-| incr | 204,155 | 317,857 | 1.56x |
-| hash | 81,440 | 133,996 | 1.65x |
-| list | 82,030 | 119,142 | 1.45x |
-| mixed | 169,388 | 251,928 | 1.49x |
+| ping | 219,392 | 284,373 | 1.30x |
+| get | 147,678 | 225,912 | 1.53x |
+| set | 158,361 | 214,855 | 1.36x |
+| incr | 191,567 | 260,103 | 1.36x |
+| hash | 74,627 | 105,198 | 1.41x |
+| list | 75,252 | 93,889 | 1.25x |
+| mixed | 144,900 | 208,737 | 1.44x |
 
 A ratio above 1.00x means Respire sustained more operations per second.
 
@@ -37,20 +37,20 @@ A ratio above 1.00x means Respire sustained more operations per second.
 
 | Scenario | Client | Ops/s | p50 ms | p95 ms | p99 ms | p99.9 ms | Max ms | Errors | Alloc/op | Gen0/1/2 | GC pause s | CPU µs/op | Drift % | Status |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| ping | StackExchange.Redis | 231,337 | 0.180 | 0.490 | 0.630 | 1.500 | 5.0 | 0 | 502 B | 1254/628/2 | 1.40 | 6.2 | +1.4 | OK |
-| ping | Respire | 350,146 | 0.130 | 0.300 | 0.510 | 0.650 | 4.3 | 0 | 184 B | 698/18/1 | 0.32 | 4.6 | +7.6 | OK |
-| get | StackExchange.Redis | 164,998 | 0.270 | 0.610 | 0.780 | 1.450 | 6.3 | 0 | 3.61 KB | 6768/1758/2 | 2.84 | 9.0 | -9.4 | OK |
-| get | Respire | 283,948 | 0.160 | 0.350 | 0.540 | 0.730 | 6.2 | 0 | 2.20 KB | 6965/19/2 | 2.19 | 5.8 | -0.1 | OK |
-| set | StackExchange.Redis | 183,784 | 0.240 | 0.560 | 0.680 | 1.370 | 6.0 | 0 | 510 B | 1014/336/2 | 0.98 | 8.2 | -4.0 | OK |
-| set | Respire | 250,262 | 0.170 | 0.460 | 0.600 | 0.850 | 6.1 | 0 | 184 B | 500/18/2 | 0.24 | 5.9 | +2.7 | OK |
-| incr | StackExchange.Redis | 204,155 | 0.210 | 0.520 | 0.630 | 1.530 | 6.3 | 0 | 551 B | 1216/407/2 | 1.05 | 7.4 | +0.2 | OK |
-| incr | Respire | 317,857 | 0.140 | 0.330 | 0.520 | 0.670 | 4.8 | 0 | 184 B | 635/18/2 | 0.30 | 5.3 | -5.3 | OK |
-| hash | StackExchange.Redis | 81,440 | 0.590 | 0.920 | 1.310 | 2.300 | 10.6 | 0 | 3.97 KB | 3711/947/2 | 2.22 | 17.8 | -1.1 | OK |
-| hash | Respire | 133,996 | 0.330 | 0.700 | 0.810 | 1.170 | 5.8 | 0 | 2.28 KB | 3435/364/2 | 1.33 | 10.7 | -1.5 | OK |
-| list | StackExchange.Redis | 82,030 | 0.600 | 0.900 | 1.270 | 2.140 | 8.6 | 0 | 3.93 KB | 3691/925/1 | 2.17 | 17.8 | -3.6 | OK |
-| list | Respire | 119,142 | 0.380 | 0.720 | 0.860 | 1.310 | 6.6 | 0 | 2.31 KB | 3090/468/1 | 1.17 | 12.8 | +6.8 | OK |
-| mixed | StackExchange.Redis | 169,388 | 0.260 | 0.590 | 0.750 | 1.280 | 8.1 | 0 | 2.70 KB | 5261/1557/2 | 2.57 | 9.3 | -7.3 | OK |
-| mixed | Respire | 251,928 | 0.180 | 0.400 | 0.600 | 0.840 | 6.3 | 0 | 1.62 KB | 4544/426/2 | 2.02 | 6.3 | -2.7 | OK |
+| ping | StackExchange.Redis | 219,392 | 0.210 | 0.430 | 0.650 | 1.370 | 16.8 | 0 | 504 B | 1194/597/2 | 2.04 | 7.4 | +1.7 | OK |
+| ping | Respire | 284,373 | 0.170 | 0.260 | 0.440 | 0.710 | 3.9 | 0 | 184 B | 568/18/1 | 0.26 | 5.5 | -0.3 | OK |
+| get | StackExchange.Redis | 147,678 | 0.320 | 0.610 | 0.860 | 1.360 | 5.1 | 0 | 3.61 KB | 6120/1314/2 | 3.51 | 11.1 | -0.9 | OK |
+| get | Respire | 225,912 | 0.220 | 0.310 | 0.560 | 0.770 | 5.7 | 0 | 2.20 KB | 5552/19/2 | 2.33 | 6.4 | -2.0 | OK |
+| set | StackExchange.Redis | 158,361 | 0.290 | 0.610 | 0.820 | 1.210 | 11.4 | 0 | 512 B | 876/294/2 | 1.37 | 9.2 | +4.4 | OK |
+| set | Respire | 214,855 | 0.220 | 0.420 | 0.640 | 0.830 | 3.9 | 0 | 184 B | 430/18/2 | 0.22 | 6.8 | -1.1 | OK |
+| incr | StackExchange.Redis | 191,567 | 0.250 | 0.480 | 0.700 | 0.960 | 6.1 | 0 | 553 B | 1146/384/2 | 1.49 | 8.1 | +3.9 | OK |
+| incr | Respire | 260,103 | 0.190 | 0.270 | 0.440 | 0.720 | 4.1 | 0 | 184 B | 520/19/2 | 0.27 | 5.8 | +0.5 | OK |
+| hash | StackExchange.Redis | 74,627 | 0.640 | 1.020 | 1.360 | 2.250 | 7.5 | 0 | 3.97 KB | 3445/842/2 | 3.06 | 20.6 | -4.5 | OK |
+| hash | Respire | 105,198 | 0.470 | 0.650 | 0.910 | 1.170 | 4.3 | 0 | 2.28 KB | 2707/300/2 | 1.19 | 14.0 | -1.1 | OK |
+| list | StackExchange.Redis | 75,252 | 0.640 | 1.000 | 1.280 | 1.970 | 5.9 | 0 | 3.93 KB | 3437/976/1 | 2.60 | 20.6 | +2.4 | OK |
+| list | Respire | 93,889 | 0.520 | 0.790 | 1.010 | 1.350 | 4.7 | 0 | 2.31 KB | 2446/388/1 | 1.14 | 15.5 | -1.3 | OK |
+| mixed | StackExchange.Redis | 144,900 | 0.320 | 0.630 | 0.870 | 1.440 | 5.4 | 0 | 2.70 KB | 4542/1356/2 | 2.99 | 10.8 | -2.1 | OK |
+| mixed | Respire | 208,737 | 0.240 | 0.330 | 0.550 | 0.800 | 4.9 | 0 | 1.62 KB | 3777/180/2 | 1.71 | 7.0 | +0.5 | OK |
 
 ## Notes
 
