@@ -13,7 +13,6 @@ namespace Respire.Tests.Networking;
 
 // Each case owns isolated fake endpoints and a client to exercise routing and connection lifetimes.
 #pragma warning disable RESP010
-[ParallelLimiter<TimingSensitive>]
 public class ReadEndpointRoutingTests
 {
     private static readonly byte[] PrimaryRole = "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n"u8.ToArray();
@@ -1092,8 +1091,6 @@ public class ReadEndpointRoutingTests
     [Arguments(false, 1000)]
     [Arguments(false, 30000)]
     [Arguments(true, null)]
-    // Short real-time budgets must run apart from allocating Cluster wire fixtures.
-    [NotInParallel]
     public async Task FunctionPropagationHonorsBudgetAndCallerCancellation(bool cancel, int? timeoutMilliseconds)
     {
         const string source = "#!lua name=readlib\nredis.register_function{function_name='readfn', callback=function() return 1 end, flags={'no-writes'}}";

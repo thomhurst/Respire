@@ -209,6 +209,7 @@ public partial class ReplicaRedirectTests
         await Assert.That(target.CommandsSeen).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test, NotInParallel]
     [Arguments(false)]
     [Arguments(true)]

@@ -166,7 +166,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task DisposalRetriesFinitePermitAfterReleaseFailure()
     {
         var evals = 0;
@@ -287,7 +286,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task RenewalErrorReplyKeepsDisposalCleanupPastOldExpiry()
     {
         var evals = 0;
@@ -390,7 +388,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task CancellationWhileWaitingForRenewalGateLeavesPermitUsable()
     {
         var evalCount = 0;
@@ -436,7 +433,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task UncertainRenewalRefusesLaterRenewals()
     {
         await using var server = new FakeRespServer(
@@ -469,7 +465,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task ElapsedConfirmedRenewalUpdatesLocalExpiryWhenCleanupFails()
     {
         await using var server = new FakeRespServer(
@@ -492,7 +487,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task ShorteningRenewalBoundsLocalValidityWhileReplyIsDelayed()
     {
         await using var server = new FakeRespServer(
@@ -526,7 +520,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task ShorteningRenewalDoesNotClampWhileWaitingForInflightCapacity()
     {
         await using var server = new FakeRespServer(":1\r\n"u8.ToArray())
@@ -583,7 +576,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task RedirectedShorteningRenewalUsesFinalSendTimestamp()
     {
         var renewalSha = RespireSemaphore.RenewScript.Sha1;
@@ -650,7 +642,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task DisposalRetriesFailedLateRenewalReleasePastConservativeExpiry()
     {
         var evals = 0;
@@ -722,7 +713,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task UnansweredFenceDoesNotDelayCanceledAcquisition()
     {
         static bool IsFence(string command)
@@ -787,7 +777,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task FenceRejectionIsRetriedBeforeCleanup()
     {
         static bool IsFence(string command)
@@ -849,7 +838,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task UncertainAcquisitionCleanupHasIndependentBound()
     {
         await using var server = new FakeRespServer(3, ":1\r\n"u8.ToArray())
@@ -1001,7 +989,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task WaitForInflightCapacityDoesNotCountAgainstAcquisitionExpiry()
     {
         // The first reply answers a blocker command late. With one in-flight slot, the acquire waits
@@ -1041,7 +1028,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task DisposalCleanupOutlivesTheOldExpiryWhileARenewalIsPending()
     {
         var evalCount = 0;
@@ -1097,7 +1083,6 @@ public class SemaphoreWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task DisposalReleasesPermitWithoutWaitingForBusyRenewal()
     {
         var renewalStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -9,7 +9,6 @@ namespace Respire.Streaming.Tests;
 public class RecurringJobClusterTests
 {
     [Test]
-    [NotInParallel]
     public async Task PrefixedSchedulesCommitAndRemoveInARealCluster()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()

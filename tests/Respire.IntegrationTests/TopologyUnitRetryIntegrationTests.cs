@@ -11,7 +11,6 @@ namespace Respire.IntegrationTests;
 // Whole-unit retries across real topology changes. The executed unit's reply is lost while
 // Sentinel promotes a replica or a Cluster slot moves, and nodes are then read directly.
 [Category(TestCategories.ProtocolIndependent)]
-[NotInParallel]
 public class TopologyUnitRetryIntegrationTests
 {
     [Test]

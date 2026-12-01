@@ -10,13 +10,12 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the child-process probe needs no isolation.
 public class ConnectionMetricCleanupTests
 {
     private const string QueuedSelectionProbe = "RESPIRE_TEST_METRIC_QUEUED_SELECTION";
 
     [Test]
-    [NotInParallel(TestConstraints.IsolatedProbe)]
     public async Task QueuedLifecycleDeliveryRetainsEventTimeGroupSelection()
     {
         // Constrain only a fresh child process, never the parallel test runner.
@@ -137,6 +136,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task BlockedLifecycleDeliveriesAreBoundedAndResumeAfterDrain()
     {
@@ -191,6 +191,7 @@ public class ConnectionMetricCleanupTests
         await Assert.That(ConnectionTelemetry.DroppedMeasurements - droppedBefore).IsEqualTo(193L);
     }
 
+    [NotInParallel]
     [Test]
     public async Task BlockedPoolListenersDoNotSerializeOtherPoolDelivery()
     {
@@ -262,6 +263,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task ThrowingLifecycleListenersReleaseDeliveryCapacity()
     {
@@ -310,6 +312,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("db.client.connection.create_time")]
     [Arguments("db.client.connection.wait_time")]
@@ -345,6 +348,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task HandoffListenerRunsAfterRetirementCacheFence()
     {
@@ -370,6 +374,7 @@ public class ConnectionMetricCleanupTests
         finally { listener.Release(); }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -429,6 +434,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task CloseListenerCannotStopPoolCleanupAtFirstIdleSocket()
     {
@@ -459,6 +465,7 @@ public class ConnectionMetricCleanupTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task IdleRetirementReturnsAndCompletesWhileCloseListenerBlocks()
     {

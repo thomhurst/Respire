@@ -11,7 +11,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[ParallelLimiter<TimingSensitive>]
 public class ClusterScanTests
 {
     [Test]
@@ -212,7 +211,7 @@ public class ClusterScanTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Configures process-wide metric groups (MetricConfigurationScope).
     [Arguments(false)]
     [Arguments(true)]
     public async Task EnumerableBacksOffUntilMigrationSettlesOrCallerCancels(bool cancel)
@@ -267,7 +266,7 @@ public class ClusterScanTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Configures process-wide metric groups (MetricConfigurationScope).
     [Arguments(false)]
     [Arguments(true)]
     public async Task EnumerableCancellationBetweenKeysCountsOnce(bool abandon)
@@ -705,8 +704,6 @@ public class ClusterScanTests
         => AssertRetirementPreservesAcceptedPagesAsync(modern: true);
 
     [Test]
-    // This test supplies its own bounded load; avoid multiplying the runner's concurrency.
-    [NotInParallel]
     public Task ModernPageRetirementPreservesAcceptedRepliesUnderConcurrentLoad()
         => Task.WhenAll(Enumerable.Range(0, 8).Select(_ => AssertRetirementPreservesAcceptedPagesAsync(modern: true)));
 

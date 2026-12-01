@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Asserts reuse of a specific object from the process-wide response pools.
 public class NativeResponseResetTests
 {
     [Test]

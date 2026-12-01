@@ -19,7 +19,7 @@ public class GetStringDirectPathTests
     private static extern ref InflightRing Inflight(RespireConnection connection);
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Reads process-wide telemetry state; another test's listener would change the dispatch path.
     [Arguments(false)]
     [Arguments(true)]
     public async Task GetStringAsync_UsesStringPendingSourceWhenCacheIsOff(bool viaFacet)

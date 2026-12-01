@@ -5,7 +5,6 @@ namespace Respire.IntegrationTests;
 
 [Category(TestCategories.ProtocolIndependent)]
 [ClassDataSource<SharedRedisClusterFixture>(Shared = SharedType.PerTestSession)]
-[NotInParallel(SharedRedisClusterFixture.ReshardingKey)]
 public class ClusterMultiKeyIntegrationTests(SharedRedisClusterFixture fixture)
 {
     [Test]

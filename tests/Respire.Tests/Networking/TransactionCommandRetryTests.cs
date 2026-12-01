@@ -10,7 +10,6 @@ using TUnit.Core;
 namespace Respire.Tests.Networking;
 
 // MULTI/EXEC retries resend the complete retained frame, never a subset of its members.
-[NotInParallel]
 public class TransactionCommandRetryTests
 {
     [Test]
@@ -175,6 +174,8 @@ public class TransactionCommandRetryTests
         await Assert.That(server.ReceivedCommands.Count(command => command == "INCR counter")).IsEqualTo(expectedExecs);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task ExhaustedExecMemberErrorsPublishFinalResultsAndExhaustedTelemetry()
     {
@@ -415,6 +416,8 @@ public class TransactionCommandRetryTests
         await Assert.That(execs).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -474,6 +477,8 @@ public class TransactionCommandRetryTests
         await Assert.That(categories.Distinct().ToArray()).IsEquivalentTo([nameof(RespireCommandRetryCategory.ReadOnly)]);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]

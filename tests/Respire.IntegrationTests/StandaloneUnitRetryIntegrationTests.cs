@@ -9,7 +9,6 @@ namespace Respire.IntegrationTests;
 // complete batch or MULTI/EXEC unit, then reads the stored counter with a separate client.
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.Keyed, Key = "standalone-unit-retry")]
 [Category(TestCategories.ProtocolIndependent)]
-[NotInParallel]
 public class StandaloneUnitRetryIntegrationTests(RedisTestContainer fixture)
 {
     [Test]

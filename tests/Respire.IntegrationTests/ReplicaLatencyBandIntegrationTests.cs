@@ -12,7 +12,6 @@ namespace Respire.IntegrationTests;
 public class ReplicaLatencyBandIntegrationTests
 {
     [Test]
-    [ParallelLimiter<DockerHeavy>]
     public async Task SeveralRealReplicasDistributeReadsAcrossMeasuredBand()
     {
         // One owned network namespace allows replicas to reach the primary on loopback.

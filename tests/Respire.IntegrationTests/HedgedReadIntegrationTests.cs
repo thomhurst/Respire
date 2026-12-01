@@ -10,7 +10,6 @@ namespace Respire.IntegrationTests;
 public class HedgedReadIntegrationTests
 {
     [Test]
-    [ParallelLimiter<DockerHeavy>]
     [Arguments(RespireContainerServer.Redis, false, RespireProtocol.Resp2)]
     [Arguments(RespireContainerServer.Redis, false, RespireProtocol.Resp3)]
     [Arguments(RespireContainerServer.Redis, true, RespireProtocol.Resp2)]
@@ -64,7 +63,6 @@ public class HedgedReadIntegrationTests
     }
 
     [Test]
-    [ParallelLimiter<DockerHeavy>]
     [Arguments(RespireProtocol.Resp2)]
     [Arguments(RespireProtocol.Resp3)]
     public async Task PausedClusterReplicaLosesToItsSlotPrimary(RespireProtocol protocol)

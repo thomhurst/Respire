@@ -12,7 +12,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Configures RespireMetrics and listens to the process-wide Respire meter and ActivitySource.
 public class TelemetryTests
 {
     [Test]

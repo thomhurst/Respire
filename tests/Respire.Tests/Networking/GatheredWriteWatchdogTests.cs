@@ -64,7 +64,6 @@ public sealed class GatheredWriteWatchdogTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    [ParallelLimiter<TimingSensitive>]
     public async Task IndependentWriteBoundRelaxesAndRestoresDuringMaintenance(bool completeWindow)
     {
         var reads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

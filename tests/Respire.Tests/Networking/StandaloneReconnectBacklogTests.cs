@@ -71,6 +71,7 @@ public class StandaloneReconnectBacklogTests
         await Assert.That(fixture.Server.ReceivedCommands.Contains("GET unsent")).IsFalse();
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [Arguments("string")]
@@ -95,6 +96,7 @@ public class StandaloneReconnectBacklogTests
             .IsEquivalentTo(new[] { "GET first", "SET second value" }, CollectionOrdering.Matching);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     public async Task TracedReadCancellationReleasesBacklogCapacity()
@@ -115,6 +117,7 @@ public class StandaloneReconnectBacklogTests
             .IsEquivalentTo(new[] { "GET next" }, CollectionOrdering.Matching);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     public async Task TracedReadWaitTimeoutReportsConnecting()
@@ -335,7 +338,6 @@ public class StandaloneReconnectBacklogTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments("string")]
     [Arguments("raw")]
     [Arguments("fire-and-forget")]
@@ -480,7 +482,6 @@ public class StandaloneReconnectBacklogTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(false, true)]
     [Arguments(true, false)]

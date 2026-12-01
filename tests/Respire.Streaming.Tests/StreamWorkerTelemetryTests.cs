@@ -12,6 +12,8 @@ namespace Respire.Streaming.Tests;
 
 public partial class StreamWorkerTests
 {
+    // Metric-only tests filter measurements by this name, so they need exclusion only from each other.
+    // Tests with unfiltered activity or meter listeners stay unkeyed [NotInParallel].
     private const string WorkerName = "telemetry-control";
     private const string Parent = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 
@@ -486,7 +488,7 @@ public partial class StreamWorkerTests
             new() { TraceParentField = "same", TraceStateField = "same" })).Throws<ArgumentException>();
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     public async Task TelemetryGroupPollReportsLagAndPendingAndStopsObservingOnShutdown()
     {
         using var metrics = new WorkerMetrics();
@@ -536,7 +538,7 @@ public partial class StreamWorkerTests
         finally { release.TrySetResult(); }
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     public async Task TelemetryUnknownLagIsAbsentRatherThanZero()
     {
         using var metrics = new WorkerMetrics();
@@ -571,7 +573,7 @@ public partial class StreamWorkerTests
         finally { gate.Release(); }
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     [Arguments(false)]
     [Arguments(true)]
     public async Task TelemetryQueryCancellationAndLateRepliesCannotPublishAfterDispose(bool expire)
@@ -664,7 +666,7 @@ public partial class StreamWorkerTests
         await Assert.That(pending.DeliveryCount).IsEqualTo(2);
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     [Arguments(false)]
     [Arguments(true)]
     public async Task TelemetryDeadLetterCountExcludesStaleAttemptsAndDeletedBodies(bool deleted)
@@ -981,7 +983,7 @@ public partial class StreamWorkerTests
         await Assert.That(fixture.State.DisposedScopes).IsEqualTo(1);
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     public async Task TelemetryDisposalSuppressesMeasurementsFromUncooperativeHandler()
     {
         using var metrics = new WorkerMetrics();
@@ -1011,7 +1013,7 @@ public partial class StreamWorkerTests
         finally { release.TrySetResult(); }
     }
 
-    [Test, NotInParallel]
+    [Test, NotInParallel(WorkerName)]
     public async Task TelemetryQueryTimeoutClearsSamplesAndDoesNotStopWorker()
     {
         using var metrics = new WorkerMetrics();

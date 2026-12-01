@@ -13,8 +13,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-// Limit concurrent scripted sockets so short watchdog and handoff deadlines have time to run.
-[ParallelLimiter<TimingSensitive>]
 public class MaintenanceNotificationTests
 {
     private static readonly byte[] Hello = "%1\r\n+proto\r\n:3\r\n"u8.ToArray();
@@ -996,7 +994,7 @@ public class MaintenanceNotificationTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Replaces the process-wide metric configuration and listens to the shared meter.
     public async Task CanceledHandshakeCloseMetricCannotRetireHealthySentinelGeneration()
     {
         using var configuration = new MetricConfigurationScope();
@@ -2369,7 +2367,6 @@ public class MaintenanceNotificationTests
     [Arguments(null)]
     [Arguments("HELLO")]
     [Arguments("CLIENT MAINT_NOTIFICATIONS")]
-    [ParallelLimiter<TimingSensitive>]
     public async Task ReceiveWatchdogRelaxesAndRestoresOnCompletion(string? delayedSetupCommand)
     {
         await using var server = Server();

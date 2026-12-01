@@ -13,6 +13,8 @@ namespace Respire.Tests.Networking;
 // endpoint acquires fresh admission there.
 public partial class TopologyCommandRetryTests
 {
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, "immediate")]
     [Arguments(false, "batch")]
@@ -42,6 +44,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(events.IsEmpty).IsTrue();
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, "immediate")]
     [Arguments(false, "batch")]
@@ -124,6 +128,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(fresh.FailureCount).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -355,6 +361,8 @@ public partial class TopologyCommandRetryTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -448,6 +456,8 @@ public partial class TopologyCommandRetryTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]

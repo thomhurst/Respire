@@ -86,7 +86,7 @@ public class ClusterRoutingSnapshotTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task SnapshotSelectionDoesNotAllocate()
     {
         await using var client = CreateClient();

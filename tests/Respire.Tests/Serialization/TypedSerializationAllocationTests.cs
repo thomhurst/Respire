@@ -9,6 +9,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Serialization;
 
+// Allocation measurement uses the process-wide no-GC region.
 [NotInParallel]
 public class TypedSerializationAllocationTests
 {

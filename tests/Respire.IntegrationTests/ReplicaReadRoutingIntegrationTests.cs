@@ -160,7 +160,6 @@ public class ReplicaReadRoutingIntegrationTests(SharedReplicaTopologies topologi
     }
 
     [Test]
-    [ParallelLimiter<DockerHeavy>]
     [Arguments(RespireContainerServer.Redis)]
     [Arguments(RespireContainerServer.Valkey)]
     public async Task PrimaryPreferredUsesReplicaOnlyWhenPrimaryIsUnavailable(RespireContainerServer server)
@@ -185,7 +184,6 @@ public class ReplicaReadRoutingIntegrationTests(SharedReplicaTopologies topologi
     }
 
     [Test]
-    [ParallelLimiter<DockerHeavy>]
     [Arguments(RespireContainerServer.Redis)]
     [Arguments(RespireContainerServer.Valkey)]
     public async Task ReplicaPreferredFallsBackToPrimaryButReplicaPolicyStaysStrict(RespireContainerServer server)

@@ -14,7 +14,6 @@ namespace Respire.Caching.Hybrid.Tests;
 public class RespireHybridCacheTrackingFailureTests
 {
     [Test]
-    [NotInParallel]
     public async Task CancelledCallerDoesNotLeaveTrackingDisconnectUnobserved()
     {
         var unobserved = new ConcurrentBag<int>();

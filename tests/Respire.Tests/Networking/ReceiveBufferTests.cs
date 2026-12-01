@@ -10,7 +10,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class ReceiveBufferTests
 {
     [Test]
@@ -88,6 +87,8 @@ public class ReceiveBufferTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    // Drains the process-wide response payload pool; other tests renting from it could take the array.
+    [NotInParallel]
     public async Task ReturnRecyclesOnlyPoolOwnedArrays(bool pinned)
     {
         var buffer = ReceiveBuffer.Rent(4096, pinned);

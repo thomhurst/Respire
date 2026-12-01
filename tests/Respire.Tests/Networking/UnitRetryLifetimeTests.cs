@@ -10,7 +10,6 @@ namespace Respire.Tests.Networking;
 // Lifetime edges of whole-unit batch and transaction retries: client disposal while a unit
 // waits to resend, failures while publishing the final attempt, and independent commands
 // that share the connection with a pending unit.
-[NotInParallel]
 public partial class UnitRetryLifetimeTests
 {
     private static readonly byte[] TryAgain = "-TRYAGAIN busy\r\n"u8.ToArray();

@@ -8,7 +8,6 @@ using Assert = Xunit.Assert;
 namespace Respire.StackExchangeCompat.Tests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-[NotInParallel]
 public class OrleansCommandsTests(RedisTestContainer redis)
 {
     private RespireOptions Options(int protocol) => RespireOptions.Parse(redis.IsolatedConnectionString) with

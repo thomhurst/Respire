@@ -9,8 +9,6 @@ using Assert = Xunit.Assert;
 namespace Respire.StackExchangeCompat.Tests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-// Exercise the synchronous interface without starving the shared async transport during parallel suites.
-[NotInParallel]
 public class HangfireCommandsTests(RedisTestContainer redis)
 {
     private RespireOptions Options(int protocol) => RespireOptions.Parse(redis.IsolatedConnectionString) with

@@ -307,7 +307,6 @@ public class VectorSetIntegrationTests(VersionedServerFixture servers)
     }
 
     [Test]
-    [NotInParallel(TestConstraints.ClientCacheHits)]
     public async Task CachedAttributesOwnTheirBytesAndVectorMutationsInvalidateTheirKey()
     {
         await using var root = await RespireClient.ConnectAsync(RespireOptions.Parse(CacheServer.ConnectionString) with

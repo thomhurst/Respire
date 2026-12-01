@@ -9,7 +9,6 @@ namespace Respire.Streaming.Tests;
 public class ReliableQueueSchedulingClusterTests
 {
     [Test]
-    [NotInParallel]
     public async Task SchedulingCancellationAndPromotionUseOneResolvedClusterSlot()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));

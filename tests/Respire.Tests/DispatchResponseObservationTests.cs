@@ -24,7 +24,6 @@ public class DispatchResponseObservationTests
     private const string BurstHandshake = "RESPIRE_DISPATCH_BURST_HANDSHAKE";
 
     [Test]
-    [ParallelLimiter<ChildProcessProbes>]
     [Arguments("raw", "success")]
     [Arguments("string", "success")]
     [Arguments("bytes", "success")]
@@ -201,7 +200,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [ParallelLimiter<ChildProcessProbes>]
     public async Task DirectNativeConverterRunsAtConsumptionAndPreservesFailureThroughThrowingListener()
         => await RunNativeProbeAsync("converter");
 
@@ -259,7 +257,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [ParallelLimiter<ChildProcessProbes>]
     public async Task FullNativeRingTransfersCapacityWaitToDispatchOwner()
         => await RunNativeProbeAsync("capacity");
 
@@ -311,7 +308,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [ParallelLimiter<ChildProcessProbes>]
     [Arguments("raw")]
     [Arguments("string")]
     [Arguments("bytes")]
@@ -522,7 +518,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task PendingStatusChecksAvoidRedundantNativeQueries()
     {
         var native = new CountedResponseSource();
@@ -537,7 +532,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task SuccessDuringStatusInspectionIsNotReportedAsFaulted()
     {
         var native = new CountedResponseSource { CompleteAfterFirstQuery = true };
@@ -547,12 +541,10 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task WarmConcurrentBurstRetainsEveryDispatchOwner()
         => await RunBurstProbeAsync("normal");
 
     [Test]
-    [NotInParallel]
     [Arguments("allocating", "Expected zero burst allocations")]
     [Arguments("lost-region", "no-GC region was not retained")]
     [Arguments("allocation-budget", "no-GC region was not retained")]
@@ -563,7 +555,6 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments("collection")]
     [Arguments("allocation-budget")]
     public async Task RunnerActivityCannotInterruptIsolatedBurstRegion(string activity)

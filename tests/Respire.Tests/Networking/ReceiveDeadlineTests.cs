@@ -8,7 +8,7 @@ namespace Respire.Tests.Networking;
 
 public class ReceiveDeadlineTests
 {
-    [Test, NotInParallel]
+    [Test]
     public async Task NonFinalReplyDoesNotWaitForTheWatchdogGate()
     {
         var state = new DeadlineState();
@@ -53,7 +53,7 @@ public class ReceiveDeadlineTests
         await Assert.That(state.Timestamp).IsGreaterThan(0L);
     }
 
-    [Test, NotInParallel]
+    [Test]
     public async Task NewWriteRearmsBeforeFinalReplyCleanupAcquiresTheGate()
     {
         var state = new DeadlineState();
@@ -161,7 +161,7 @@ public class ReceiveDeadlineTests
         }
     }
 
-    [Test, NotInParallel]
+    [Test]
     public async Task ConcurrentReplyAndWatchdogClaimHaveExactlyOneWinner()
     {
         for (var iteration = 0; iteration < 100; iteration++)

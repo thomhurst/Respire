@@ -6,7 +6,6 @@ using TUnit.Core;
 namespace Respire.IntegrationTests;
 
 [Category(TestCategories.ProtocolIndependent)]
-[ParallelLimiter<DockerHeavy>]
 public class ScriptingEngineIntegrationTests
 {
     private const string Source = "#!lua name=engine_test\nredis.register_function('answer', function() return 42 end)";

@@ -9,7 +9,6 @@ namespace Respire.Streaming.Tests;
 public class ReliableTopicClusterTests
 {
     [Test]
-    [NotInParallel]
     public async Task FanoutRetryDeadLettersAndReplayUseOneResolvedClusterSlot()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()

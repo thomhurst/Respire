@@ -14,7 +14,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public sealed class SentinelCircuitDispatchTests
 {
     [Test]
@@ -154,6 +153,8 @@ public sealed class SentinelCircuitDispatchTests
         await Assert.That(circuit.Snapshot().FailureCount).IsEqualTo(0);
     }
 
+    // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
+    [NotInParallel]
     [Test]
     [Arguments(RespireReadFrom.Replica, "string")]
     [Arguments(RespireReadFrom.Replica, "bytes")]
@@ -477,6 +478,8 @@ public sealed class SentinelCircuitDispatchTests
         await Assert.That(circuit.Snapshot().ActiveProbes).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener/configuration; captured data is not filtered to this client.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -730,6 +733,8 @@ public sealed class SentinelCircuitDispatchTests
         await Assert.That(second.ReceivedCommands.Contains("SET key value")).IsTrue();
     }
 
+    // Process-wide telemetry listener/configuration; captured data is not filtered to this client.
+    [NotInParallel]
     [Test]
     public async Task PreDispatchRetirementDoesNotSpendTransactionUnitAttempt()
     {
@@ -922,6 +927,8 @@ public sealed class SentinelCircuitDispatchTests
         await Assert.That(second.ReceivedCommands.Count(value => value == "GET queued")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener/configuration; captured data is not filtered to this client.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -1019,6 +1026,8 @@ public sealed class SentinelCircuitDispatchTests
         await Assert.That(first.ReceivedCommands.Contains("GET healthy")).IsFalse();
     }
 
+    // Process-wide telemetry listener/configuration; captured data is not filtered to this client.
+    [NotInParallel]
     [Test]
     [Arguments("fire-and-forget")]
     [Arguments("tracked")]

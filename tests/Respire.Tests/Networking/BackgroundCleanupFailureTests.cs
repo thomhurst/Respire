@@ -12,7 +12,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class BackgroundCleanupFailureTests
 {
     [Test]

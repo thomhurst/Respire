@@ -538,7 +538,6 @@ public sealed class StreamedSetTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task CancelledStreamedSetObservesGatedWriteFailureDuringTeardown()
     {
         var writeFailure = new ObjectDisposedException(nameof(NetworkStream));
@@ -1161,9 +1160,7 @@ public sealed class StreamedSetTests
     }
 
     [Test]
-    // This test deliberately holds a ThreadPool worker inside a source read. Keep other
-    // blocking tests from starving the continuations that verify cancellation and cleanup.
-    [NotInParallel]
+    // This test deliberately holds a ThreadPool worker inside a source read.
     public async Task CancellationDuringSynchronouslyBlockedPrefetchReturnsAndRetainsBufferUntilReadSettles()
     {
         await using var server = new CountingSetServer();
@@ -1233,9 +1230,7 @@ public sealed class StreamedSetTests
     }
 
     [Test]
-    // A source read occupies a worker until transport cancellation arrives. Run alone so
-    // small ThreadPools do not turn unrelated blocking reads into a five-second timeout.
-    [NotInParallel]
+    // A source read occupies a worker until transport cancellation arrives.
     [Arguments(false)]
     [Arguments(true)]
     public async Task TokenlessSourceCancellationIsClassifiedFromLinkedSources(bool timeout)
@@ -1378,8 +1373,6 @@ public sealed class StreamedSetTests
 
     [Test]
     // The blocking callback deliberately occupies a worker until this test releases it.
-    // Isolate both cases so concurrent blocked reads cannot starve abort continuations.
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task AbortDoesNotRunSourceCancellationCallbacksInline(bool blockCallback)

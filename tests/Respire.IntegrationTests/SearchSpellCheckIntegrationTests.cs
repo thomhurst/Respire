@@ -139,7 +139,7 @@ public class SearchSpellCheckIntegrationTests(ModernRedisTestContainer fixture)
         }
     }
 
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     public async Task ReadsRetainCacheAndDictionaryWritesInvalidateIt()
     {
         await using var client = await ConnectAsync(3, CacheServer, cache: true);

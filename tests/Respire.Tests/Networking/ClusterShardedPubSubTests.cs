@@ -15,6 +15,7 @@ public class ClusterShardedPubSubTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(15);
 
+    // Configures process-wide metric groups (MetricConfigurationScope).
     [Test, NotInParallel]
     [Arguments(2)]
     [Arguments(3)]

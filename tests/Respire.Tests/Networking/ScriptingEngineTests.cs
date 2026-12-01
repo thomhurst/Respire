@@ -11,6 +11,7 @@ namespace Respire.Tests.Networking;
 
 public class ScriptingEngineTests
 {
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [MatrixDataSource]

@@ -263,7 +263,7 @@ public partial class JobQueueIntegrationTests
             .IsEqualTo(delivery.Value);
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task EnqueuePropagatesTheActiveProducerOrAmbientW3CContext(bool ambient)
@@ -296,7 +296,7 @@ public partial class JobQueueIntegrationTests
         finally { parent?.Dispose(); Activity.Current = previous; }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task UnsampledProducerForwardsAmbientContextWithoutCreatingAnActivity(bool ambient)

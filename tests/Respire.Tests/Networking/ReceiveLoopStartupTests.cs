@@ -11,7 +11,7 @@ namespace Respire.Tests.Networking;
 public class ReceiveLoopStartupTests
 {
     // The scripted first read and reply continuation deliberately block pool workers.
-    [Test, NotInParallel]
+    [Test]
     public async Task RetiringFromTheFirstInlineDeliveryCompletesDisposal()
     {
         // The receive loop's first read completes synchronously, so its first suspension is the

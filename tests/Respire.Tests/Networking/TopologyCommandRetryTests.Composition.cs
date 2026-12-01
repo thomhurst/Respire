@@ -9,6 +9,8 @@ namespace Respire.Tests.Networking;
 
 public partial class TopologyCommandRetryTests
 {
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Sentinel")]
     [Arguments("Cluster")]
@@ -72,6 +74,8 @@ public partial class TopologyCommandRetryTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [MethodDataSource(nameof(PossibleWriteCases))]
     public async Task PossibleWriteAdmissionPreservesDeclaredCategoryAcrossOwners(string shape, RespireCommandRetryCategory category)
@@ -122,6 +126,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(evidence.Retries.GetValueOrDefault("exhausted")).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Sentinel")]
     [Arguments("Cluster")]
@@ -159,6 +165,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(evidence.Retries.Count).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Sentinel")]
     [Arguments("raw")]
@@ -210,6 +218,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(evidence.Retries.GetValueOrDefault("exhausted")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Sentinel")]
     [Arguments("Cluster")]

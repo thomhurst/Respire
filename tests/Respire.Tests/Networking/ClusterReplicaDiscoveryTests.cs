@@ -7,7 +7,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[ParallelLimiter<TimingSensitive>]
 public class ClusterReplicaDiscoveryTests
 {
     [Test]
@@ -303,7 +302,7 @@ public class ClusterReplicaDiscoveryTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task UncoveredSlotBookkeepingAllocatesLessThanPerSlotCoalescers()
     {
         _ = MeasureBookkeeping(shared: false);
@@ -352,7 +351,7 @@ public class ClusterReplicaDiscoveryTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task CoveredSlotsDoNotAllocate()
     {
         var coordinator = new ClusterReplicaDiscovery(static _ => throw new InvalidOperationException("Covered slot probed"), static _ => true);

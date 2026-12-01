@@ -72,7 +72,6 @@ public class AggregatePayloadTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task FramesBeyondThePoolLimitCopyOnlyRetainedChildPayloads(bool oversized)
@@ -122,6 +121,7 @@ public class AggregatePayloadTests
 
 #if DEBUG
     [Test]
+    // The poisoned payload returns to the process-wide pool; another test could rent and overwrite it.
     [NotInParallel]
     public async Task RootDisposalPoisonsSharedPayloadForInvalidChildReads()
     {

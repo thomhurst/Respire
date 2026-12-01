@@ -7,7 +7,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
+[NotInParallel] // Replaces the process-wide metric configuration for the test's duration.
 public class CommandConversionTests
 {
     [Test]

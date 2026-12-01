@@ -24,7 +24,6 @@ public sealed class SignalRClusterFixture : IAsyncInitializer, IAsyncDisposable
 }
 
 [ClassDataSource<SignalRClusterFixture>(Shared = SharedType.PerTestSession)]
-[NotInParallel("signalr-integration")]
 public class ClusterBackplaneTests(SignalRClusterFixture fixture)
 {
     [Test]

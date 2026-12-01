@@ -56,7 +56,7 @@ jobs:
           FRAMEWORK: ${{ matrix.framework }}
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f "$FRAMEWORK" --
-          --treenode-filter '/*/*/Sentinel*IntegrationTests/*' --minimum-expected-tests 6 --maximum-parallel-tests 2
+          --treenode-filter '/*/*/Sentinel*IntegrationTests/*' --minimum-expected-tests 6
           --report-trx --results-directory results/integration
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

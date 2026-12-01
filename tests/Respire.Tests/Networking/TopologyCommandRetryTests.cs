@@ -9,7 +9,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public partial class TopologyCommandRetryTests
 {
     private static readonly byte[] TryAgain = "-TRYAGAIN busy\r\n"u8.ToArray();
@@ -243,6 +242,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(sends).IsEqualTo(expectedSends);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("result", true)]
     [Arguments("result", false)]
@@ -424,6 +425,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(replacement.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task ClusterRetriesSelectedFailureAndRecordsOneProducerOutcome()
     {
@@ -443,6 +446,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(events.GetValueOrDefault("exhausted")).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("MOVED")]
     [Arguments("ASK")]
@@ -498,6 +503,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(effects).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task ClusterCircuitRejectionIsNeverRetried()
     {
@@ -761,6 +768,8 @@ public partial class TopologyCommandRetryTests
             .ThrowsExactly<ArgumentOutOfRangeException>();
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Cluster", false)]
     [Arguments("Cluster", true)]
@@ -852,6 +861,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(events.GetValueOrDefault("exhausted")).IsEqualTo(0L);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("raw", false)]
     [Arguments("raw", true)]

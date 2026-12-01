@@ -9,7 +9,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class StandaloneCommandRetryTests
 {
     [Test]
@@ -387,6 +386,8 @@ public class StandaloneCommandRetryTests
         await Assert.That(server.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -433,6 +434,8 @@ public class StandaloneCommandRetryTests
         await Assert.That(server.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task CircuitRejectionDoesNotInventRetryMetrics()
     {
@@ -451,6 +454,8 @@ public class StandaloneCommandRetryTests
         await Assert.That(events.Count).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -542,6 +547,8 @@ public class StandaloneCommandRetryTests
         }).Throws<RespireConnectionException>();
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task CoalescedCacheMissOwnsOneRetryAndOnePublication()
     {
@@ -749,6 +756,8 @@ public class StandaloneCommandRetryTests
         await Assert.That(reads).IsEqualTo(2);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task ThrowingRetryListenerCannotChangeSuccessfulResponse()
     {
@@ -921,6 +930,8 @@ public class StandaloneCommandRetryTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task AttemptErrorsAndFinalErrorsHaveSeparateOwnersAcrossReusedSources()
     {

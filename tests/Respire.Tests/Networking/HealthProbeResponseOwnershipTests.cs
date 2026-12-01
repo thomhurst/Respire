@@ -12,7 +12,7 @@ namespace Respire.Tests.Networking;
 public class HealthProbeResponseOwnershipTests
 {
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Drains the process-wide response payload pool bucket; other tests' rentals would hide or fake aliasing.
     [Arguments(false)]
     [Arguments(true)]
     public async Task FailedProbeCannotAliasAReplicaRoleReply(bool bulkError)

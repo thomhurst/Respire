@@ -10,7 +10,6 @@ public class DistributedLockerClusterTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
-    [NotInParallel]
     public async Task GeneratedKeysAcquireRenewAndRetainCountersOnRealCluster(int protocol)
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()

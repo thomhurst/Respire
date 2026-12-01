@@ -30,7 +30,6 @@ public partial class ReadDedicatedRoutingTests
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(true, true)]
-    [NotInParallel]
     public Task RemovedReplicaCleanupRemainsOwnedUntilCompletion(bool cleanupFails, bool finishBeforeRouterDispose)
     {
         return BackgroundCleanupFailureTests.AssertCleanupObservedAsync(
@@ -143,7 +142,6 @@ public partial class ReadDedicatedRoutingTests
     }
 
     [Test]
-    [NotInParallel]
     public Task ConcurrentReplicaDisposalSharesCleanupFailure()
     {
         return BackgroundCleanupFailureTests.AssertCleanupObservedAsync(DisposeReplicaConcurrentlyAsync,

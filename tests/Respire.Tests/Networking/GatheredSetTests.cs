@@ -388,7 +388,6 @@ public sealed class GatheredSetTests
     [Arguments("dispose")]
     [Arguments("cancel", true)]
     [Arguments("deadline", true)]
-    [ParallelLimiter<TimingSensitive>] // Real socket backpressure and watchdog deadlines.
     public async Task BackpressuredPeerPreservesCallerPayloadThroughEveryFailureBoundary(string boundary, bool receiveOnly = false)
     {
         var reads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -511,7 +510,6 @@ public sealed class GatheredSetTests
     [Arguments("cancel", true, true)]
     [Arguments("deadline", true, true)]
     [Arguments("watchdog", true, true)]
-    [ParallelLimiter<TimingSensitive>] // Real socket backpressure and watchdog deadlines.
     public async Task ConfiguredWatchdogReleasesBorrowedMemoryWhenPeerNeverResumes(string boundary, bool pausedConsumer, bool independent = false)
     {
         var reads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -622,7 +620,6 @@ public sealed class GatheredSetTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>] // Real socket backpressure and watchdog deadlines.
     [Arguments("cancel")]
     [Arguments("deadline")]
     [Arguments("watchdog")]
@@ -781,7 +778,6 @@ public sealed class GatheredSetTests
     [Test]
     [Arguments(-1)]
     [Arguments(60000)]
-    [ParallelLimiter<TimingSensitive>]
     public async Task ReceiveTimeoutStillAppliesWithIndependentWriteBound(int writeMilliseconds)
     {
         await using var server = new FakeRespServer(FakeRespServer.PongReply) { SuppressReply = _ => true };
@@ -801,7 +797,6 @@ public sealed class GatheredSetTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    [ParallelLimiter<TimingSensitive>] // Real socket backpressure and watchdog deadlines.
     public async Task CompletedBorrowedWriteDoesNotLeaveAnIdleWatchdogArmed(bool independent)
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);

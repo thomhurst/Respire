@@ -18,7 +18,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Configures process-wide RespireMetrics and listens to the process-wide meters.
 public partial class ErrorMetricsTests
 {
     [Test]

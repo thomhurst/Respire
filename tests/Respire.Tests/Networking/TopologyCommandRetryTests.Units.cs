@@ -40,6 +40,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(server.ReceivedCommands.Count(c => c == "GET {key}:read")).IsEqualTo(expected);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("MOVED")]
     [Arguments("ASK")]
@@ -82,6 +84,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(events.GetValueOrDefault(redirect == "ASK" ? "exhausted" : "succeeded")).IsEqualTo(1L);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(RespireCommandRetryCategory.ReadOnly, 1)]
     [Arguments(RespireCommandRetryCategory.WriteLastWins, 2)]
@@ -190,6 +194,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(survivor.ReceivedCommands.Count(c => c == "GET key")).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -290,6 +296,8 @@ public partial class TopologyCommandRetryTests
         return null;
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
@@ -343,6 +351,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(events.GetValueOrDefault("attempted")).IsEqualTo(0L);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]

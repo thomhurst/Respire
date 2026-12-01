@@ -9,7 +9,6 @@ using Assert = Xunit.Assert;
 namespace Respire.StackExchangeCompat.Tests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-[NotInParallel]
 public class TransactionTests(RedisTestContainer redis)
 {
     private RespireOptions Options(int protocol) => RespireOptions.Parse(redis.IsolatedConnectionString) with
@@ -383,6 +382,8 @@ public class TransactionTests(RedisTestContainer redis)
     }
 
     [Test]
+    // Its unfiltered listener on the global "Respire" source reacts to, and blocks, other tests' commands.
+    [NotInParallel]
     [Arguments(2)]
     [Arguments(3)]
     public async Task WatchedMutationAfterConditionReadAbortsAllCommands(int protocol)
@@ -609,6 +610,8 @@ public class TransactionTests(RedisTestContainer redis)
     }
 
     [Test]
+    // Its unfiltered listener on the global "Respire" source reacts to, and blocks, other tests' commands.
+    [NotInParallel]
     public async Task DefaultCloseDrainsTransactionAlreadyEvaluatingConditions()
     {
         await using var client = await RespireClient.ConnectAsync(Options(2));
@@ -653,6 +656,8 @@ public class TransactionTests(RedisTestContainer redis)
     }
 
     [Test]
+    // Its unfiltered listener on the global "Respire" source reacts to, and blocks, other tests' commands.
+    [NotInParallel]
     public async Task OverlappingExecutionsKeepQueuesAndLatestConflictStatusSeparate()
     {
         await using var connection = RespireConnectionMultiplexer.Create(Options(2));

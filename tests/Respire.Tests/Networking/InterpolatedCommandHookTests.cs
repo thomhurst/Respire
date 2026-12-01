@@ -11,7 +11,7 @@ namespace Respire.Tests.Networking;
 public partial class CommandHookTests
 {
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Counts every redis.client.errors measurement from the shared Respire meter.
     [Arguments("owned", "preflight")]
     [Arguments("lease", "preflight")]
     [Arguments("forget", "preflight")]

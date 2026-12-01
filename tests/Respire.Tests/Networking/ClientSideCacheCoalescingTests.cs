@@ -718,7 +718,6 @@ public class ClientSideCacheCoalescingTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task WireBarrierObservesPendingPingFaultOnDisconnect()
     {
         await using var server = CreateServer();

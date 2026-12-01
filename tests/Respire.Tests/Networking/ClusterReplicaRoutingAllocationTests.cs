@@ -10,7 +10,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
+[NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
 public class ClusterReplicaRoutingAllocationTests
 {
     [Test]

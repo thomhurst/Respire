@@ -11,7 +11,6 @@ public partial class SentinelIdentityTests
     private const string MatchingProbeHandshake = "RESPIRE_SENTINEL_MATCHING_HANDSHAKE";
 
     [Test]
-    [NotInParallel]
     [Arguments("allocating", "Expected zero Sentinel matching allocations")]
     [Arguments("lost-region", "no-GC region was not retained")]
     public async Task IsolatedMatchingPreservesStrictFailures(string mode, string expected)
@@ -21,7 +20,6 @@ public partial class SentinelIdentityTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task RunnerCollectionCannotInterruptIsolatedMatchingRegion()
     {
         var handshake = Path.Combine(Path.GetTempPath(), $"respire-sentinel-{Guid.NewGuid():N}");

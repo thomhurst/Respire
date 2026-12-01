@@ -471,7 +471,6 @@ public class JobGroupControlIntegrationTests(RedisTestContainer redis)
     [Arguments("dead-letter")]
     [Arguments("throw")]
     [Arguments("renew")]
-    [NotInParallel]
     public async Task HostedTransitionsReleaseCapacityForFollowingJobs(string outcome)
     {
         await using var first = await Connect();

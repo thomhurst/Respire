@@ -70,6 +70,7 @@ public class ReplicaRedirectEvictionTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test, NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
@@ -133,6 +134,7 @@ public class ReplicaRedirectEvictionTests
         await Assert.That(await flushed.Task.WaitAsync(limit + limit)).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test, NotInParallel]
     public async Task EvictionMetricsCanDisposeClientWithoutDeadlockingSelection()
     {

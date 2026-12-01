@@ -8,7 +8,6 @@ using static Respire.IntegrationTests.StandaloneCommandRetryIntegrationTests;
 namespace Respire.IntegrationTests;
 
 [Category(TestCategories.ProtocolIndependent)]
-[NotInParallel]
 public class TopologyCommandRetryIntegrationTests
 {
     [Test]

@@ -14,9 +14,10 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the others run in parallel.
 public class ErrorMetricFoundationTests
 {
+    [NotInParallel]
     [Test]
     [Arguments(-1, 0)]
     [Arguments(0, 0)]
@@ -31,6 +32,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Single().Tags["redis.client.operation.retry_attempts"]).IsEqualTo(expected);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("server", "server", "WRONGTYPE")]
     [Arguments("unknown-server", "server", null)]
@@ -85,6 +87,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(item.Tags.Values.OfType<string>().Any(value => value.Contains("private", StringComparison.OrdinalIgnoreCase))).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(true)]
     [Arguments(false)]
@@ -104,6 +107,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(second.Tags["redis.client.errors.category"]).IsEqualTo("network");
     }
 
+    [NotInParallel]
     [Test]
     public async Task DeepWrapperClassificationHasBoundedWork()
     {
@@ -121,6 +125,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Single().Tags.ContainsKey("db.response.status_code")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]
@@ -174,6 +179,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(item.Tags["redis.client.operation.retry_attempts"]).IsEqualTo(3);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]
@@ -212,6 +218,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Count).IsEqualTo(0);
     }
 
+    [NotInParallel]
     [Test]
     [MatrixDataSource]
     public async Task CancellationRetainsExceptionAndToken(
@@ -263,6 +270,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Count).IsEqualTo(1);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -284,6 +292,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Count).IsEqualTo(initiallyEnabled ? 0 : 1);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DisabledClassificationDoesNotWalkTheCause()
     {
@@ -295,6 +304,7 @@ public class ErrorMetricFoundationTests
         await Assert.That(capture.Items.Count).IsEqualTo(0);
     }
 
+    [NotInParallel]
     [Test]
     public async Task TypeBudgetOverflowIsObservableInTheExistingCounter()
     {
@@ -373,6 +383,7 @@ public class ErrorMetricFoundationTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("record")]
     [Arguments("observe")]
@@ -441,6 +452,7 @@ public class ErrorMetricFoundationTests
         finally { meter?.Dispose(); context.Unload(); }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -485,6 +497,7 @@ public class ErrorMetricFoundationTests
         finally { meter?.Dispose(); context.Unload(); }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]

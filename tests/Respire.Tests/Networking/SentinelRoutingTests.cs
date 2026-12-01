@@ -4547,6 +4547,7 @@ public partial class SentinelRoutingTests
         await Assert.That(client.IsConnected).IsEqualTo(!readOnly);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [Arguments("GET", false)]
     [Arguments("MGET", false)]
@@ -4659,6 +4660,7 @@ public partial class SentinelRoutingTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [Arguments(false, false, false)]
     [Arguments(false, false, true)]

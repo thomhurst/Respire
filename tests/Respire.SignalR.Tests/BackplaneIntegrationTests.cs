@@ -28,7 +28,6 @@ namespace Respire.SignalR.Tests;
 // dotnet/aspnetcore v8.0.31: src/SignalR/server/Specification.Tests/src/ScaleoutHubLifetimeManagerTests.cs.
 // Each case runs two real SignalR servers and multiple clients over an owned Redis server.
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-[NotInParallel("signalr-integration")]
 public class BackplaneIntegrationTests(RedisTestContainer fixture)
 {
     [Test]

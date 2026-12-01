@@ -5,7 +5,6 @@ using TUnit.Core;
 namespace Respire.IntegrationTests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
-[NotInParallel(TestConstraints.ClientCacheHits)]
 [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
 public class OptOutClientCacheIntegrationTests(RedisTestContainer fixture)
 {

@@ -714,6 +714,7 @@ public class ClusterNodeIdentityTests
         await router.DisposeAsync();
     }
 
+    // Its listener blocks and counts every queue_full drop on the shared Respire meter, not only this router's.
     [Test, NotInParallel]
     public async Task QueueOverflowDropsOldestAndCountsTheDrops()
     {
@@ -1864,7 +1865,7 @@ public class ClusterNodeIdentityTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Holds the process-wide ClusterSlotMutationClock gate, which every cluster router uses.
     [Arguments(false)]
     [Arguments(true)]
     public async Task OwnerPublicationWaitsForItsMutationStamp(bool clear)

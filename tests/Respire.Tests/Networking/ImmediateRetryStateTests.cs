@@ -8,7 +8,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class ImmediateRetryStateTests
 {
     [Test]
@@ -36,6 +35,7 @@ public class ImmediateRetryStateTests
     }
 
     [Test]
+    [NotInParallel] // Inspects a state after returning it to the process-wide pool that client retries also rent from.
     [Arguments(8)]
     [Arguments(100_000)]
     public async Task ReturnClearsPayloadAndState(int payloadSize)
@@ -90,6 +90,7 @@ public class ImmediateRetryStateTests
     }
 
     [Test]
+    [NotInParallel] // The no-GC measurement region is process-wide.
     public async Task WarmedSnapshotOwnershipAllocatesNothing()
     {
         var command = new Cmd1(Verbs.StrLen, "key");

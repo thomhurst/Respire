@@ -5,7 +5,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Process-wide no-GC region (AllocationMeasurement).
 public class RawCommandCancellationAllocationTests
 {
     [Test]
