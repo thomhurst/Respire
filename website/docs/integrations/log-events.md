@@ -196,6 +196,7 @@ See [observability](observability.md#logging) for logger configuration.
 | `Respire.SignalR` | 19 | `UnsubscribeFailed` | Debug |
 | `Respire.SignalR` | 20 | `Published` | Trace |
 | `Respire.SignalR` | 21 | `BroadcastWritten` | Trace |
+| `Respire.SignalR` | 25 | `SharedUserGroupSubscription` | Warning |
 | `Respire.Streaming` | 1 | `HandlerFailed` | Warning |
 | `Respire.Streaming` | 2 | `LogPassFailure` | Error |
 | `Respire.Streaming` | 3 | `StartupFailed` | Warning |

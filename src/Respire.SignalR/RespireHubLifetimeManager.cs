@@ -41,6 +41,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private readonly AckHandler _ackHandler;
     private int _internalAckId;
+    private int _localUserGroupSubscriber;
 
     /// <summary>
     /// Constructs the <see cref="RespireHubLifetimeManager{THub}"/> with types from Dependency Injection.
@@ -426,6 +427,59 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         finally { _ackHandler.RemoveAck(id); }
     }
 
+    internal async Task SendUserGroupActionAndWaitForAcks(string userId, string groupName, GroupAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        ArgumentNullException.ThrowIfNull(groupName);
+
+        if (!_bus.ReceiverCountIsGlobal)
+        {
+            // The publish's receiver count is the number of acknowledgements to wait for. A later
+            // count across nodes can omit a server that received the command and then left.
+            throw new NotSupportedException(
+                "Group membership changes by user need UseShardedPubSub on Cluster, where regular PUBLISH counts only node-local receivers.");
+        }
+
+        // Start this manager's subscriptions first, so the check sees whether it shares them.
+        await EnsureRedisServerConnection().WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (_bus.IsSubscriptionShared(_channels.UserGroupManagement))
+        {
+            throw new NotSupportedException(SharedSubscriptionMessage);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var id = Interlocked.Increment(ref _internalAckId);
+        // Every Respire server, including this one, applies the command and acknowledges it. The
+        // receiver count is known only after publishing, so count acknowledgements that arrive first.
+        var ack = _ackHandler.CreateAck(id, expected: null);
+        var message = RedisProtocol.WriteGroupCommand(new RedisGroupCommand(id, _serverName, action, groupName, userId));
+
+        try
+        {
+            long receivers = await PublishAsync(_channels.UserGroupManagement, message, cancellationToken).ConfigureAwait(false);
+            _ackHandler.SetExpected(id, receivers);
+            await ack.WaitAsync(_options.GroupAckTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _ackHandler.RemoveAck(id); }
+    }
+
+    internal Task SendGroupExceptUsersAsync(string groupName, string methodName, object?[] args,
+        IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(groupName);
+        ArgumentNullException.ThrowIfNull(excludedUserIds);
+
+        foreach (var userId in excludedUserIds)
+        {
+            ArgumentNullException.ThrowIfNull(userId, nameof(excludedUserIds));
+        }
+
+        var message = _protocol.WriteInvocation(methodName, args, excludedUserIds: excludedUserIds);
+        return PublishAsync(_channels.Group(groupName), message, cancellationToken);
+    }
+
     private Task RemoveUserAsync(HubConnectionContext connection)
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
@@ -460,7 +514,19 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         }
 
         _ackHandler.Dispose();
-        await _bus.DisposeAsync().ConfigureAwait(false);
+
+        try
+        {
+            await _bus.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // The bus stops every consumer even when an unsubscribe fails, so no group message can
+            // reach this manager's connections now. Another manager sharing the subscription may
+            // acknowledge on its own again.
+            RemoveLocalUserGroupSubscriber();
+        }
+
         await _heartbeatTask.ConfigureAwait(false);
         await _clientResultsManager.CompleteAllAsync().ConfigureAwait(false);
     }
@@ -606,7 +672,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             {
                 var groupMessage = RedisProtocol.ReadGroupCommand(channelMessage.Message);
 
-                var connection = _connections[groupMessage.ConnectionId];
+                var connection = _connections[groupMessage.Target];
 
                 if (connection == null)
                 {
@@ -632,6 +698,60 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 RedisLog.InternalMessageFailed(_logger, ex);
             }
         });
+    }
+
+    private async Task SubscribeToUserGroupManagementChannel()
+    {
+        // Register before subscribing, so a manager that shares the subscription is seen as sharing
+        // by the time it can receive a command.
+        _bus.AddLocalSubscriber(_channels.UserGroupManagement);
+        Volatile.Write(ref _localUserGroupSubscriber, 1);
+        var channel = await _bus.SubscribeAsync(_channels.UserGroupManagement).ConfigureAwait(false);
+        channel.OnMessage(async channelMessage =>
+        {
+            try
+            {
+                var command = RedisProtocol.ReadGroupCommand(channelMessage.Message);
+
+                foreach (var connection in _users.GetConnections(_channels.User(command.Target)))
+                {
+                    if (command.Action == GroupAction.Add)
+                    {
+                        await AddGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await RemoveGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
+                    }
+                }
+
+                // Redis counted this subscription once. If another manager here shares it, one
+                // acknowledgement cannot vouch for both, so let the caller time out instead.
+                if (_bus.IsSubscriptionShared(_channels.UserGroupManagement))
+                {
+                    RedisLog.SharedUserGroupSubscription(_logger);
+                    return;
+                }
+
+                // Every server acknowledges, with or without local connections for the user.
+                await PublishAsync(_channels.Ack(command.ServerName), RedisProtocol.WriteAck(command.Id), channelMessage.Stopping).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RedisLog.InternalMessageFailed(_logger, ex);
+            }
+        });
+    }
+
+    private const string SharedSubscriptionMessage =
+        "Group membership changes by user need each hub lifetime manager to have its own Redis connection. Another manager for this hub shares this client.";
+
+    private void RemoveLocalUserGroupSubscriber()
+    {
+        if (Interlocked.Exchange(ref _localUserGroupSubscriber, 0) != 0)
+        {
+            _bus.RemoveLocalSubscriber(_channels.UserGroupManagement);
+        }
     }
 
     private async Task SubscribeToAckChannel()
@@ -745,6 +865,12 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 foreach (var groupConnection in groupConnections)
                 {
                     if (invocation.ExcludedConnectionIds?.Contains(groupConnection.ConnectionId) == true)
+                    {
+                        continue;
+                    }
+
+                    if (invocation.ExcludedUserIds is { } excludedUsers && groupConnection.UserIdentifier is { } user
+                        && excludedUsers.Contains(user))
                     {
                         continue;
                     }
@@ -883,6 +1009,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                         await SubscribeToAll().ConfigureAwait(false);
                         await SubscribeToGroupManagementChannel().ConfigureAwait(false);
                         await SubscribeToAckChannel().ConfigureAwait(false);
+                        await SubscribeToUserGroupManagementChannel().ConfigureAwait(false);
                         await SubscribeToReturnResultsAsync().ConfigureAwait(false);
                         var heartbeats = await _bus.SubscribeAsync(ClientResultHeartbeats.Channel(_channels.ReturnResults)).ConfigureAwait(false);
                         heartbeats.OnMessage(message => _clientResultHeartbeats.Receive(RedisProtocol.ReadHeartbeat(message.Message)));
@@ -891,6 +1018,8 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                     }
                     catch
                     {
+                        RemoveLocalUserGroupSubscriber();
+
                         // A partial initialization must not leave duplicate consumers on retry.
                         if (!_bus.Stopping.IsCancellationRequested)
                         {
