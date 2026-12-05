@@ -104,6 +104,59 @@ Request and reply sizes grow with the number of distinct names in each batch. If
 to bound the size of a Redis command, query smaller batches. Each batch adds a round trip
 to each node it queries.
 
+## React when a user comes online or goes offline
+
+`AddSignalR().AddRespire()` also registers `IRespireHubPresence<THub>`. Its
+`UserPresenceChanged` event reports when a user's first connection to the hub opens on any
+server, and when their last connection closes on every server. Use it to tell a user's
+contacts that they are online or offline, without tracking connection IDs yourself.
+
+```csharp
+using Respire.SignalR;
+
+var app = builder.Build();
+var presence = app.Services.GetRequiredService<IRespireHubPresence<ChatHub>>();
+presence.UserPresenceChanged += async (transition, cancellationToken) =>
+{
+    // Publish the current state, for example "online" or "offline", not a counter.
+    await PublishPresenceAsync(transition.UserId, transition.Connected, cancellationToken);
+};
+
+app.MapHub<ChatHub>("/chat");
+app.Run();
+```
+
+Each server tracks how many of a user's connections it holds. Before it subscribes to the
+user's channel for their first connection on that server, it checks whether any server
+already has a subscriber, as `GetConnectedUsersAsync` does. After it unsubscribes for their
+last connection on that server, it checks again. The server that handled the connection
+raises the event once the subscription change is applied.
+
+- Attach handlers before the hub accepts connections. A connection that opened before a
+  handler was attached is not reported as connected, though its disconnection can be.
+- The backplane awaits each handler before it finishes opening or closing the connection, so
+  keep handlers short. It logs and ignores handler exceptions. The token is canceled when the
+  backplane stops.
+- Servers that change the same user's subscription at the same time can each report the same
+  transition, and transitions from different servers can arrive out of order. Publish
+  idempotent state, such as the user's current status, rather than counting events, and
+  re-read with `GetConnectedUsersAsync` when the order matters.
+- A server that stops without closing its connections, for example after a crash, reports
+  nothing. Its subscriptions end when Redis drops its connection, and `GetConnectedUsersAsync`
+  then stops counting those users. Rely on that query for current presence, and have clients re-read
+  presence after they reconnect.
+- If the check fails, the server still reports a first connection, because the user is
+  connected; it does not report a last disconnection. It logs a warning in both cases.
+- The [subscriber query limits](#check-group-and-user-subscribers) apply: point every server
+  at the same writable endpoint, and during Cluster slot migration a transition can be
+  missed or repeated.
+
+Apps that attach no handler pay nothing: connections make no extra Redis requests. With a
+handler, a user's first and last connection on each server each add one subscriber query.
+The server makes that query while it holds the lock that orders user subscription changes,
+which is shared by all users on that server, so a burst of new users connecting or leaving
+at once is processed one round trip slower per user.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

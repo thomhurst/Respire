@@ -37,6 +37,12 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task ClusterReportsUserPresenceTransitionsAcrossNodes(bool sharded)
+        => await UserPresenceTests.AssertTransitionsAsync(fixture.ConnectionString, sharded, cluster: true);
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task LosingOwningServerFailsPendingClientResult(bool sharded)
         => await BackplaneIntegrationTests.AssertOwningServerLossAsync(fixture.ConnectionString, sharded, false, cluster: true);
 

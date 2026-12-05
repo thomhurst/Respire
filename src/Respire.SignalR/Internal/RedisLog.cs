@@ -53,4 +53,13 @@ internal static partial class RedisLog
 
     [LoggerMessage(21, LogLevel.Trace, "Local broadcast writes completed (connection count {ConnectionCount}).")]
     internal static partial void BroadcastWritten(ILogger logger, int connectionCount);
+
+    [LoggerMessage(22, LogLevel.Warning, "Could not check other servers for a connecting user; reporting the user as connected.")]
+    internal static partial void ConnectPresenceQueryFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(23, LogLevel.Warning, "Could not check other servers for a disconnecting user; not reporting a disconnection.")]
+    internal static partial void DisconnectPresenceQueryFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(24, LogLevel.Error, "A user presence handler failed.")]
+    internal static partial void PresenceHandlerFailed(ILogger logger, Exception error);
 }

@@ -34,6 +34,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private readonly IHubProtocolResolver _hubProtocolResolver;
     private readonly ClientResultsManager _clientResultsManager = new();
     private readonly ClientResultHeartbeats _clientResultHeartbeats;
+    private readonly RespireHubSubscribers<THub> _subscribers;
     private Task _heartbeatTask = Task.CompletedTask;
     private bool _initialized;
     private int _disposed;
@@ -41,6 +42,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private readonly AckHandler _ackHandler;
     private int _internalAckId;
+
+    // Exposed through IRespireHubPresence<THub>. Connections check it so apps without handlers skip presence queries.
+    internal event Func<RespireUserPresenceTransition, CancellationToken, ValueTask>? UserPresenceChanged;
 
     /// <summary>
     /// Constructs the <see cref="RespireHubLifetimeManager{THub}"/> with types from Dependency Injection.
@@ -107,6 +111,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         };
         _bus = new RespirePubSub(client, _options, logger, typeof(THub).FullName!);
         _clientResultHeartbeats = new(_bus, _clientResultsManager, logger);
+        _subscribers = new(client, options);
         _ackHandler = new AckHandler();
         _channels = new RedisChannels(typeof(THub).FullName!, _serverName);
 
@@ -166,8 +171,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         var connectionChannel = _channels.Connection(connection.ConnectionId);
         var tasks = new List<Task>();
 
-        RedisLog.Unsubscribe(_logger, connectionChannel);
-        tasks.Add(_bus.UnsubscribeAsync(connectionChannel));
+        tasks.Add(UnsubscribeChannelAsync(connectionChannel));
 
         var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
         var groupNames = feature.Groups;
@@ -398,11 +402,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             feature.Groups.Remove(groupName);
 
             await _groups.RemoveSubscriptionAsync(groupChannel, connection, this, static (state, channelName) =>
-            {
-                var lifetimeManager = (RespireHubLifetimeManager<THub>)state;
-                RedisLog.Unsubscribe(lifetimeManager._logger, channelName);
-                return lifetimeManager._bus.UnsubscribeAsync(channelName);
-            }).ConfigureAwait(false);
+                ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName)).ConfigureAwait(false);
         }
         finally
         {
@@ -430,12 +430,69 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
 
-        return _users.RemoveSubscriptionAsync(userChannel, connection, this, static (state, channelName) =>
+        if (UserPresenceChanged is null)
         {
-            var lifetimeManager = (RespireHubLifetimeManager<THub>)state;
-            RedisLog.Unsubscribe(lifetimeManager._logger, channelName);
-            return lifetimeManager._bus.UnsubscribeAsync(channelName);
-        });
+            return _users.RemoveSubscriptionAsync(userChannel, connection, this, static (state, channelName) =>
+                ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName));
+        }
+
+        return RemoveUserWithPresenceAsync(connection, userChannel);
+    }
+
+    private async Task RemoveUserWithPresenceAsync(HubConnectionContext connection, string userChannel)
+    {
+        string userId = connection.UserIdentifier!;
+        bool last = false;
+
+        // Check after unsubscribing, inside the subscription lock, so this server no longer counts
+        // and a local reconnect for the same user cannot interleave.
+        await _users.RemoveSubscriptionAsync(userChannel, connection, this, async (state, channelName) =>
+        {
+            await UnsubscribeChannelAsync(channelName).ConfigureAwait(false);
+
+            try
+            {
+                last = !await _subscribers.IsUserConnectedAsync(userId, _bus.Stopping).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                RedisLog.DisconnectPresenceQueryFailed(_logger, error);
+            }
+        }).ConfigureAwait(false);
+
+        if (last)
+        {
+            await RaiseUserPresenceChangedAsync(userId, connected: false).ConfigureAwait(false);
+        }
+    }
+
+    private Task UnsubscribeChannelAsync(string channelName)
+    {
+        RedisLog.Unsubscribe(_logger, channelName);
+        return _bus.UnsubscribeAsync(channelName);
+    }
+
+    private async Task RaiseUserPresenceChangedAsync(string userId, bool connected)
+    {
+        if (UserPresenceChanged is not { } handlers)
+        {
+            return;
+        }
+
+        var transition = new RespireUserPresenceTransition(userId, connected);
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                await ((Func<RespireUserPresenceTransition, CancellationToken, ValueTask>)handler)(transition, _bus.Stopping)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                RedisLog.PresenceHandlerFailed(_logger, error);
+            }
+        }
     }
 
     /// <summary>
@@ -702,30 +759,65 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
 
-        return _users.AddSubscriptionAsync(userChannel, connection, async (channelName, subscriptions) =>
+        if (UserPresenceChanged is null)
         {
-            RedisLog.Subscribing(_logger, channelName);
-            var channel = await _bus.SubscribeAsync(channelName).ConfigureAwait(false);
-            channel.OnMessage(async channelMessage =>
+            return _users.AddSubscriptionAsync(userChannel, connection, SubscribeToUserChannelAsync);
+        }
+
+        return SubscribeToUserWithPresenceAsync(connection, userChannel);
+    }
+
+    private async Task SubscribeToUserWithPresenceAsync(HubConnectionContext connection, string userChannel)
+    {
+        string userId = connection.UserIdentifier!;
+        bool first = false;
+
+        // Check before subscribing, inside the subscription lock, so this server does not count yet.
+        await _users.AddSubscriptionAsync(userChannel, connection, async (channelName, subscriptions) =>
+        {
+            try
             {
-                try
+                first = !await _subscribers.IsUserConnectedAsync(userId, _bus.Stopping).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                // The user is connected now, so an unconfirmed report is at worst a duplicate.
+                RedisLog.ConnectPresenceQueryFailed(_logger, error);
+                first = true;
+            }
+
+            await SubscribeToUserChannelAsync(channelName, subscriptions).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if (first)
+        {
+            await RaiseUserPresenceChangedAsync(userId, connected: true).ConfigureAwait(false);
+        }
+    }
+
+    private async Task SubscribeToUserChannelAsync(string channelName, HubConnectionStore subscriptions)
+    {
+        RedisLog.Subscribing(_logger, channelName);
+        var channel = await _bus.SubscribeAsync(channelName).ConfigureAwait(false);
+        channel.OnMessage(async channelMessage =>
+        {
+            try
+            {
+                var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
+
+                var tasks = new List<Task>(subscriptions.Count);
+
+                foreach (var userConnection in subscriptions)
                 {
-                    var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
-
-                    var tasks = new List<Task>(subscriptions.Count);
-
-                    foreach (var userConnection in subscriptions)
-                    {
-                        tasks.Add(userConnection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
-                    }
-
-                    await Task.WhenAll(tasks).ConfigureAwait(false);
+                    tasks.Add(userConnection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
                 }
-                catch (Exception ex)
-                {
-                    RedisLog.FailedWritingMessage(_logger, ex);
-                }
-            });
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RedisLog.FailedWritingMessage(_logger, ex);
+            }
         });
     }
 
