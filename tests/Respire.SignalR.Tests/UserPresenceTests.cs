@@ -116,8 +116,8 @@ public class UserPresenceTests(RedisTestContainer fixture)
         bool firstReported = firstTransitions.Reader.TryRead(out var firstTransition);
         bool secondReported = secondTransitions.Reader.TryRead(out var secondTransition);
         await Assert.That(firstReported ^ secondReported).IsTrue();
-        await Assert.That(firstReported ? firstTransition : secondTransition)
-            .IsEqualTo(new RespireUserPresenceTransition("alice", true));
+        var reported = firstReported ? firstTransition : secondTransition;
+        await Assert.That((reported.UserId, reported.Connected)).IsEqualTo(("alice", true));
         await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
     }
 
@@ -137,24 +137,151 @@ public class UserPresenceTests(RedisTestContainer fixture)
         // The crashed server neither disconnects nor renews; expire its lease as Redis would.
         crashingHook.RejectAll = true;
         var client = surviving.Application.Services.GetRequiredService<RespireClient>();
-        string tag = "{" + prefix + typeof(BackplaneTestHub).FullName + "}:presence:";
-        string crashedServer = (await client.Sets.MembersAsync(tag + "user:alice")).Single();
+        string tag = Tag(prefix);
+        string crashedServer = (await ServersAsync(client, tag, "alice")).Single();
         await Assert.That(await client.Keys.DeleteAsync(tag + "server:" + crashedServer, CancellationToken.None)).IsEqualTo(1);
 
         await surviving.Manager.OnConnectedAsync(NewConnection("alice"));
-        var members = await client.Sets.MembersAsync(tag + "user:alice");
+        var servers = await ServersAsync(client, tag, "alice");
         var leases = new List<string>();
 
-        foreach (string member in members)
+        foreach (string server in servers)
         {
-            leases.Add($"{member}={await client.Keys.ExistsAsync(tag + "server:" + member)}");
+            leases.Add($"{server}={await client.Keys.ExistsAsync(tag + "server:" + server)}");
         }
 
-        string state = $"crashed={crashedServer}; members: {string.Join(", ", leases)}; rejected={crashingHook.Rejected}";
+        string state = $"crashed={crashedServer}; servers: {string.Join(", ", leases)}; rejected={crashingHook.Rejected}";
         await Assert.That(survivingTransitions.Reader.TryRead(out var transition)).IsTrue().Because(state);
-        await Assert.That(transition).IsEqualTo(new RespireUserPresenceTransition("alice", true));
-        await Assert.That(members.Contains(crashedServer)).IsFalse().Because(state);
+        await Assert.That((transition.UserId, transition.Connected)).IsEqualTo(("alice", true));
+        await Assert.That(servers.Contains(crashedServer)).IsFalse().Because(state);
         await AssertNoTransitionsAsync(crashingTransitions, survivingTransitions);
+    }
+
+    [Test]
+    public async Task LeaseRecreatedByAConnectionChangeRecordsTheServersOtherUsersAgain()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var lapsing = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var other = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var lapsingTransitions = Observe(lapsing);
+        var otherTransitions = Observe(other);
+        var client = other.Application.Services.GetRequiredService<RespireClient>();
+        string tag = Tag(prefix);
+        await lapsing.Manager.OnConnectedAsync(NewConnection("alice"));
+        await ExpectAsync(lapsingTransitions, "alice", connected: true);
+        string lapsingServer = (await ServersAsync(client, tag, "alice")).Single();
+
+        // The lease lapses, and the other server prunes the lapsed server while connecting the same user.
+        await Assert.That(await client.Keys.DeleteAsync(tag + "server:" + lapsingServer, CancellationToken.None)).IsEqualTo(1);
+        var otherAlice = NewConnection("alice");
+        await other.Manager.OnConnectedAsync(otherAlice);
+        await ExpectAsync(otherTransitions, "alice", connected: true);
+        await Assert.That(await ServersAsync(client, tag, "alice")).DoesNotContain(lapsingServer);
+
+        // A change for another user recreates the lease before renewal sees it missing. The server must notice and
+        // record alice again, or the other server would report her last disconnection while she is still connected.
+        await lapsing.Manager.OnConnectedAsync(NewConnection("bob"));
+        await ExpectAsync(lapsingTransitions, "bob", connected: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        while (!(await ServersAsync(client, tag, "alice")).Contains(lapsingServer))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), deadline.Token);
+        }
+
+        await other.Manager.OnDisconnectedAsync(otherAlice);
+        await AssertNoTransitionsAsync(lapsingTransitions, otherTransitions);
+    }
+
+    [Test]
+    public async Task VersionsIncreaseAcrossServersAndAfterTheUserRecordExpires()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var first = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var second = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var firstTransitions = Observe(first);
+        var secondTransitions = Observe(second);
+        var client = first.Application.Services.GetRequiredService<RespireClient>();
+
+        var connection = NewConnection("alice");
+        await first.Manager.OnConnectedAsync(connection);
+        long connected = await ExpectAsync(firstTransitions, "alice", connected: true);
+        await first.Manager.OnDisconnectedAsync(connection);
+        long disconnected = await ExpectAsync(firstTransitions, "alice", connected: false);
+
+        // A consumer that applies the greatest version ends with the latest state, even when the record expired between.
+        await Assert.That(await client.Keys.DeleteAsync(Tag(prefix) + "user:alice", CancellationToken.None)).IsEqualTo(1);
+        await second.Manager.OnConnectedAsync(NewConnection("alice"));
+        long reconnected = await ExpectAsync(secondTransitions, "alice", connected: true);
+
+        await Assert.That(connected).IsGreaterThan(0);
+        await Assert.That(disconnected).IsGreaterThan(connected);
+        await Assert.That(reconnected).IsGreaterThan(disconnected);
+        await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
+    }
+
+    [Test]
+    public async Task UserRecordsExpireAndCleanShutdownRemovesTheServer()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        await using var staying = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var client = staying.Application.Services.GetRequiredService<RespireClient>();
+        Observe(staying);
+        await staying.Manager.OnConnectedAsync(NewConnection("alice"));
+        string stayingServer = (await ServersAsync(client, tag, "alice")).Single();
+        string leavingServer;
+
+        await using (var leaving = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false))
+        {
+            Observe(leaving);
+            await leaving.Manager.OnConnectedAsync(NewConnection("alice"));
+            await leaving.Manager.OnConnectedAsync(NewConnection("bob"));
+            leavingServer = (await ServersAsync(client, tag, "bob")).Single();
+
+            foreach (string user in new[] { "alice", "bob" })
+            {
+                var ttl = await client.Keys.ExpiryAsync(tag + "user:" + user);
+                await Assert.That(ttl.TimeToLive).IsNotNull().And.IsLessThanOrEqualTo(TimeSpan.FromHours(1));
+            }
+        }
+
+        await Assert.That(await ServersAsync(client, tag, "alice")).IsEquivalentTo([stayingServer]);
+        await Assert.That(await ServersAsync(client, tag, "bob")).IsEmpty();
+        await Assert.That(await client.Keys.ExistsAsync(tag + "server:" + leavingServer)).IsFalse();
+
+        // The remaining server extends the records of users it holds, and records a user again if the record expired.
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)staying.Manager;
+        await client.Keys.ExpireAsync(tag + "user:alice", RespireExpiry.Persist);
+        await manager.RefreshPresenceAsync();
+        await Assert.That((await client.Keys.ExpiryAsync(tag + "user:alice")).TimeToLive).IsNotNull();
+
+        await client.Keys.DeleteAsync(tag + "user:alice", CancellationToken.None);
+        await manager.RefreshPresenceAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        while (!(await ServersAsync(client, tag, "alice")).Contains(stayingServer))
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(20), deadline.Token);
+        }
+    }
+
+    [Test]
+    public async Task AppsWithDifferentPubSubPrefixesTrackPresenceSeparately()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var first = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            pubSubPrefix: "first:");
+        await using var second = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            pubSubPrefix: "second:");
+        var firstTransitions = Observe(first);
+        var secondTransitions = Observe(second);
+
+        await first.Manager.OnConnectedAsync(NewConnection("alice"));
+        await second.Manager.OnConnectedAsync(NewConnection("alice"));
+        await ExpectAsync(firstTransitions, "alice", connected: true);
+        await ExpectAsync(secondTransitions, "alice", connected: true);
+        await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
     }
 
     [Test]
@@ -202,12 +329,14 @@ public class UserPresenceTests(RedisTestContainer fixture)
         try
         {
             await offlineEntered.Task.WaitAsync(deadline.Token);
-            await ExpectAsync(transitions, "alice", connected: false);
+            long offline = await ExpectAsync(transitions, "alice", connected: false);
 
-            // The subscription lock is free, so the reconnect is reported before the earlier handler finishes.
+            // The subscription lock is free, so the reconnect is reported before the earlier handler finishes,
+            // with a greater version that lets consumers discard the late offline update.
             await manager.OnConnectedAsync(NewConnection("alice"));
-            await ExpectAsync(transitions, "alice", connected: true);
+            long online = await ExpectAsync(transitions, "alice", connected: true);
             await Assert.That(disconnecting.IsCompleted).IsFalse();
+            await Assert.That(online).IsGreaterThan(offline);
         }
         finally
         {
@@ -231,7 +360,7 @@ public class UserPresenceTests(RedisTestContainer fixture)
         // The first connection on any server reports the user as connected, on that server only.
         var secondA = NewConnection("{alice}");
         await second.Manager.OnConnectedAsync(secondA);
-        await ExpectAsync(secondTransitions, "{alice}", connected: true);
+        long connected = await ExpectAsync(secondTransitions, "{alice}", connected: true);
 
         // Later connections, on another server or the same one, report nothing.
         var firstA = NewConnection("{alice}");
@@ -246,7 +375,7 @@ public class UserPresenceTests(RedisTestContainer fixture)
 
         // Closing the user's last connection anywhere reports the user as disconnected.
         await second.Manager.OnDisconnectedAsync(secondA);
-        await ExpectAsync(secondTransitions, "{alice}", connected: false);
+        await Assert.That(await ExpectAsync(secondTransitions, "{alice}", connected: false)).IsGreaterThan(connected);
         await Assert.That(await users.GetConnectedUsersAsync(["{alice}"])).IsEmpty();
 
         await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
@@ -274,11 +403,19 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     // Handlers run before the lifetime manager completes the connection change, so the event is already queued.
-    private static async Task ExpectAsync(Channel<RespireUserPresenceTransition> transitions, string userId, bool connected)
+    // Returns the transition's version.
+    private static async Task<long> ExpectAsync(Channel<RespireUserPresenceTransition> transitions, string userId, bool connected)
     {
         await Assert.That(transitions.Reader.TryRead(out var transition)).IsTrue();
-        await Assert.That(transition).IsEqualTo(new RespireUserPresenceTransition(userId, connected));
+        await Assert.That((transition.UserId, transition.Connected)).IsEqualTo((userId, connected));
+        return transition.Version;
     }
+
+    private static string Tag(string prefix) => "{" + prefix + typeof(BackplaneTestHub).FullName + "}:presence:";
+
+    // The servers recorded as holding the user, without the version field.
+    private static async Task<string[]> ServersAsync(RespireClient client, string tag, string userId)
+        => [.. (await client.Hashes.FieldsAsync(tag + "user:" + userId)).Where(static field => field != "v")];
 
     private static HubConnectionContext NewConnection(string userId)
         => new(new DefaultConnectionContext(Guid.NewGuid().ToString("N")), new(), NullLoggerFactory.Instance)

@@ -8,12 +8,14 @@ Respire.SignalR.IRespireHubPresence<THub>.UserPresenceChanged -> System.Func<Res
 Respire.SignalR.RespireUserPresenceTransition
 Respire.SignalR.RespireUserPresenceTransition.Connected.get -> bool
 Respire.SignalR.RespireUserPresenceTransition.Connected.init -> void
-Respire.SignalR.RespireUserPresenceTransition.Deconstruct(out string! UserId, out bool Connected) -> void
+Respire.SignalR.RespireUserPresenceTransition.Deconstruct(out string! UserId, out bool Connected, out long Version) -> void
 Respire.SignalR.RespireUserPresenceTransition.Equals(Respire.SignalR.RespireUserPresenceTransition other) -> bool
 Respire.SignalR.RespireUserPresenceTransition.RespireUserPresenceTransition() -> void
-Respire.SignalR.RespireUserPresenceTransition.RespireUserPresenceTransition(string! UserId, bool Connected) -> void
+Respire.SignalR.RespireUserPresenceTransition.RespireUserPresenceTransition(string! UserId, bool Connected, long Version) -> void
 Respire.SignalR.RespireUserPresenceTransition.UserId.get -> string!
 Respire.SignalR.RespireUserPresenceTransition.UserId.init -> void
+Respire.SignalR.RespireUserPresenceTransition.Version.get -> long
+Respire.SignalR.RespireUserPresenceTransition.Version.init -> void
 override Respire.SignalR.RespireUserPresenceTransition.GetHashCode() -> int
 static Respire.SignalR.RespireUserPresenceTransition.operator !=(Respire.SignalR.RespireUserPresenceTransition left, Respire.SignalR.RespireUserPresenceTransition right) -> bool
 static Respire.SignalR.RespireUserPresenceTransition.operator ==(Respire.SignalR.RespireUserPresenceTransition left, Respire.SignalR.RespireUserPresenceTransition right) -> bool

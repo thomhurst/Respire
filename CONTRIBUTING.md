@@ -69,6 +69,15 @@ another package's project: a package's own tests do not check the catalog. For a
 use `-p:RespireTestFilter=LoggingCatalogTests.cs|CommandRouteOwnership.cs` and
 `--treenode-filter '/*/*/LoggingCatalogTests/*'` as described below.
 
+## Documentation code blocks
+
+CI compiles every C# fence in the READMEs, `website/docs` and `docs` against the packed
+packages. When you add or change one, pack the packages and run
+`scripts/Verify-DocSnippets.ps1 -PackagesPath <folder> -Version <version> -UseAgentGuard`.
+Snippets run as statements with `builder` in scope; declare the types and helpers a snippet
+uses after its statements, with the `doc-test-tail-declaration` directive described at the
+top of the script.
+
 ## Focused unit tests within the agent memory guard
 
 The full `Respire.Tests` compilation can exceed the local agent's 2048 MB process-tree
