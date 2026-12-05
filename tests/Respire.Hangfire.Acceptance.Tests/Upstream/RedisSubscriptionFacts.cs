@@ -52,17 +52,15 @@ public class RedisSubscriptionFacts : UpstreamRedisTest
     [Test]
     public void WaitForJob_WaitForTheTimeout()
     {
-        //Arrange
-        Stopwatch sw = new Stopwatch();
         var subscription = new RedisSubscription(_storage, RedisUtils.CreateSubscriber());
-        var timeout = TimeSpan.FromMilliseconds(100);
-        sw.Start();
+        var minimumWait = TimeSpan.FromMilliseconds(99);
+        // Windows wait handles can time out up to one system clock tick early.
+        var tolerance = TimeSpan.FromMilliseconds(OperatingSystem.IsWindows() ? 16 : 1);
 
-        //Act
-        subscription.WaitForJob(timeout, _cts.Token);
+        var stopwatch = Stopwatch.StartNew();
+        subscription.WaitForJob(minimumWait + tolerance, _cts.Token);
+        stopwatch.Stop();
 
-        //Assert
-        sw.Stop();
-        Assert.True(sw.ElapsedMilliseconds >= 99);
+        Assert.True(stopwatch.Elapsed >= minimumWait, $"WaitForJob returned after {stopwatch.Elapsed}.");
     }
 }
