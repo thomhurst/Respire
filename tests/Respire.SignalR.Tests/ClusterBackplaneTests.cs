@@ -37,7 +37,7 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ClusterReportsUserPresenceTransitionsAcrossNodes(bool sharded)
+    public async Task ClusterReportsUserPresenceTransitions(bool sharded)
         => await UserPresenceTests.AssertTransitionsAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
 
     [Test]

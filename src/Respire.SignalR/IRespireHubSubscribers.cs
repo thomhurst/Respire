@@ -31,15 +31,6 @@ internal sealed class RespireHubSubscribers<THub>(RespireClient client, IOptions
         CancellationToken cancellationToken = default)
         => QueryAsync(userIds, RedisChannels.User, cancellationToken);
 
-    // A single-name query for presence checks, without the batch path's de-duplication and result list.
-    internal async ValueTask<bool> IsUserConnectedAsync(string userId, CancellationToken cancellationToken)
-    {
-        var server = (ServerCommands)client.Server;
-        RespireChannel[] channels = [client.ResolveChannel(RedisChannels.User(_hubPrefix, userId))];
-        var subscribed = await server.GetSubscribedChannelsAsync(channels, _sharded, cancellationToken).ConfigureAwait(false);
-        return subscribed.Count != 0;
-    }
-
     private async ValueTask<IReadOnlyList<string>> QueryAsync(IReadOnlyList<string> names,
         Func<string, string, string> channelName, CancellationToken cancellationToken)
     {

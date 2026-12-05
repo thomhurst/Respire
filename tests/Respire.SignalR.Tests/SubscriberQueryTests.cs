@@ -59,7 +59,7 @@ public class SubscriberQueryTests(RedisTestContainer fixture)
 
     private sealed class OtherHub : Hub;
 
-    internal sealed class SubscriberQueryHook(bool sharded) : RespireCommandHook
+    private sealed class SubscriberQueryHook(bool sharded) : RespireCommandHook
     {
         private readonly string _command = sharded ? "PUBSUB SHARDNUMSUB" : "PUBSUB NUMSUB";
         private int _queries;

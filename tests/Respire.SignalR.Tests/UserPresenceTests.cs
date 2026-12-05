@@ -21,26 +21,140 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     [Test]
-    public async Task WithoutHandlersConnectionsSendNoPresenceQueries()
+    public async Task WithoutHandlersConnectionsSendNoPresenceRequests()
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";
-        var hook = new SubscriberQueryTests.SubscriberQueryHook(sharded: false);
+        var hook = new PresenceHook();
         await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false, commandHook: hook);
         var manager = host.Manager;
 
         var connection = NewConnection("alice");
         await manager.OnConnectedAsync(connection);
         await manager.OnDisconnectedAsync(connection);
-        await Assert.That(hook.Queries).IsEqualTo(0);
+        await Assert.That(hook.Scripts).IsEqualTo(0);
 
-        // Positive control: the same lifecycle with a handler queries before subscribing and after unsubscribing.
+        // Positive control: with a handler, the first and last local connection each run the presence script.
         var transitions = Observe(host);
         connection = NewConnection("alice");
         await manager.OnConnectedAsync(connection);
         await manager.OnDisconnectedAsync(connection);
-        await Assert.That(hook.Queries).IsEqualTo(2);
+        await Assert.That(hook.Scripts).IsEqualTo(2);
         await ExpectAsync(transitions, "alice", connected: true);
         await ExpectAsync(transitions, "alice", connected: false);
+    }
+
+    [Test]
+    public async Task HandoffReportsConnectedWhenTheOldServerLeavesBeforeTheNewServerJoins()
+    {
+        // The new server has subscribed but not yet recorded the user when the old server's last connection closes.
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        var newHook = new PresenceHook();
+        await using var oldServer = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var newServer = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: newHook);
+        var oldTransitions = Observe(oldServer);
+        var newTransitions = Observe(newServer);
+        var leaving = NewConnection("alice");
+        await oldServer.Manager.OnConnectedAsync(leaving);
+        await ExpectAsync(oldTransitions, "alice", connected: true);
+
+        var joining = newHook.HoldNextScript(() => newServer.Manager.OnConnectedAsync(NewConnection("alice")));
+        await newHook.Held;
+        await oldServer.Manager.OnDisconnectedAsync(leaving);
+        await ExpectAsync(oldTransitions, "alice", connected: false);
+        newHook.Release();
+        await joining;
+        await ExpectAsync(newTransitions, "alice", connected: true);
+        await AssertNoTransitionsAsync(oldTransitions, newTransitions);
+    }
+
+    [Test]
+    public async Task HandoffReportsNothingWhenTheNewServerJoinsBeforeTheOldServerLeaves()
+    {
+        // The old server has unsubscribed but not yet removed its record when the new server's first connection opens.
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        var oldHook = new PresenceHook();
+        await using var oldServer = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: oldHook);
+        await using var newServer = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var oldTransitions = Observe(oldServer);
+        var newTransitions = Observe(newServer);
+        var leaving = NewConnection("alice");
+        await oldServer.Manager.OnConnectedAsync(leaving);
+        await ExpectAsync(oldTransitions, "alice", connected: true);
+
+        var disconnecting = oldHook.HoldNextScript(() => oldServer.Manager.OnDisconnectedAsync(leaving));
+        await oldHook.Held;
+        await newServer.Manager.OnConnectedAsync(NewConnection("alice"));
+        oldHook.Release();
+        await disconnecting;
+        await AssertNoTransitionsAsync(oldTransitions, newTransitions);
+    }
+
+    [Test]
+    public async Task SimultaneousFirstConnectionsOnTwoServersReportConnectedOnce()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        var firstHook = new PresenceHook();
+        var secondHook = new PresenceHook();
+        await using var first = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: firstHook);
+        await using var second = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: secondHook);
+        var firstTransitions = Observe(first);
+        var secondTransitions = Observe(second);
+
+        // Both servers have subscribed before either records the user.
+        var firstJoining = firstHook.HoldNextScript(() => first.Manager.OnConnectedAsync(NewConnection("alice")));
+        var secondJoining = secondHook.HoldNextScript(() => second.Manager.OnConnectedAsync(NewConnection("alice")));
+        await firstHook.Held;
+        await secondHook.Held;
+        firstHook.Release();
+        secondHook.Release();
+        await Task.WhenAll(firstJoining, secondJoining);
+
+        bool firstReported = firstTransitions.Reader.TryRead(out var firstTransition);
+        bool secondReported = secondTransitions.Reader.TryRead(out var secondTransition);
+        await Assert.That(firstReported ^ secondReported).IsTrue();
+        await Assert.That(firstReported ? firstTransition : secondTransition)
+            .IsEqualTo(new RespireUserPresenceTransition("alice", true));
+        await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
+    }
+
+    [Test]
+    public async Task CrashedServerStopsCountingOnceItsLeaseExpires()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        var crashingHook = new PresenceHook();
+        await using var crashing = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: crashingHook);
+        await using var surviving = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var crashingTransitions = Observe(crashing);
+        var survivingTransitions = Observe(surviving);
+        await crashing.Manager.OnConnectedAsync(NewConnection("alice"));
+        await ExpectAsync(crashingTransitions, "alice", connected: true);
+
+        // The crashed server neither disconnects nor renews; expire its lease as Redis would.
+        crashingHook.RejectAll = true;
+        var client = surviving.Application.Services.GetRequiredService<RespireClient>();
+        string tag = "{" + prefix + typeof(BackplaneTestHub).FullName + "}:presence:";
+        string crashedServer = (await client.Sets.MembersAsync(tag + "user:alice")).Single();
+        await Assert.That(await client.Keys.DeleteAsync(tag + "server:" + crashedServer, CancellationToken.None)).IsEqualTo(1);
+
+        await surviving.Manager.OnConnectedAsync(NewConnection("alice"));
+        var members = await client.Sets.MembersAsync(tag + "user:alice");
+        var leases = new List<string>();
+
+        foreach (string member in members)
+        {
+            leases.Add($"{member}={await client.Keys.ExistsAsync(tag + "server:" + member)}");
+        }
+
+        string state = $"crashed={crashedServer}; members: {string.Join(", ", leases)}; rejected={crashingHook.Rejected}";
+        await Assert.That(survivingTransitions.Reader.TryRead(out var transition)).IsTrue().Because(state);
+        await Assert.That(transition).IsEqualTo(new RespireUserPresenceTransition("alice", true));
+        await Assert.That(members.Contains(crashedServer)).IsFalse().Because(state);
+        await AssertNoTransitionsAsync(crashingTransitions, survivingTransitions);
     }
 
     [Test]
@@ -109,11 +223,7 @@ public class UserPresenceTests(RedisTestContainer fixture)
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";
         await using var first = await BackplaneHost.StartAsync(firstEndpoint, prefix, false, sharded, cluster: cluster);
-        // Cluster clients make classic subscriptions on the same primary, so in classic Cluster mode the second
-        // server uses a direct connection to another node. Its own queries are then node-local, so the scenario
-        // makes the first server's queries the ones that must find a subscriber on another node.
-        await using var second = await BackplaneHost.StartAsync(secondEndpoint, prefix, false, sharded,
-            cluster: cluster && sharded);
+        await using var second = await BackplaneHost.StartAsync(secondEndpoint, prefix, false, sharded, cluster: cluster);
         var firstTransitions = Observe(first);
         var secondTransitions = Observe(second);
         var users = first.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
@@ -129,11 +239,6 @@ public class UserPresenceTests(RedisTestContainer fixture)
         await first.Manager.OnConnectedAsync(firstA);
         await first.Manager.OnConnectedAsync(firstB);
 
-        if (cluster && !sharded)
-        {
-            await AssertSubscribedOnNodesAsync(first, prefix, "{alice}", expectedNodes: 2);
-        }
-
         // Closing one of two local connections, then the last on a server while another server has one, reports nothing.
         await first.Manager.OnDisconnectedAsync(firstA);
         await first.Manager.OnDisconnectedAsync(firstB);
@@ -144,17 +249,15 @@ public class UserPresenceTests(RedisTestContainer fixture)
         await ExpectAsync(secondTransitions, "{alice}", connected: false);
         await Assert.That(await users.GetConnectedUsersAsync(["{alice}"])).IsEmpty();
 
-        await Assert.That(firstTransitions.Reader.TryRead(out _)).IsFalse();
-        await Assert.That(secondTransitions.Reader.TryRead(out _)).IsFalse();
+        await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
     }
 
-    private static async Task AssertSubscribedOnNodesAsync(BackplaneHost host, string prefix, string userId, int expectedNodes)
+    private static async Task AssertNoTransitionsAsync(params Channel<RespireUserPresenceTransition>[] transitions)
     {
-        var client = host.Application.Services.GetRequiredService<RespireClient>();
-        RespireChannel channel = prefix + typeof(BackplaneTestHub).FullName + ":user:" + userId;
-        var nodes = await client.Server.PubSubSubscriberCountsOnAllNodesAsync([channel]);
-        int subscribedNodes = nodes.Count(static node => node.Value.Any(static count => count.Subscribers > 0));
-        await Assert.That(subscribedNodes).IsEqualTo(expectedNodes);
+        foreach (var channel in transitions)
+        {
+            await Assert.That(channel.Reader.TryRead(out _)).IsFalse();
+        }
     }
 
     private static Channel<RespireUserPresenceTransition> Observe(BackplaneHost host)
@@ -182,4 +285,65 @@ public class UserPresenceTests(RedisTestContainer fixture)
         {
             UserIdentifier = userId,
         };
+
+    // Counts presence scripts, holds the next one before it is sent, or rejects every command.
+    private sealed class PresenceHook : RespireCommandHook
+    {
+        private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ManualResetEventSlim _release = new();
+        private int _scripts;
+        private int _hold;
+        private int _rejected;
+
+        internal int Rejected => Volatile.Read(ref _rejected);
+
+        internal int Scripts => Volatile.Read(ref _scripts);
+
+        internal Task Held => _held.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        internal bool RejectAll
+        {
+            get; set;
+        }
+
+        // Runs the operation on another thread, because the hook blocks the thread that sends the script.
+        internal Task HoldNextScript(Func<Task> operation)
+        {
+            Volatile.Write(ref _hold, 1);
+            return Task.Run(operation);
+        }
+
+        internal void Release() => _release.Set();
+
+        public override object? OnExecuting(RespireCommandContext context)
+        {
+            if (RejectAll)
+            {
+                Interlocked.Increment(ref _rejected);
+                throw new IOException("Server crashed: " + context.Command);
+            }
+
+            if (context.Command.StartsWith("EVAL", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref _scripts);
+
+                if (Interlocked.Exchange(ref _hold, 0) == 1)
+                {
+                    _held.TrySetResult();
+
+                    if (!_release.Wait(TimeSpan.FromSeconds(10)))
+                    {
+                        throw new TimeoutException("The held script was not released.");
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        public override void OnCompleted(RespireCommandContext context, object? state, RespireCommandOutcome outcome,
+            Exception? error)
+        {
+        }
+    }
 }
