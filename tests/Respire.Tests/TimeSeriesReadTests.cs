@@ -1,3 +1,4 @@
+using System.Text;
 using Respire.Commands;
 using Respire.Tests.Networking;
 using Respire.TimeSeries;
@@ -92,6 +93,37 @@ public class TimeSeriesReadTests
         var prefixed = new RespireTimeSeriesClient(client.WithKeyPrefix("p:"));
         await Assert.That(async () => await prefixed.QueryLabelsAsync()).ThrowsExactly<NotSupportedException>();
         await Assert.That(server.ReceivedCommands).IsEquivalentTo(["TS.QUERYLABELS LABELS", "TS.QUERYLABELS VALUES room FILTER type=temperature"]);
+    }
+
+    [Test]
+    [Arguments("*2\r\n+room\r\n:7\r\n")]
+    [Arguments("~2\r\n+room\r\n:7\r\n")]
+    [Arguments("*1\r\n$-1\r\n")]
+    [Arguments("~1\r\n#t\r\n")]
+    public async Task LabelQueriesRejectNonTextElements(string frame)
+    {
+        var reply = Encoding.UTF8.GetBytes(frame);
+        await using var server = new FakeRespServer(reply, reply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await Assert.That(async () => await client.TimeSeries.QueryLabelsAsync())
+            .ThrowsExactly<InvalidOperationException>().WithMessage("Unexpected RedisTimeSeries reply shape.");
+        await Assert.That(async () => await client.TimeSeries.QueryLabelValuesAsync("room"))
+            .ThrowsExactly<InvalidOperationException>().WithMessage("Unexpected RedisTimeSeries reply shape.");
+    }
+
+    [Test]
+    public async Task LabelQueriesPreserveTextAndEmptyCollections()
+    {
+        await using var server = new FakeRespServer(
+            "*2\r\n+room\r\n$1\r\n7\r\n"u8.ToArray(), "~2\r\n=5\r\ntxt:7\r\n$0\r\n\r\n"u8.ToArray(),
+            "*0\r\n"u8.ToArray(), "~0\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await Assert.That(await client.TimeSeries.QueryLabelsAsync()).IsEquivalentTo(["room", "7"]);
+        await Assert.That(await client.TimeSeries.QueryLabelValuesAsync("room")).IsEquivalentTo(["7", ""]);
+        await Assert.That(await client.TimeSeries.QueryLabelsAsync()).IsEmpty();
+        await Assert.That(await client.TimeSeries.QueryLabelValuesAsync("room")).IsEmpty();
     }
 
     [Test]

@@ -48,7 +48,14 @@ internal static class TimeSeriesReplyParser
 
         for (var index = 0; index < values.Length; index++)
         {
-            values[index] = result[index].AsString();
+            var token = result[index];
+
+            if (token.Type is not (RespireDataType.BulkString or RespireDataType.SimpleString or RespireDataType.VerbatimString))
+            {
+                throw UnexpectedReply();
+            }
+
+            values[index] = token.AsString();
         }
 
         return values;
