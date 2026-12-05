@@ -5,7 +5,12 @@ Both `net10.0` and `net11.0` use the same test concurrency policy.
 
 ## Concurrency policy
 
-The assembly sets no parallel limit; TUnit chooses how many tests run at once.
+Streaming tests run at most two cases per process. Hosted workers
+share CPU and Redis time even when each test has its own database. The
+[fixed-limit comparison](https://github.com/thomhurst/Respire/issues/1938)
+found 13 timeouts with unrestricted concurrency and none with two cases at a time.
+Adaptive parallelism respects this ceiling. A test can still run multiple workers.
+
 Tests that install unfiltered activity or meter listeners use unkeyed
 `[NotInParallel]`, so they run alone. Metric-only worker telemetry tests that filter
 by their own worker name share a keyed `[NotInParallel]`. Every other test uses an
