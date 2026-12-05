@@ -69,9 +69,12 @@ host ports.
 
 ## Stop or diagnose
 
+Copy the logs before removing the container. Each Redis and Sentinel process
+writes a separate `server-logs/<port>.log` file.
+
 ```sh
 docker compose -p respire-sentinel-sample -f samples/Respire.Samples.Sentinel/compose.yaml logs
-docker compose -p respire-sentinel-sample -f samples/Respire.Samples.Sentinel/compose.yaml exec -T sentinel cat /data/27100/server.log
+docker compose -p respire-sentinel-sample -f samples/Respire.Samples.Sentinel/compose.yaml cp sentinel:/tmp/server-logs .
 docker compose -p respire-sentinel-sample -f samples/Respire.Samples.Sentinel/compose.yaml down --volumes
 ```
 

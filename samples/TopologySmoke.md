@@ -15,10 +15,11 @@ gh run download RUN_ID --dir topology-smoke-results
 ```
 
 Each of the four jobs uploads a `topology-sample-<sample>-<framework>` artifact
-with build, Compose, Redis command, and server logs, plus `sample.log`. Sentinel
-also writes `promotion.json` with the old and new primary ports; a null new port
-means no promotion was seen. Read the failing step and logs even if some sample
-operations succeeded.
+with build, Compose, and Redis command logs, plus `sample.log`. Find each Redis
+or Sentinel process's output in `server-logs/<port>.log`, even if the container
+exited before cleanup. Sentinel also writes `promotion.json` with the old and new
+primary ports. A null new port means no promotion was seen. Read the failing step
+and logs even if some sample operations succeeded.
 
 ## Run the same checks locally
 

@@ -219,7 +219,7 @@ class Smoke:
 
     def cleanup_compose(self):
         for arguments, name in ((["logs", "--no-color"], "compose-logs"),
-                                (["exec", "-T", self.service, "sh", "-c", "cat /data/*/server.log"], "server-logs")):
+                                (["cp", f"{self.service}:/tmp/server-logs", str(self.logs)], "server-logs")):
             try:
                 self.run(self.compose + arguments, name)
             except Exception as error:

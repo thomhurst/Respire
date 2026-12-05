@@ -90,7 +90,11 @@ class LifecycleContracts(unittest.TestCase):
             self.assertEqual(commands, [])  # No ownership: no Docker operation, including cleanup.
             smoke.owned = True
             smoke.cleanup()
-            self.assertEqual(commands[-1], smoke.compose + ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "10"])
+            self.assertEqual(commands, [
+                smoke.compose + ["logs", "--no-color"],
+                smoke.compose + ["cp", "cluster:/tmp/server-logs", str(smoke.logs)],
+                smoke.compose + ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "10"],
+            ])
 
     @unittest.skipUnless(sys.platform == "linux", "Controller process supervision requires Linux")
     def test_polling_keeps_only_latest_output(self):

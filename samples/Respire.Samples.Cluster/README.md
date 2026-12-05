@@ -53,11 +53,12 @@ change only the published port.
 
 ## Stop or diagnose
 
-If readiness fails, check the logs, then tear down:
+If readiness fails, copy the logs before removing the container. Each node's
+output is in `server-logs/<port>.log`.
 
 ```sh
 docker compose -p respire-cluster-sample -f samples/Respire.Samples.Cluster/compose.yaml logs
-docker compose -p respire-cluster-sample -f samples/Respire.Samples.Cluster/compose.yaml exec -T cluster cat /data/7000/server.log
+docker compose -p respire-cluster-sample -f samples/Respire.Samples.Cluster/compose.yaml cp cluster:/tmp/server-logs .
 docker compose -p respire-cluster-sample -f samples/Respire.Samples.Cluster/compose.yaml down --volumes
 ```
 
