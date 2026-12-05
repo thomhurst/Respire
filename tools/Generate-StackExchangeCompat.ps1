@@ -1,8 +1,14 @@
 param(
-    [string]$AssemblyPath = "$HOME/.nuget/packages/stackexchange.redis/3.4.35/lib/net10.0/StackExchange.Redis.dll"
+    [string]$AssemblyPath
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not $AssemblyPath) {
+    $packages = [xml](Get-Content -Raw (Join-Path $PSScriptRoot '../Directory.Packages.props'))
+    $version = $packages.SelectSingleNode('//PackageVersion[@Include="StackExchange.Redis"]').Version
+    $cache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $HOME '.nuget/packages' }
+    $AssemblyPath = Join-Path $cache "stackexchange.redis/$version/lib/net10.0/StackExchange.Redis.dll"
+}
 $packageRoot = Split-Path (Split-Path (Split-Path (Split-Path (Split-Path $AssemblyPath))))
 $packageVersion = Split-Path (Split-Path (Split-Path (Split-Path $AssemblyPath))) -Leaf
 [void][Reflection.Assembly]::LoadFrom((Join-Path $packageRoot "respite/$packageVersion/lib/net10.0/RESPite.dll"))
@@ -34,6 +40,7 @@ function Generate-Class($className, $interfaceNames, $excluded) {
         # Keep unsupported overloads of partially implemented method families explicit.
         $name = $method.Name -replace 'Async$', ''
         $parameterInfo = $method.GetParameters()
+        if ($name -eq 'SetAdd' -and $parameterInfo.Count -eq 3) { continue }
         if ($name -in @('StringIncrement', 'StringDecrement') -and $parameterInfo.Count -eq 3 -and $parameterInfo[1].ParameterType -eq [long]) { continue }
         if ($name -eq 'ScriptEvaluate' -and $parameterInfo[0].ParameterType -eq [string]) { continue }
         $parameters = $method.GetParameters() | ForEach-Object {
@@ -63,7 +70,7 @@ function Generate-Class($className, $interfaceNames, $excluded) {
 }
 
 $hashList = @('HashGetAll', 'HashLength', 'HashDelete', 'ListLength', 'ListGetByIndex', 'ListLeftPush', 'ListRemove', 'ListTrim', 'ListRightPopLeftPush', 'LockTake', 'LockExtend', 'LockRelease', 'IdentifyEndpoint', 'Publish')
-$hangfire = @('KeyExists', 'KeyPersist', 'KeyTimeToLive', 'StringGet', 'SetAdd', 'SetRemove', 'SetMembers', 'SetLength', 'SortedSetAdd', 'SortedSetRemove', 'SortedSetLength', 'SortedSetRangeByRank', 'SortedSetRangeByRankWithScores', 'SortedSetRangeByScore', 'SortedSetRangeByScoreWithScores', 'SortedSetScan')
+$hangfire = @('KeyExists', 'KeyPersist', 'KeyTimeToLive', 'StringGet', 'SetRemove', 'SetMembers', 'SetLength', 'SortedSetAdd', 'SortedSetRemove', 'SortedSetLength', 'SortedSetRangeByRank', 'SortedSetRangeByRankWithScores', 'SortedSetRangeByScore', 'SortedSetRangeByScoreWithScores', 'SortedSetScan')
 $orleans = @('SortedSetRangeByValue', 'SortedSetRemoveRangeByValue')
 $async = @('HashGetAsync', 'HashGetLeaseAsync', 'HashSetAsync', 'KeyExpireAsync', 'KeyDeleteAsync', 'ListRangeAsync', 'ListRightPushAsync', 'CreateTransaction', 'Database', 'Multiplexer', 'Wait', 'WaitAll', 'TryWait') + @($hashList | ForEach-Object { $_ + 'Async' })
 Generate-Class 'CompatDatabaseAsync' @('IDatabaseAsync', 'IRedisAsync') ($async + @(($hangfire + $orleans) | ForEach-Object { $_ + 'Async' }))

@@ -118,7 +118,7 @@ jobs:
             echo "Requested StackExchange.Redis: $STACKEXCHANGE_REDIS_BENCHMARK_VERSION"
             echo "Runner image: $ImageOS $ImageVersion"
             echo 'Redis endpoint: localhost:6379 (Docker port mapping, no TLS)'
-            echo 'Redis image: mirror.gcr.io/library/redis:8.10'
+            docker inspect "$REDIS_CONTAINER_ID" --format 'Redis image: {{.Config.Image}}'
             docker inspect "$REDIS_CONTAINER_ID" --format 'Redis image ID: {{.Image}}'
             docker exec "$REDIS_CONTAINER_ID" redis-server --version
             uname -a

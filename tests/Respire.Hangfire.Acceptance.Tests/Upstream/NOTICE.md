@@ -3,7 +3,7 @@
 These files adapt `Hangfire.Redis.Tests` from
 [Hangfire.Redis.StackExchange commit da8e39a33df204900afc30aeb65110f76f081c55](https://github.com/marcoCasamento/Hangfire.Redis.StackExchange/tree/da8e39a33df204900afc30aeb65110f76f081c55/Hangfire.Redis.Tests).
 This is the repository commit in the NuGet metadata for `Hangfire.Redis.StackExchange` 1.12.0.
-The tests execute that NuGet package, not a rebuilt or modified copy of its production source.
+The tests execute the NuGet package version selected in `Directory.Packages.props`.
 
 Copyright © 2015 Marco Casamento. The original product is by Sergey Odinokov.
 The upstream package declares `LGPL-3.0-or-later`; the copied upstream notice is

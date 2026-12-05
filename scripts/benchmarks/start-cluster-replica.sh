@@ -9,6 +9,7 @@ port $port
 bind 0.0.0.0
 protected-mode no
 cluster-enabled yes
+cluster-bus-port-protected-mode no
 cluster-config-file /tmp/respire-cluster-$port-nodes.conf
 cluster-announce-ip 127.0.0.1
 cluster-announce-port $port
@@ -17,6 +18,12 @@ appendonly no
 save ""
 CONF
   redis-server "/tmp/respire-cluster-$port.conf" --daemonize yes
+done
+attempt=0
+until [ "$(redis-cli -p "$primary" PING)" = PONG ] && [ "$(redis-cli -p "$replica" PING)" = PONG ]; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -ge 30 ]; then echo 'Cluster nodes did not start.' >&2; exit 1; fi
+  sleep 1
 done
 test "$(redis-cli -p "$primary" CLUSTER ADDSLOTSRANGE 0 16383)" = OK
 primary_id=$(redis-cli -p "$primary" CLUSTER MYID)

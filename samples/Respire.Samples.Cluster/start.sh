@@ -8,7 +8,7 @@ trap 'exit 0' INT TERM
 for port in 7000 7001 7002; do
     mkdir -p "/data/$port"
     redis-server --port "$port" --dir "/data/$port" --bind 0.0.0.0 --protected-mode no \
-        --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 1000 \
+        --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file nodes.conf --cluster-node-timeout 1000 \
         --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" \
         --save '' --appendonly no > "/data/$port/server.log" 2>&1 &
     pids="$pids $!"

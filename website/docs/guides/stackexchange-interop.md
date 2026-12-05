@@ -14,7 +14,7 @@ See [RSP0006](../diagnostics/RSP0006.md) for the affected APIs and the exact `No
 `RedisValue`, `RedisResult`, `IConnectionMultiplexer`) run on Respire. Use it during migration or at
 library boundaries; use Respire's native typed APIs everywhere else.
 
-The package targets .NET 10 and .NET 11 and depends on StackExchange.Redis 3.4.0 or later.
+The package targets .NET 10 and .NET 11 and depends on StackExchange.Redis 3.5.0 or later.
 
 ```bash
 dotnet add package Respire.StackExchangeCompat
@@ -28,7 +28,7 @@ The adapter implements the members these libraries call. It is not a full StackE
 | --- | --- | --- | --- |
 | `Microsoft.Extensions.Caching.StackExchangeRedis` | 11.0.0 | Supported | `Respire.Caching` via `AddRespireDistributedCache` |
 | `Microsoft.AspNetCore.DataProtection.StackExchangeRedis` | 11.0.0 | Supported | `Respire.DataProtection` via `PersistKeysToRespire` |
-| `Hangfire.Redis.StackExchange` | 1.12.0 | Supported; see [Use Respire with Hangfire](./hangfire-acceptance) | Keep the adapter at the Hangfire boundary |
+| `Hangfire.Redis.StackExchange` | 1.13.0 | Supported; see [Use Respire with Hangfire](./hangfire-acceptance) | Keep the adapter at the Hangfire boundary |
 | Orleans Redis providers | 10.2.2 | Supported; see [Use Respire with Orleans](./orleans-compatibility) | Keep the adapter at the Orleans boundary |
 | `Microsoft.AspNetCore.SignalR.StackExchangeRedis` | | **Not supported** | `Respire.SignalR` via `AddRespire` |
 

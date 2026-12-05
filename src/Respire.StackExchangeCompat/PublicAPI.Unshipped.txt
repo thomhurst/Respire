@@ -43,6 +43,7 @@
 [RSP0006]Respire.StackExchangeCompat.RespireConnectionMultiplexer.GetServers() -> StackExchange.Redis.IServer![]!
 *REMOVED*Respire.StackExchangeCompat.RespireConnectionMultiplexer.GetSubscriber(object? asyncState = null) -> StackExchange.Redis.ISubscriber!
 [RSP0006]Respire.StackExchangeCompat.RespireConnectionMultiplexer.GetSubscriber(object? asyncState = null) -> StackExchange.Redis.ISubscriber!
+[RSP0006]Respire.StackExchangeCompat.RespireConnectionMultiplexer.HashSlot(StackExchange.Redis.RedisChannel channel) -> int
 *REMOVED*Respire.StackExchangeCompat.RespireConnectionMultiplexer.HashSlot(StackExchange.Redis.RedisKey key) -> int
 [RSP0006]Respire.StackExchangeCompat.RespireConnectionMultiplexer.HashSlot(StackExchange.Redis.RedisKey key) -> int
 *REMOVED*Respire.StackExchangeCompat.RespireConnectionMultiplexer.HashSlotMoved -> System.EventHandler<StackExchange.Redis.HashSlotMovedEventArgs>

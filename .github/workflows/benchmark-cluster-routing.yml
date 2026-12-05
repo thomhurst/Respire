@@ -106,6 +106,7 @@ jobs:
           bind 0.0.0.0
           protected-mode no
           cluster-enabled yes
+          cluster-bus-port-protected-mode no
           cluster-config-file /tmp/cluster-ready-nodes.conf
           cluster-announce-ip 127.0.0.1
           cluster-announce-port 6380
