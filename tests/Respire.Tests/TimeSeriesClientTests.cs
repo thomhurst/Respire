@@ -450,6 +450,38 @@ public class TimeSeriesClientTests
     }
 
     [Test]
+    [Arguments("*2\r\n+labels\r\n:1\r\n")]
+    [Arguments("*2\r\n+rules\r\n:1\r\n")]
+    [Arguments("%1\r\n+labels\r\n~0\r\n")]
+    [Arguments("%1\r\n+rules\r\n~0\r\n")]
+    [Arguments("*2\r\n+labels\r\n*1\r\n%1\r\n+room\r\n+1\r\n")]
+    [Arguments("*2\r\n+rules\r\n*1\r\n~3\r\n+dest\r\n:10\r\n+avg\r\n")]
+    [Arguments("%1\r\n+rules\r\n%1\r\n+dest\r\n~2\r\n:10\r\n+avg\r\n")]
+    public async Task Info_RejectsMalformedLabelsAndRules(string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var exception = await Assert.That(async () => await client.TimeSeries.GetInfoAsync("series"))
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).IsEqualTo("Unexpected RedisTimeSeries reply shape.");
+    }
+
+    [Test]
+    [Arguments("*4\r\n+labels\r\n*0\r\n+rules\r\n*0\r\n")]
+    [Arguments("%2\r\n+labels\r\n%0\r\n+rules\r\n%0\r\n")]
+    public async Task Info_PreservesEmptyLabelsAndRules(string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var info = await client.TimeSeries.GetInfoAsync("series");
+
+        await Assert.That(info.Labels).IsEmpty();
+        await Assert.That(info.Rules).IsEmpty();
+    }
+
+    [Test]
     public async Task Info_PreservesBinarySuffixAndPhysicalKeysOutsideThePrefix()
     {
         byte[] prefix = [0xFF, (byte)':'];
