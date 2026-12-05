@@ -59,7 +59,9 @@ internal static class TimeSeriesReplyParser
 
     /// <summary>Parses a TS.GET reply, which is <c>[timestamp, value]</c> or an empty array (or null) for a series without samples.</summary>
     internal static RespireTimeSeriesSample? ParseLatest(RespireResult result)
-        => result.IsNull || result.Count == 0 ? null : ParseSample(result);
+    {
+        return result.IsNull || IsEmptyArray(result) ? null : ParseSample(result);
+    }
 
     /// <param name="result">The TS.MGET, TS.MRANGE, or TS.MREVRANGE reply.</param>
     /// <param name="latestSample">True for TS.MGET, whose series hold one optional sample instead of a list.</param>
@@ -74,7 +76,7 @@ internal static class TimeSeriesReplyParser
             {
                 var data = result[index + 1];
 
-                if (data.Count < 2)
+                if (data.Type != RespireDataType.Array || data.Count < 2)
                 {
                     throw UnexpectedReply();
                 }
@@ -89,11 +91,16 @@ internal static class TimeSeriesReplyParser
         }
 
         // RESP2: [key, labels, samples] per series.
+        if (result.Type != RespireDataType.Array)
+        {
+            throw UnexpectedReply();
+        }
+
         var series = new List<RespireTimeSeriesSeries>(result.Count);
 
         foreach (var item in result)
         {
-            if (item.Count != 3)
+            if (item.Type != RespireDataType.Array || item.Count != 3)
             {
                 throw UnexpectedReply();
             }
@@ -235,11 +242,23 @@ internal static class TimeSeriesReplyParser
 
     // TS.MGET returns [timestamp, value], or an empty array for a series without samples.
     private static IReadOnlyList<RespireTimeSeriesSample> ParseLatestSample(RespireResult sample)
-        => sample.Count == 0 ? [] : [ParseSample(sample)];
+    {
+        return IsEmptyArray(sample) ? [] : [ParseSample(sample)];
+    }
+
+    private static bool IsEmptyArray(RespireResult result)
+    {
+        return result.Type == RespireDataType.Array && result.Count == 0;
+    }
 
     // Ranges return [[timestamp, value], ...].
     private static List<RespireTimeSeriesSample> ParseSampleList(RespireResult samples)
     {
+        if (samples.Type != RespireDataType.Array)
+        {
+            throw UnexpectedReply();
+        }
+
         var result = new List<RespireTimeSeriesSample>(samples.Count);
 
         foreach (var sample in samples)
@@ -252,7 +271,7 @@ internal static class TimeSeriesReplyParser
 
     private static RespireTimeSeriesSample ParseSample(RespireResult sample)
     {
-        if (sample.Count != 2)
+        if (sample.Type != RespireDataType.Array || sample.Count != 2)
         {
             throw UnexpectedReply();
         }
