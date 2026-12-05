@@ -1,10 +1,10 @@
-"""Wait for every other pull request workflow on a head, and fail if any of them failed.
+"""Wait for pull request CI workflows on a head, and fail if any of them failed.
 
 The `CI Passed` job in ci.yml is the only required status check, so native auto-merge
 merges as soon as it passes. Its `needs` cover ci.yml; this gate covers every other
-workflow that a pull request event started for the same head: Modular Pipeline, the
-path-filtered regression workflows, docs, agent guard, the Claude review, and an
-opted-in full .NET 10 run. Without it, a failure in one of them would not stop the merge.
+CI workflow that a pull request event started for the same head, including Modular
+Pipeline, path-filtered regression workflows, docs, agent guard, and opted-in full
+.NET 10 runs. Agents check Claude review separately before merging.
 
 Per workflow file, the newest run that is not `skipped` decides. A run whose jobs were
 all skipped (a draft, or an unrelated label) neither passes nor hides an earlier result.
@@ -22,6 +22,7 @@ from fnmatch import fnmatch
 
 PR_EVENTS = {"pull_request", "pull_request_target"}
 EXCLUDED_PATHS = (
+    ".github/workflows/claude-code-review.yml",
     ".github/workflows/benchmark-*.yml",
     ".github/workflows/benchmark-*.yaml",
     ".github/workflows/server-compatibility.yml",
@@ -98,7 +99,7 @@ def main(argv=None):
             print("Pull request workflows failed:\n  " + "\n  ".join(failed), file=sys.stderr)
             return 1
         if not pending:
-            print("Every other pull request workflow on this head passed.")
+            print("All applicable pull request CI workflows on this head passed.")
             return 0
         if time.monotonic() >= deadline:
             print("Timed out waiting for:\n  " + "\n  ".join(pending), file=sys.stderr)

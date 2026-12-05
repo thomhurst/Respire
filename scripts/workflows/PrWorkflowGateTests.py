@@ -60,6 +60,16 @@ class PrWorkflowGateTests(unittest.TestCase):
         self.assertEqual(evaluate([run("docs.yaml", "failure")], OWN),
                          ([], ["docs.yaml (1): failure"]))
 
+    def test_claude_review_does_not_gate_ci(self):
+        for status, conclusion in [("completed", "startup_failure"), ("completed", "failure"), ("in_progress", None)]:
+            with self.subTest(status=status, conclusion=conclusion):
+                review = run("claude-code-review.yml", conclusion, status, event="pull_request_target")
+                self.assertEqual(evaluate([review], OWN), ([], []))
+
+    def test_other_pull_request_target_startup_failures_still_block_ci(self):
+        other = run("other.yml", "startup_failure", event="pull_request_target")
+        self.assertEqual(evaluate([other], OWN), ([], ["other.yml (1): startup_failure"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -25,9 +25,8 @@
 # -ForAutoMerge is the gate for arming native auto-merge (Enable-AutoMerge.ps1).
 # GitHub then waits for the required `CI Passed` check itself, so CI may still be
 # queued or running, and mergeStateStatus may be BLOCKED by that pending check.
-# Everything else still applies: no check has failed, the `claude-review` check for
-# the current head has completed and passed (so its review exists and was read),
-# no unresolved threads, and the current-head Claude review is CLEAR or disposed.
+# Any reported Claude check must be terminal and passing. A manual review can
+# supply the required current-head verdict when the automatic job never started.
 #
 # Usage: pwsh scripts/Assert-PrGreen.ps1 -Pr 1234 [-Repo owner/name] [-ForAutoMerge]
 # Exit:  0 = safe to merge (or to arm auto-merge); 1 = DO NOT MERGE (reason printed to stderr).
@@ -78,9 +77,6 @@ if ($checks.Count -eq 0) {
 
 $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
 $reviewCheck = 'claude-review'
-if ($ForAutoMerge -and -not ($checks | Where-Object { $_.name -eq $reviewCheck })) {
-    Deny "no $reviewCheck check on the current head yet; wait for the review before arming auto-merge"
-}
 $bad = @()
 foreach ($c in $checks) {
     if ($null -ne $c.status) {
@@ -230,7 +226,7 @@ $claudeReviewReason = Get-UnansweredClaudeReviewReason -Comments $issueComments 
 if ($claudeReviewReason) { Deny $claudeReviewReason }
 
 if ($ForAutoMerge) {
-    Write-Host "OK #${Pr} -- MERGEABLE, no failed checks, $reviewCheck complete, no unresolved threads, Claude review answered. Safe to arm auto-merge."
+    Write-Host "OK #${Pr} -- MERGEABLE, no failed checks, no unresolved threads, Claude review policy satisfied. Safe to arm auto-merge."
 }
 else {
     Write-Host "OK #${Pr} -- MERGEABLE, CLEAN, $($checks.Count) check(s) green, no unresolved threads, Claude review answered. Safe to merge."
