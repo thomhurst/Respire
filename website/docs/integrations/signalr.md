@@ -138,9 +138,11 @@ raises the event once the subscription change is applied.
   keep handlers short. It logs and ignores handler exceptions. The token is canceled when the
   backplane stops.
 - Servers that change the same user's subscription at the same time can each report the same
-  transition, and transitions from different servers can arrive out of order. Publish
-  idempotent state, such as the user's current status, rather than counting events, and
-  re-read with `GetConnectedUsersAsync` when the order matters.
+  transition. Handlers for one user can also finish out of order, even on one server: the
+  backplane runs handlers after releasing its subscription lock, so a user who reconnects
+  quickly can be reported as connected while the handler for their previous disconnection is
+  still running. Publish idempotent state, such as the user's current status, rather than
+  counting events, and re-read with `GetConnectedUsersAsync` when the order matters.
 - A server that stops without closing its connections, for example after a crash, reports
   nothing. Its subscriptions end when Redis drops its connection, and `GetConnectedUsersAsync`
   then stops counting those users. Rely on that query for current presence, and have clients re-read
