@@ -35,11 +35,9 @@ internal sealed class AckHandler : IDisposable
         }
     }
 
-    /// <summary>Records one acknowledgement from a manager whose Redis subscription <paramref name="sharers"/>
-    /// managers share. Redis counts that subscription once, so each such acknowledgement counts 1/sharers.</summary>
-    internal void TriggerAck(int id, int sharers = 1)
+    internal void TriggerAck(int id)
     {
-        if (_pending.TryGetValue(id, out var pending) && pending.Receive(sharers))
+        if (_pending.TryGetValue(id, out var pending) && pending.Receive())
         {
             Complete(id, pending);
         }
@@ -78,24 +76,18 @@ internal sealed class AckHandler : IDisposable
     {
         private readonly Lock _gate = new();
         private long? _expected = expected;
-        // Received acknowledgements as an exact fraction: _numerator / _denominator.
-        private long _numerator;
-        private long _denominator = 1;
+        private long _received;
 
         internal TaskCompletionSource Completion
         {
             get;
         } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal bool Receive(int sharers)
+        internal bool Receive()
         {
             lock (_gate)
             {
-                _numerator = _numerator * sharers + _denominator;
-                _denominator *= sharers;
-                var divisor = GreatestCommonDivisor(_numerator, _denominator);
-                _numerator /= divisor;
-                _denominator /= divisor;
+                _received++;
                 return IsComplete();
             }
         }
@@ -109,16 +101,6 @@ internal sealed class AckHandler : IDisposable
             }
         }
 
-        private bool IsComplete() => _expected is { } expected && _numerator >= expected * _denominator;
-
-        private static long GreatestCommonDivisor(long left, long right)
-        {
-            while (right != 0)
-            {
-                (left, right) = (right, left % right);
-            }
-
-            return left;
-        }
+        private bool IsComplete() => _received >= _expected;
     }
 }

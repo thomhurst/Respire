@@ -441,6 +441,11 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 "Group membership changes by user need UseShardedPubSub on Cluster, where regular PUBLISH counts only node-local receivers.");
         }
 
+        if (_bus.IsSubscriptionShared(_channels.UserGroupManagement))
+        {
+            throw new NotSupportedException(SharedSubscriptionMessage);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         var id = Interlocked.Increment(ref _internalAckId);
         // Every Respire server, including this one, applies the command and acknowledges it. The
@@ -506,8 +511,10 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         }
 
         _ackHandler.Dispose();
-        RemoveLocalUserGroupSubscriber();
         await _bus.DisposeAsync().ConfigureAwait(false);
+        // Only now can no group message reach this manager's connections, so another manager
+        // sharing the subscription may acknowledge on its own again.
+        RemoveLocalUserGroupSubscriber();
         await _heartbeatTask.ConfigureAwait(false);
         await _clientResultsManager.CompleteAllAsync().ConfigureAwait(false);
     }
@@ -683,8 +690,8 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private async Task SubscribeToUserGroupManagementChannel()
     {
-        // Register before subscribing: a manager counted before it receives makes a caller time out,
-        // while one that receives before it is counted could let a caller complete early.
+        // Register before subscribing, so a manager that shares the subscription is seen as sharing
+        // by the time it can receive a command.
         _bus.AddLocalSubscriber(_channels.UserGroupManagement);
         Volatile.Write(ref _localUserGroupSubscriber, 1);
         var channel = await _bus.SubscribeAsync(_channels.UserGroupManagement).ConfigureAwait(false);
@@ -706,10 +713,16 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                     }
                 }
 
-                // Every server acknowledges, with or without local connections for the user. Managers
-                // sharing this client's subscription each send a share of the one receiver Redis counted.
-                var sharers = _bus.CountLocalSubscribers(_channels.UserGroupManagement);
-                await PublishAsync(_channels.Ack(command.ServerName), RedisProtocol.WriteAck(command.Id, sharers), channelMessage.Stopping).ConfigureAwait(false);
+                // Redis counted this subscription once. If another manager here shares it, one
+                // acknowledgement cannot vouch for both, so let the caller time out instead.
+                if (_bus.IsSubscriptionShared(_channels.UserGroupManagement))
+                {
+                    RedisLog.SharedUserGroupSubscription(_logger);
+                    return;
+                }
+
+                // Every server acknowledges, with or without local connections for the user.
+                await PublishAsync(_channels.Ack(command.ServerName), RedisProtocol.WriteAck(command.Id), channelMessage.Stopping).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -717,6 +730,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             }
         });
     }
+
+    private const string SharedSubscriptionMessage =
+        "Group membership changes by user need each hub lifetime manager to have its own Redis connection. Another manager for this hub shares this client.";
 
     private void RemoveLocalUserGroupSubscriber()
     {
@@ -732,9 +748,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         var channel = await _bus.SubscribeAsync(_channels.Ack(_serverName)).ConfigureAwait(false);
         channel.OnMessage(channelMessage =>
         {
-            var (ackId, sharers) = RedisProtocol.ReadAck(channelMessage.Message);
+            var ackId = RedisProtocol.ReadAck(channelMessage.Message);
 
-            _ackHandler.TriggerAck(ackId, sharers);
+            _ackHandler.TriggerAck(ackId);
         });
     }
 

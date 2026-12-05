@@ -6,8 +6,9 @@ namespace Respire.SignalR;
 /// <remarks>Every server applies each operation to its own connections, so the caller needs no
 /// connection IDs. Every server must run a Respire backplane that supports these operations;
 /// connections on Microsoft or older Respire servers are not affected. On Cluster, the membership
-/// changes need <see cref="RespireSignalROptions.UseShardedPubSub"/> and otherwise throw
-/// <see cref="NotSupportedException"/>.</remarks>
+/// changes need <see cref="RespireSignalROptions.UseShardedPubSub"/>. Each manager also needs its own
+/// <see cref="RespireClient"/>: managers for this hub that share one client's subscription do not
+/// acknowledge membership changes, and calls from them throw <see cref="NotSupportedException"/>.</remarks>
 public interface IRespireHubUserGroups<THub> where THub : Hub
 {
     /// <summary>Adds every current connection of the user, on every server, to the group.</summary>

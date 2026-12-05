@@ -52,17 +52,18 @@ internal sealed class RespirePubSub : IAsyncDisposable
         return _client.PublishAsync(Channel(channel), payload, token);
     }
 
-    // Managers that share a client share its Redis subscription to a channel, which Redis counts once.
-    // Keyed by client, then by the channel's physical identity.
-    private static readonly ConditionalWeakTable<RespireClient, ConcurrentDictionary<string, int>> LocalSubscribers = new();
+    // Managers whose clients share one core (the same client, or views such as WithKeyPrefix) share
+    // its Redis subscription to a channel, and Redis counts that subscription once. Keyed by core,
+    // then by the resolved physical channel.
+    private static readonly ConditionalWeakTable<object, ConcurrentDictionary<string, int>> LocalSubscribers = new();
 
-    /// <summary>Records that this manager subscribes to <paramref name="channel"/> on the shared client.</summary>
+    /// <summary>Records that this manager subscribes to <paramref name="channel"/>.</summary>
     internal void AddLocalSubscriber(string channel)
-        => LocalSubscribers.GetOrCreateValue(_client).AddOrUpdate(PhysicalName(channel), 1, static (_, count) => count + 1);
+        => LocalSubscribers.GetOrCreateValue(_client.Core).AddOrUpdate(PhysicalName(channel), 1, static (_, count) => count + 1);
 
     internal void RemoveLocalSubscriber(string channel)
     {
-        var counts = LocalSubscribers.GetOrCreateValue(_client);
+        var counts = LocalSubscribers.GetOrCreateValue(_client.Core);
         var key = PhysicalName(channel);
 
         while (counts.TryGetValue(key, out var count))
@@ -74,13 +75,13 @@ internal sealed class RespirePubSub : IAsyncDisposable
         }
     }
 
-    /// <summary>Returns how many managers share this client's subscription to <paramref name="channel"/>.</summary>
-    internal int CountLocalSubscribers(string channel)
-        => LocalSubscribers.TryGetValue(_client, out var counts) && counts.TryGetValue(PhysicalName(channel), out var count)
-            ? Math.Max(count, 1) : 1;
+    /// <summary>Whether another manager in this process shares this manager's Redis subscription to <paramref name="channel"/>.</summary>
+    internal bool IsSubscriptionShared(string channel)
+        => LocalSubscribers.TryGetValue(_client.Core, out var counts)
+            && counts.TryGetValue(PhysicalName(channel), out var count) && count > 1;
 
     private string PhysicalName(string channel)
-        => (_options.UseShardedPubSub ? "sharded:" : "classic:") + _options.ChannelPrefix + channel;
+        => (_options.UseShardedPubSub ? "sharded:" : "classic:") + _client.ResolveChannel(_options.ChannelPrefix + channel);
 
     internal async Task<ChannelSubscription> SubscribeAsync(string channel)
     {

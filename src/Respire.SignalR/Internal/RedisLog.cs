@@ -53,4 +53,7 @@ internal static partial class RedisLog
 
     [LoggerMessage(21, LogLevel.Trace, "Local broadcast writes completed (connection count {ConnectionCount}).")]
     internal static partial void BroadcastWritten(ILogger logger, int connectionCount);
+
+    [LoggerMessage(22, LogLevel.Warning, "Did not acknowledge a group membership change by user: another hub lifetime manager in this process shares this Redis subscription, so one acknowledgement cannot stand for both.", EventName = "SharedUserGroupSubscription")]
+    internal static partial void SharedUserGroupSubscription(ILogger logger);
 }
