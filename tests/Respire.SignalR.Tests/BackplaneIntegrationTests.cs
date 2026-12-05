@@ -842,6 +842,13 @@ internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposab
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
         builder.Logging.ClearProviders();
+
+        if (cluster)
+        {
+            // Long polling exposes a failed hub startup to the client as HTTP 500.
+            builder.Logging.AddConsole().SetMinimumLevel(LogLevel.Error);
+        }
+
         builder.Services.AddSingleton<IUserIdProvider, TestUserIdProvider>();
         var signalr = builder.Services.AddSignalR().AddMessagePackProtocol();
 

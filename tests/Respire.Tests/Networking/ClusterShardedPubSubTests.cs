@@ -81,6 +81,29 @@ public class ClusterShardedPubSubTests
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task ShardedSubscribeDuringInitialDiscoveryUsesTheSlotOwner(int protocol)
+    {
+        await using var cluster = new Cluster(protocol);
+        var slotsRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseSlots = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        cluster.First.GateCommand("CLUSTER SLOTS", releaseSlots.Task, () => slotsRequested.TrySetResult());
+        await using var client = cluster.CreateClient();
+        var startup = client.PingAsync().AsTask();
+        await slotsRequested.Task.WaitAsync(Deadline);
+
+        // A host can accept its first hub connection while its startup PING is discovering slots.
+        var subscribing = client.SubscribeShardedAsync("foo").AsTask();
+        releaseSlots.SetResult();
+        await startup.WaitAsync(Deadline);
+        await using var subscription = await subscribing.WaitAsync(Deadline);
+
+        await Assert.That(cluster.First.ReceivedCommands).DoesNotContain("SSUBSCRIBE foo");
+        await Assert.That(cluster.Second.ReceivedCommands).Contains("SSUBSCRIBE foo");
+    }
+
+    [Test]
     public async Task MovedSubscriptionUpdatesPublishRoutingWithoutCrossSlotCommands()
     {
         await using var cluster = new Cluster(2);
