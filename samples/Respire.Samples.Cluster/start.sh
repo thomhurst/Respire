@@ -5,12 +5,13 @@ cleanup() { kill $pids 2>/dev/null || true; }
 trap cleanup EXIT
 trap 'exit 0' INT TERM
 
+mkdir -p /tmp/server-logs
 for port in 7000 7001 7002; do
     mkdir -p "/data/$port"
     redis-server --port "$port" --dir "/data/$port" --bind 0.0.0.0 --protected-mode no \
         --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 1000 \
         --cluster-announce-ip 127.0.0.1 --cluster-announce-port "$port" \
-        --save '' --appendonly no > "/data/$port/server.log" 2>&1 &
+        --save '' --appendonly no > "/tmp/server-logs/$port.log" 2>&1 &
     pids="$pids $!"
 done
 
@@ -18,7 +19,7 @@ for port in 7000 7001 7002; do
     attempt=0
     until redis-cli -p "$port" PING 2>/dev/null | grep -q PONG; do
         attempt=$((attempt + 1))
-        [ "$attempt" -lt 30 ] || { cat "/data/$port/server.log"; exit 1; }
+        [ "$attempt" -lt 30 ] || { cat "/tmp/server-logs/$port.log"; exit 1; }
         sleep 1
     done
 done
