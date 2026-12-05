@@ -59,6 +59,16 @@ These checks make no network requests; reviewers verify that the migration note 
 
 Packing also runs SDK package validation; see [Validate the package](#validate-the-package).
 
+## Log event IDs
+
+Every shipping package logs only through source-generated `[LoggerMessage]` methods with explicit,
+unique event IDs. When you add, rename, or change the level of one, update its row in
+`website/docs/integrations/log-events.md` and run `LoggingCatalogTests` in `Respire.Tests`,
+which compares the catalog with the source of every package. Run it even when your change is in
+another package's project: a package's own tests do not check the catalog. For a focused run,
+use `-p:RespireTestFilter=LoggingCatalogTests.cs|CommandRouteOwnership.cs` and
+`--treenode-filter '/*/*/LoggingCatalogTests/*'` as described below.
+
 ## Focused unit tests within the agent memory guard
 
 The full `Respire.Tests` compilation can exceed the local agent's 2048 MB process-tree
