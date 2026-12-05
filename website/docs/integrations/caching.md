@@ -61,10 +61,33 @@ Client ownership:
 - The registration replaces any earlier `IDistributedCache`, such as
   `AddDistributedMemoryCache`.
 
-Sliding expiration uses atomic Lua reads, so RESP3 client-side caching does not apply to
-`IDistributedCache` operations. You can still enable it on a separate `IRespireClient` for
-direct reads. The [HybridCache bridge](#opt-in-l1-coherence) adds its own tracked read for L1
-invalidation.
+### Read without sliding expiration
+
+By default, each read runs a Lua script so it can refresh a sliding TTL atomically.
+If your entries use only absolute expiration or have no expiration, enable
+`DisableSlidingExpiration` to read the existing hash's `data` field with a single `HGET`.
+
+```csharp
+builder.Services.AddRespireDistributedCache(options =>
+{
+    options.DisableSlidingExpiration = true;
+    options.ClientOptions = _ => new RespireOptions
+    {
+        Endpoints = { new RespireEndpoint("redis.internal") },
+        ClientSideCache = new RespireClientSideCacheOptions(),
+    };
+});
+```
+
+`Get` and `TryGet` can now serve repeated reads from the client's local cache.
+Redis invalidations evict those reads after a change or expiry. A local hit can precede
+delivery of an invalidation, including after an absolute deadline. See the
+[client-side cache consistency boundary](../fundamentals/client-side-caching.md#consistency-boundary).
+Without client-side caching each read sends `HGET` to Redis.
+
+`Set` rejects a `SlidingExpiration` with `ArgumentException`. `Refresh` completes without
+contacting Redis. Existing entries, including entries from another writer, remain readable.
+If an entry already has a sliding TTL, this adapter lets that TTL run down.
 
 ### Adapt an existing client
 
@@ -84,7 +107,7 @@ var cachedBytes = await cache.GetAsync("product:42");
 - `InstanceName` is appended to any existing client key prefix. `ValueCodec` sets the payload
   encoding.
 - You keep ownership of the client; disposing the adapter does not dispose it.
-- `RespireCacheOptions` holds only cache settings (`InstanceName`, `ValueCodec`). The
+- `RespireCacheOptions` holds the cache settings (`InstanceName`, `ValueCodec`, and `DisableSlidingExpiration`). The
   registration methods take `RespireCacheRegistrationOptions`, which adds `ConnectionString`
   and `ClientOptions`; `AsDistributedCache` ignores those.
 
