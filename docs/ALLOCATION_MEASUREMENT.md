@@ -77,6 +77,9 @@ warmup cannot fix:
   Its handshake control forces a parent collection while the child region is open, and its
   failure controls inject an ordinary-path allocation and an induced collection in the child.
   Both remain failures; no region loss is ignored or retried (#2098).
+  The gathered SET response-barrier test also runs in a fresh child. It warms and measures
+  registration of 128 pending responses on the same thread. A forced runner collection
+  during either child sample leaves the child's no-GC region intact.
 
 Child-process rules:
 

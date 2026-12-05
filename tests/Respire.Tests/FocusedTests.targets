@@ -20,6 +20,7 @@
       <_FocusedInfrastructure Include="
         ArgumentFormattingTests.cs;DispatchResponseObservationTests.cs;
         ConnectionMetricCleanupTests.cs;Networking/AsyncFlushSignalTests.cs;Networking/ResponseArrayPoolTests.cs;
+        Networking/GatheredSetAllocationProbe.cs;
         Networking/StandaloneBatchFlushTests.cs;Networking/StandaloneCircuitAllocationTests.cs;
         Networking/StandaloneReplicaReadyTests.cs;Networking/SentinelIdentityTests*.cs" />
       <_FocusedUnselected Include="@(Compile)" Exclude="@(_FocusedSelection)" />

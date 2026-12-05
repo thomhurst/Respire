@@ -15,6 +15,7 @@ internal static class Program
             ?? StandaloneReplicaReadyTests.RunIsolatedAllocationProbe()
             ?? ConnectionMetricCleanupTests.RunIsolatedQueuedSelectionProbe()
             ?? AsyncFlushSignalTests.RunIsolatedAllocationProbe()
+            ?? GatheredSetAllocationProbe.RunIfRequested()
             ?? ResponseArrayPoolTests.RunIsolatedAllocationProbe()
             ?? SentinelIdentityTests.RunIsolatedAllocationProbe()
             ?? StandaloneBatchFlushTests.RunIsolatedAllocationProbe();
