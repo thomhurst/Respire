@@ -150,5 +150,5 @@ internal sealed partial class RedisRateLimiter
         redis.call('HSET', KEYS[1], unpack(updates))
         redis.call('PEXPIRE', KEYS[1], string.format('%.0f', expiry))
         return {1, 0, available - requested}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 }

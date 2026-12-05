@@ -468,7 +468,7 @@ public sealed class RespireSemaphore
         end
         refreshTtl()
         return 1 + tonumber(t[2]) % 1000
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript RenewScript = RespireScript.Create(ScriptPrelude + """
         local member = 'P:' .. ARGV[1]
@@ -481,19 +481,19 @@ public sealed class RespireSemaphore
         redis.call('ZADD', KEYS[1], 'XX', score, member)
         refreshTtl()
         return 1 + tonumber(t[2]) % 1000
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript ReleaseScript = RespireScript.Create(ScriptPrelude + """
         local removed = redis.call('ZREM', KEYS[1], 'P:' .. ARGV[1])
         if not cleanupIfEmpty() then refreshTtl() end
         return removed
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript VerifyScript = RespireScript.Create(ScriptPrelude + """
         local held = redis.call('ZSCORE', KEYS[1], 'P:' .. ARGV[1])
         if not held then cleanupIfEmpty() end
         return held and 1 or 0
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static long ToMilliseconds(TimeSpan? expiry, string parameterName)
     {

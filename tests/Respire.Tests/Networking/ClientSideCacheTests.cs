@@ -975,6 +975,125 @@ public class ClientSideCacheTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReadOnlyQueuePreservesCachedValues(bool transaction)
+    {
+        await using var server = new FakeRespServer(HelloReply, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "GET key" when transaction => "+QUEUED\r\n"u8.ToArray(),
+                "GET key" => "$3\r\nold\r\n"u8.ToArray(),
+                "MULTI" => FakeRespServer.OkReply,
+                "EXEC" => "*1\r\n$3\r\nold\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        await using var client = await ConnectAsync(server);
+        InsertCachedValue(client.Core.ClientCache!, "key", "old");
+        using var batch = client.CreateBatch();
+        await using var tx = client.CreateTransaction();
+        IRespireCommandQueue queue = transaction ? tx : batch;
+        var read = queue.Strings.GetString("key");
+
+        if (transaction)
+        {
+            await tx.CommitAsync();
+        }
+        else
+        {
+            await batch.ExecuteAsync();
+        }
+
+        await Assert.That(read.Result).IsEqualTo("old");
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    public async Task QueuedMutationsCombineCommandAndScriptKeys(bool transaction, bool declared)
+    {
+        await using var server = new FakeRespServer(2, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "HELLO 3" => HelloReply,
+                "EXEC" => "*2\r\n+OK\r\n:1\r\n"u8.ToArray(),
+                _ when transaction && (command.StartsWith("SET ", StringComparison.Ordinal)
+                    || command.StartsWith("EVAL ", StringComparison.Ordinal)) => "+QUEUED\r\n"u8.ToArray(),
+                _ when command.StartsWith("EVAL ", StringComparison.Ordinal) => ":1\r\n"u8.ToArray(),
+                _ => FakeRespServer.OkReply,
+            },
+        };
+        await using var client = await ConnectAsync(server);
+        var view = client.WithKeyPrefix("tenant:").WithoutClientCache();
+        using var batch = view.CreateBatch();
+        await using var tx = view.CreateTransaction();
+        IRespireCommandQueue queue = transaction ? tx : batch;
+        var cache = client.Core.ClientCache!;
+
+        foreach (var key in new[] { "tenant:a", "tenant:b", "tenant:c", "tenant:other" })
+        {
+            InsertCachedValue(cache, key, "old");
+        }
+
+        var script = RespireScript.Create("return redis.call('DEL', unpack(KEYS))", readOnly: false,
+            accessesOnlyDeclaredKeys: declared);
+        _ = queue.Strings.Set("a", "new");
+        var pending = queue.Scripts.Evaluate(script, ["b", "c", "b"]);
+        await Assert.That(cache.Count).IsEqualTo(4);
+
+        if (transaction)
+        {
+            await tx.CommitAsync();
+        }
+        else
+        {
+            await batch.ExecuteAsync();
+        }
+
+        using var result = pending.Result;
+        await Assert.That(result.AsInteger()).IsEqualTo(1);
+        await Assert.That(cache.Count).IsEqualTo(declared ? 1 : 0);
+        await Assert.That(cache.TryGetString("tenant:other", out _)).IsEqualTo(declared);
+    }
+
+    [Test]
+    [Arguments(false, true)]
+    [Arguments(true, true)]
+    [Arguments(false, false)]
+    [Arguments(true, false)]
+    public async Task DeclaredScriptFencesPhysicalKeysOnly(bool converted, bool hasKeys)
+    {
+        await using var server = new FakeRespServer(HelloReply, FakeRespServer.OkReply,
+            "-NOSCRIPT missing\r\n"u8.ToArray(), ":1\r\n"u8.ToArray());
+        await using var client = await ConnectAsync(server);
+        var cache = client.Core.ClientCache!;
+        InsertCachedValue(cache, "tenant:key", "old");
+        InsertCachedValue(cache, "tenant:other", "other");
+        var view = client.WithKeyPrefix("tenant:");
+        var script = RespireScript.Create("return 1", readOnly: false, accessesOnlyDeclaredKeys: true);
+        RespireKey[] keys = hasKeys ? ["key"] : [];
+
+        if (converted)
+        {
+            await view.Scripts.ExecuteIntegerAsync(script, keys);
+        }
+        else
+        {
+            using var result = await view.Scripts.ExecuteAsync(script, keys);
+            await Assert.That(result.AsInteger()).IsEqualTo(1);
+        }
+
+        await Assert.That(cache.Count).IsEqualTo(hasKeys ? 1 : 2);
+        await Assert.That(await view.GetStringAsync("other")).IsEqualTo("other");
+    }
+
+    [Test]
     public async Task BatchCompletion_RejectsReadStartedDuringExecution()
     {
         await using var server = new FakeRespServer(
@@ -1571,11 +1690,11 @@ public class ClientSideCacheTests
         {
             await Assert.That(await client.Scripts.ExistsAsync("digest")).IsEquivalentTo([false]);
         }
-        // Batches retain their existing conservative whole-batch invalidation policy.
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(deferred ? 0 : 1);
+
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("value");
-        await Assert.That(client.ClientSideCache.GetStatistics().Hits).IsEqualTo(deferred ? 0 : 1);
-        await Assert.That(server.ReceivedCommands.Count).IsEqualTo(deferred ? 7 : 5);
+        await Assert.That(client.ClientSideCache.GetStatistics().Hits).IsEqualTo(1);
+        await Assert.That(server.ReceivedCommands.Count).IsEqualTo(5);
     }
 
     [Test]
@@ -1780,18 +1899,20 @@ public class ClientSideCacheTests
         var view = client.WithKeyPrefix("tenant:");
         var cache = client.Core.ClientCache!;
         InsertCachedValue(cache, "tenant:key", "owner");
+        InsertCachedValue(cache, "tenant:other", "untouched");
         var pending = extend
             ? view.Locks.ResetExpiryAsync("key", "owner", TimeSpan.FromSeconds(30)).AsTask()
             : view.Locks.ReleaseAsync("key", "owner").AsTask();
         await received.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(cache.Count).IsEqualTo(1);
         InsertCachedValue(cache, "tenant:key", "racing-read");
         byte[] reply = extend
             ? (applied ? FakeRespServer.OkReply : "$-1\r\n"u8.ToArray())
             : (applied ? ":1\r\n"u8.ToArray() : ":0\r\n"u8.ToArray());
         await server.SendRawAsync(reply);
         await Assert.That(await pending).IsEqualTo(applied);
-        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(await view.GetStringAsync("other")).IsEqualTo("untouched");
+        await Assert.That(cache.Count).IsEqualTo(1);
     }
 
     [Test]

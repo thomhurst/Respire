@@ -12,11 +12,87 @@ internal sealed partial class ClientSideCacheCoordinator
     private int _activeMutations;
     private int _unknownMutations;
 
-    private MutationFence BeginKeyMutation(RespireKey key)
+    internal MutationFence BeginKeyMutation(RespireKey key)
         => BeginMutation(MutationFenceKind.Key, key, null);
 
     internal MutationFence BeginKeysMutation(RespireKey[] keys)
         => BeginMutation(MutationFenceKind.Keys, default, keys);
+
+    internal readonly record struct MutationScope(MutationFenceKind Kind, RespireKey Key = default, RespireKey[]? Keys = null)
+    {
+        internal static MutationScope All => new(MutationFenceKind.All);
+
+        internal MutationFence Begin(ClientSideCacheCoordinator cache)
+            => Kind == MutationFenceKind.None ? default : cache.BeginMutation(Kind, Key, Keys);
+
+        internal static MutationScope FromScriptKeys(ReadOnlySpan<RespireValue> keys)
+        {
+            if (keys.IsEmpty)
+            {
+                // EVAL still needs native mutation admission, even when there are no keys to evict.
+                return new(MutationFenceKind.Keys, Keys: []);
+            }
+
+            if (keys.Length == 1)
+            {
+                return new(MutationFenceKind.Key, keys[0].AsKey().Snapshot());
+            }
+
+            var distinct = new HashSet<RespireKey>();
+
+            foreach (var key in keys)
+            {
+                distinct.Add(key.AsKey().Snapshot());
+            }
+
+            return new(MutationFenceKind.Keys, Keys: [.. distinct]);
+        }
+    }
+
+    internal struct QueuedMutations
+    {
+        private HashSet<RespireKey>? _keys;
+        private bool _all;
+
+        internal void Add(MutationScope scope)
+        {
+            if (_all)
+            {
+                return;
+            }
+
+            switch (scope.Kind)
+            {
+                case MutationFenceKind.Key:
+                    (_keys ??= []).Add(scope.Key);
+                    break;
+                case MutationFenceKind.Keys:
+                    (_keys ??= []).UnionWith(scope.Keys!);
+                    break;
+                case MutationFenceKind.All:
+                    _all = true;
+                    _keys = null;
+                    break;
+            }
+        }
+
+        internal readonly MutationFence Begin(ClientSideCacheCoordinator cache, bool requireAdmission = false)
+        {
+            if (_all)
+            {
+                return cache.BeginUnknownMutation();
+            }
+
+            if (_keys is null)
+            {
+                // Serialized MULTI/EXEC and dedicated WAIT commands need a native admission
+                // even when all queued operations are read-only.
+                return requireAdmission ? cache.BeginKeysMutation([]) : default;
+            }
+
+            return cache.BeginKeysMutation([.. _keys]);
+        }
+    }
 
     private MutationFence BeginMutation(MutationFenceKind kind, RespireKey key, RespireKey[]? keys)
     {

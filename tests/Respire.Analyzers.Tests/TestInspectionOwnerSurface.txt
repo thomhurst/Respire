@@ -1,5 +1,5 @@
-# Reviewed source-declared member signatures: 456 total; per-type counts include owner, derived and accessible nested declarations.
-# Count: Respire.ClientSideCacheCoordinator | 68
+# Reviewed source-declared member signatures: 465 total; per-type counts include owner, derived and accessible nested declarations.
+# Count: Respire.ClientSideCacheCoordinator | 72
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
 Respire.ClientSideCacheCoordinator | class InflightRead(RespireKey, bool)
@@ -11,6 +11,10 @@ Respire.ClientSideCacheCoordinator | constructor ClientSideCacheCoordinator(Resp
 Respire.ClientSideCacheCoordinator | delegate GetReadConverter`2(TState, in GetReadResult) : TResult
 Respire.ClientSideCacheCoordinator | enum CacheRemoval : int
 Respire.ClientSideCacheCoordinator | enum MutationFenceKind : byte
+Respire.ClientSideCacheCoordinator | method BeginKeyMutation(RespireKey) : MutationFence
+Respire.ClientSideCacheCoordinator | method ClassifyMutation`1(string, in TCommand, bool) : MutationScope
+Respire.ClientSideCacheCoordinator | readonly record struct MutationScope(MutationFenceKind, RespireKey, RespireKey[]?)
+Respire.ClientSideCacheCoordinator | struct QueuedMutations()
 Respire.ClientSideCacheCoordinator | method BeforeCommand`1(string, in TCommand, bool) : MutationFence
 Respire.ClientSideCacheCoordinator | method ValidateDispatchAdmission`1(in TCommand) : void
 Respire.ClientSideCacheCoordinator | method BeginRead(in RespireKey) : ReadToken
@@ -115,6 +119,13 @@ Respire.ClientSideCacheCoordinator.MutationFence | constructor MutationFence(Mut
 Respire.ClientSideCacheCoordinator.MutationFence | method BindNative() : MutationReference
 Respire.ClientSideCacheCoordinator.MutationFence | method CompleteLogical(ClientSideCacheCoordinator, bool) : void
 Respire.ClientSideCacheCoordinator.MutationFence | method RetainNative() : bool
+# Count: Respire.ClientSideCacheCoordinator.MutationScope | 3
+Respire.ClientSideCacheCoordinator.MutationScope | method Begin(ClientSideCacheCoordinator) : MutationFence
+Respire.ClientSideCacheCoordinator.MutationScope | method FromScriptKeys(ReadOnlySpan<RespireValue>) : MutationScope
+Respire.ClientSideCacheCoordinator.MutationScope | property All [internal; get] : MutationScope
+# Count: Respire.ClientSideCacheCoordinator.QueuedMutations | 2
+Respire.ClientSideCacheCoordinator.QueuedMutations | method Add(MutationScope) : void
+Respire.ClientSideCacheCoordinator.QueuedMutations | method Begin(ClientSideCacheCoordinator, bool) : MutationFence
 # Count: Respire.ClientSideCacheCoordinator.QueryCacheEntry | 6
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Dependencies [public; get] : RespireKey[]
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | method SetDecodedText(string, long) : void

@@ -6642,8 +6642,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         var core = _core;
         ObjectDisposedException.ThrowIf(core.Disposed, this);
         var cache = core.ClientCache;
+        var tail = physicalKeys ? BuildPhysicalCacheAsideScriptTail(keys, args) : BuildScriptTail(keys, args);
         var mutationFence = cache is null || (physicalKeys ? script.IsCacheReadOnly : script.IsReadOnly) ? default
-            : physicalKeys ? cache.BeginKeysMutation(keys) : BeginScriptMutation(cache, script, keys);
+            : physicalKeys ? cache.BeginKeysMutation(keys) : BeginScriptMutation(cache, script, tail);
         var responseOwnsFence = false;
         var started = RespireTelemetry.CaptureOperationStart(script.EvalShaOperation);
         var telemetryDispatched = false;
@@ -6652,7 +6653,6 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         {
             var requiresIdentity = !captureSendTimestampOnly && (requireReliableCorrectionOrdering
                 || RequiresReliableCorrectionOrdering(cancellationToken));
-            var tail = physicalKeys ? BuildPhysicalCacheAsideScriptTail(keys, args) : BuildScriptTail(keys, args);
 
             RespireConnection connection;
 
@@ -7226,22 +7226,15 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     // A script audited to touch only KEYS fences those keys, as the equivalent commands would.
     // Any other script can reach undeclared keys, so it fences the whole client-side cache.
-    internal ClientSideCacheCoordinator.MutationFence BeginScriptMutation(
-        ClientSideCacheCoordinator cache, RespireScript script, RespireKey[] keys)
+    private static ClientSideCacheCoordinator.MutationFence BeginScriptMutation(
+        ClientSideCacheCoordinator cache, RespireScript script, RespireValue[] tail)
     {
-        if (!script.AccessesOnlyDeclaredKeys || keys.Length == 0)
+        if (!script.AccessesOnlyDeclaredKeys || !tail[0].TryGetInt64(out var count))
         {
             return cache.BeginUnknownMutation();
         }
 
-        var physical = new RespireKey[keys.Length];
-
-        for (int index = 0; index < keys.Length; index++)
-        {
-            physical[index] = Key(in keys[index]).AsKey().Snapshot();
-        }
-
-        return cache.BeginKeysMutation(physical);
+        return ClientSideCacheCoordinator.MutationScope.FromScriptKeys(tail.AsSpan(1, checked((int)count))).Begin(cache);
     }
 
     internal RespireValue[] BuildScriptTail(RespireKey[]? keys, RespireValue[]? args)

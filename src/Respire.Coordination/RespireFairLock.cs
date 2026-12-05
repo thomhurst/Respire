@@ -77,7 +77,7 @@ public sealed class RespireFairLock
         end
         remove(ARGV[1])
         return 1
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript Acquire = RespireScript.CreateWithEffectsReplication(QueuePrelude + """
         if KEYS[1] == KEYS[2] or KEYS[1] == KEYS[3] or KEYS[2] == KEYS[3] then
@@ -145,7 +145,7 @@ public sealed class RespireFairLock
         local delay = math.min(deadline, tonumber(redis.call('HGET', KEYS[3], 'd' .. head))) - now
         if ttl >= 0 then delay = math.min(delay, math.max(1, ttl)) end
         return {0, '', math.max(1, delay), now, deadline}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     /// <summary>Enqueues once and waits for a fenced lease, throwing <see cref="TimeoutException"/> when the queue deadline expires.</summary>
     /// <param name="duration">Lease duration, at least one millisecond.</param>

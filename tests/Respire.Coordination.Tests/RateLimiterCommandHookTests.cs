@@ -46,13 +46,13 @@ public class RateLimiterCommandHookTests
         var calls = 0;
         var original = server.ReplyOverride;
         server.ReplyOverride = (connection, command) =>
-            !composite && Interlocked.Increment(ref calls) == 1
+            Interlocked.Increment(ref calls) == 1
                 ? "-NOSCRIPT missing\r\n"u8.ToArray() : original!(connection, command);
         using var caller = new CancellationTokenSource();
         using var lease = await limiter.AcquireAsync(1, caller.Token);
         await Assert.That(lease.IsAcquired).IsTrue();
         await Assert.That(hook.Completed.Single()).IsEqualTo(("RATE LIMIT ACQUIRE", RespireCommandOutcome.Succeeded));
-        await Assert.That(server.CommandsSeen).IsEqualTo(composite ? 1 : 2);
+        await Assert.That(server.CommandsSeen).IsEqualTo(2);
         await Assert.That(limiter.GetStatistics()!.TotalSuccessfulLeases).IsEqualTo(1);
     }
 

@@ -23,6 +23,7 @@ public class BatchDurabilityTests
             ReplyOverride = (_, command) => command switch
             {
                 "HELLO 3" => "%1\r\n$5\r\nproto\r\n:3\r\n"u8.ToArray(),
+                "GET other" => "$5\r\nother\r\n"u8.ToArray(),
                 "GET key" => Encoding.ASCII.GetBytes($"${value.Length}\r\n{value}\r\n"),
                 _ => null,
             },
@@ -52,7 +53,8 @@ public class BatchDurabilityTests
         });
 #pragma warning restore RESP010
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("old");
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
+        await Assert.That(await client.GetStringAsync("other")).IsEqualTo("other");
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(2);
         using var cancellation = new CancellationTokenSource();
         using var batch = client.CreateBatch();
         var write = batch.Set("key", "new");
@@ -69,7 +71,7 @@ public class BatchDurabilityTests
         await Assert.That(cache.InspectForTests().ActiveMutationCount).IsEqualTo(1);
         await Assert.That(write.Result).IsTrue();
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("new");
-        await Assert.That(client.ClientSideCache.Count).IsEqualTo(0);
+        await Assert.That(client.ClientSideCache.Count).IsEqualTo(1);
 
         if (outcome == "cancel")
         {
@@ -102,7 +104,7 @@ public class BatchDurabilityTests
         await Assert.That(cache.InspectForTests().ActiveMutationCount).IsEqualTo(0);
         await Assert.That(write.Result).IsTrue();
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("new");
-        await Assert.That(client.ClientSideCache.Count).IsEqualTo(1);
+        await Assert.That(client.ClientSideCache.Count).IsEqualTo(2);
     }
 
     [Test]

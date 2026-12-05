@@ -10,9 +10,10 @@ namespace Respire.Coordination.Tests;
 public class CompositeRateLimiterWireTests
 {
     [Test]
-    public async Task EveryAttemptUsesOneEvalAndPreservesBinaryPrefixedKey()
+    public async Task ColdAttemptSendsSourceOnceAndWarmAttemptsPreserveBinaryPrefixedKey()
     {
         await using var server = new FakeRespServer(
+            "-NOSCRIPT missing\r\n"u8.ToArray(),
             "*3\r\n:1\r\n:0\r\n:2\r\n"u8.ToArray(),
             "*3\r\n:0\r\n:60000\r\n:0\r\n"u8.ToArray(),
             "*3\r\n:1\r\n:0\r\n:2\r\n"u8.ToArray());
@@ -44,16 +45,49 @@ public class CompositeRateLimiterWireTests
         await Assert.That(retry).IsEqualTo(TimeSpan.FromMinutes(1));
         await Assert.That(probe.IsAcquired).IsTrue();
         var commands = server.ReceivedArguments;
-        await Assert.That(commands.Count).IsEqualTo(3);
+        await Assert.That(commands.Select(command => Encoding.UTF8.GetString(command[0]))
+            .SequenceEqual(["EVALSHA", "EVAL", "EVALSHA", "EVALSHA"])).IsTrue();
+        var digest = Convert.ToHexStringLower(System.Security.Cryptography.SHA1.HashData(commands[1][1]));
+
+        foreach (var index in new[] { 0, 2, 3 })
+        {
+            await Assert.That(Encoding.UTF8.GetString(commands[index][1])).IsEqualTo(digest);
+        }
 
         foreach (var command in commands)
         {
-            await Assert.That(Encoding.UTF8.GetString(command[0])).IsEqualTo("EVAL");
             await Assert.That(Encoding.UTF8.GetString(command[2])).IsEqualTo("1");
             await Assert.That(command[3].SequenceEqual("tenant:"u8.ToArray().Concat(new byte[] { 0xff, 0, 0x42 }))).IsTrue();
             await Assert.That(Encoding.UTF8.GetString(command[5])).IsEqualTo("0,3,60000,0");
             await Assert.That(command.Length).IsEqualTo(8);
         }
+    }
+
+    [Test]
+    public async Task CompositeAcquireEvictsOnlyThePrefixedLimiterKey()
+    {
+        await using var server = new FakeRespServer(
+            "%1\r\n$5\r\nproto\r\n:3\r\n"u8.ToArray(), FakeRespServer.OkReply,
+            FakeRespServer.OkReply, "$3\r\nold\r\n"u8.ToArray(),
+            FakeRespServer.OkReply, "$5\r\nother\r\n"u8.ToArray(),
+            "*3\r\n:1\r\n:0\r\n:2\r\n"u8.ToArray());
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Connections = 1,
+            Protocol = RespireProtocol.Resp2,
+            ClientSideCache = new(),
+        });
+        var view = client.WithKeyPrefix("tenant:");
+        await view.GetStringAsync("limit");
+        await view.GetStringAsync("other");
+        await using var limiter = view.Coordination.RateLimiters.Composite("limit",
+            [RespireRateLimit.FixedWindow(3, TimeSpan.FromMinutes(1))]);
+        using var lease = await limiter.AcquireAsync();
+        await Assert.That(lease.IsAcquired).IsTrue();
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
+        await Assert.That(await view.GetStringAsync("other")).IsEqualTo("other");
+        await Assert.That(server.ReceivedCommands.Count).IsEqualTo(7);
     }
 
     [Test]

@@ -71,11 +71,11 @@ public sealed class RespireRateLimitDenyList
         _cacheCapacity = cacheCapacity;
     }
 
-    private static readonly RespireScript ReadScript = RespireScript.Create("return redis.call('SISMEMBER', KEYS[1], ARGV[1])");
+    private static readonly RespireScript ReadScript = RespireScript.Create("return redis.call('SISMEMBER', KEYS[1], ARGV[1])", readOnly: false, accessesOnlyDeclaredKeys: true);
     private static readonly RespireScript WriteScript = RespireScript.Create("""
         if ARGV[2] == '1' then return redis.call('SADD', KEYS[1], ARGV[1]) end
         return redis.call('SREM', KEYS[1], ARGV[1])
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     /// <summary>Reads membership, using the local cache until its fixed lifetime expires.</summary>
     public ValueTask<bool> IsDeniedAsync(string identity, CancellationToken cancellationToken = default)

@@ -74,7 +74,7 @@ public sealed class RespireIdempotency
             return {2, result}
         end
         return {1}
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript Complete = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], 'state') ~= 'pending' then return 0 end
@@ -93,13 +93,13 @@ public sealed class RespireIdempotency
         redis.call('HDEL', KEYS[1], 'owner')
         redis.call('PEXPIRE', KEYS[1], ttl)
         return 1
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript Abandon = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], 'state') ~= 'pending' then return 0 end
         if redis.call('HGET', KEYS[1], 'owner') ~= ARGV[1] then return 0 end
         return redis.call('DEL', KEYS[1])
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     /// <summary>Creates an idempotency store without taking ownership of the client.</summary>
     public RespireIdempotency(IRespireClient client)

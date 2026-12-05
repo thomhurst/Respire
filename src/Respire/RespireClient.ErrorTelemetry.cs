@@ -23,7 +23,7 @@ public sealed partial class RespireClient
         var cache = _core.ClientCache;
         ClientSideCacheCoordinator.MutationFence fence = cache is null || script.IsCacheReadOnly
             ? default
-            : BeginScriptMutation(cache, script, keys);
+            : BeginScriptMutation(cache, script, tail);
         var response = ExecuteScriptWithRetriesAsync(script, tail, cancellationToken, fence, observation,
             cancelBeforeSubmissionOnly);
         return fence.IsRequired ? CompleteMutationAsync(response, cache!, fence) : response;
@@ -78,7 +78,7 @@ public sealed partial class RespireClient
         }
 
         var cache = core.ClientCache;
-        var mutationFence = cache is null || script.IsCacheReadOnly ? default : cache.BeginUnknownMutation();
+        var mutationFence = cache is null || script.IsCacheReadOnly ? default : BeginScriptMutation(cache, script, tail);
         var response = ExecuteScriptWithRetriesAsync(script, tail, cancellationToken, mutationFence, observation);
         return mutationFence.IsRequired ? CompleteMutationAsync(response, cache!, mutationFence) : response;
     }
@@ -414,7 +414,7 @@ public sealed partial class RespireClient
         }
 
         var cache = _core.ClientCache;
-        var fence = cache is null || script.IsCacheReadOnly ? default : cache.BeginUnknownMutation();
+        var fence = cache is null || script.IsCacheReadOnly ? default : BeginScriptMutation(cache, script, tail);
         var response = ExecuteScriptWithRetriesAsync(script, tail, cancellationToken, fence, transferred);
         using var result = await (fence.IsRequired ? CompleteMutationAsync(response, cache!, fence) : response)
             .ConfigureAwait(false);

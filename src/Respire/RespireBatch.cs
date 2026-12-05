@@ -298,19 +298,23 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             return new RespireBatchResult(0, null);
         }
 
-        // Batch commands bypass the client's per-command mutation classifier. Conservatively
-        // fence older reads unless a non-primary view's complete batch is known to be read-only.
-        // Read-only commands can still require primary routing, such as CLUSTERSCAN.
         var cacheToInvalidate = core.ClientCache;
+        ClientSideCacheCoordinator.MutationFence mutationFence;
 
-        if (cacheToInvalidate is not null && core.Cluster is not null
-            && _client.GetBatchReadFromPolicy() != RespireReadFrom.Primary
-            && _ops.TrueForAll(static operation => operation.IsReadOnly))
+        try
         {
-            cacheToInvalidate = null;
+            mutationFence = BeginQueuedMutation(cacheToInvalidate);
         }
+        catch (Exception error)
+        {
+            foreach (var op in _ops)
+            {
+                op.Fail(error);
+            }
 
-        var mutationFence = cacheToInvalidate is null ? default : cacheToInvalidate.BeginUnknownMutation();
+            telemetry.Complete(core, telemetryOperation, error: error, batchSize: _ops.Count == 1 ? null : _ops.Count);
+            return new RespireBatchResult(_ops.Count, CollectFailures(_ops));
+        }
 
         try
         {
@@ -1151,6 +1155,24 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         return policy;
     }
 
+    private ClientSideCacheCoordinator.MutationFence BeginQueuedMutation(
+        ClientSideCacheCoordinator? cache, bool requireAdmission = false)
+    {
+        if (cache is null)
+        {
+            return default;
+        }
+
+        ClientSideCacheCoordinator.QueuedMutations mutations = default;
+
+        foreach (var op in _ops)
+        {
+            mutations.Add(op.ClassifyMutation());
+        }
+
+        return mutations.Begin(cache, requireAdmission);
+    }
+
     private RespireBatchFailure[]? CompleteMutationAndCollectFailures(
         ref ClientSideCacheCoordinator? cache, in ClientSideCacheCoordinator.MutationFence fence)
     {
@@ -1217,6 +1239,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
     private abstract class Op(string operation) : DeferredOperation(operation), RespireConnection.IBatchCommand
     {
+        internal abstract ClientSideCacheCoordinator.MutationScope ClassifyMutation();
+
         internal ClientSideCacheCoordinator.MutationFence MutationFence;
         // Only retry-enabled execution retains replies and snapshot state. Default batches
         // keep their existing native reply completion path.
@@ -1331,11 +1355,6 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             }
         }
 
-        public abstract bool IsReadOnly
-        {
-            get;
-        }
-
         public abstract bool AllowsReadRouting
         {
             get;
@@ -1389,6 +1408,9 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         Func<RespireClient, RespValue, T> convert) : Op(operation)
         where TCommand : struct, IRespCommand
     {
+        internal override ClientSideCacheCoordinator.MutationScope ClassifyMutation()
+            => ClientSideCacheCoordinator.ClassifyMutation(Operation, in command);
+
         public override RespireCommandRetryCategory RetryCategory => command.RetryCategory;
 
         protected override ImmediateRetryState SnapshotArguments() => ImmediateRetryState.Rent(in command);
@@ -1398,9 +1420,6 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         public override Exception? Error => pending.Error;
 
         public override bool IsCompleted => pending.IsCompleted;
-
-        public override bool IsReadOnly => command.ReadKind != ReadCommandKind.None
-            || command.GetCacheMutation(Operation) == RespireCacheMutation.ReadOnly;
 
         public override bool AllowsReadRouting => command.ReadKind != ReadCommandKind.None;
 
