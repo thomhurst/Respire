@@ -100,6 +100,10 @@ During slot migration, a subscription can reach the new primary while the client
 the old one. A zero count then omits that group or user without triggering the example's fallback.
 Send to the full audience when delivery must include subscribers that have moved.
 
+Request and reply sizes grow with the number of distinct names in each batch. If you need
+to bound the size of a Redis command, query smaller batches. Each batch adds a round trip
+to each node it queries.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

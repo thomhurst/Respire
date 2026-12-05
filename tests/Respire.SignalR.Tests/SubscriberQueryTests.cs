@@ -30,7 +30,7 @@ public class SubscriberQueryTests(RedisTestContainer fixture)
         var query = reader.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
         var otherHub = reader.Application.Services.GetRequiredService<IRespireHubSubscribers<OtherHub>>();
 
-        foreach (string group in new[] { "{a}", "{b}", "{c}" })
+        foreach (string group in new[] { "{a}", "{b}", "{c}", "{g}" })
         {
             await writer.Manager.AddToGroupAsync(peer.Id, group);
         }
@@ -38,9 +38,13 @@ public class SubscriberQueryTests(RedisTestContainer fixture)
         var groups = await query.GetGroupsWithSubscribersAsync(["{b}", "Zoë", "{a}", "{b}", "{c}", "{c}missing"]);
         await Assert.That(groups.SequenceEqual(["{b}", "{a}", "{c}"])).IsTrue();
         await Assert.That(hook.Queries).IsEqualTo(cluster && sharded ? 3 : 1);
+
+        // The cluster fixture assigns slots 7365 ({c}) and 7233 ({g}) to the same primary.
         int before = hook.Queries;
-        await Assert.That(await query.GetGroupsWithSubscribersAsync(["{c}", "{c}missing"])).Count().IsEqualTo(1);
+        var sameOwner = await query.GetGroupsWithSubscribersAsync(["{c}", "{c}missing", "{g}"]);
+        await Assert.That(sameOwner.SequenceEqual(["{c}", "{g}"])).IsTrue();
         await Assert.That(hook.Queries - before).IsEqualTo(1);
+
         await Assert.That((await query.GetConnectedUsersAsync(["{a}", "zoë", "Zoë"])).Single()).IsEqualTo("Zoë");
         await Assert.That(await otherHub.GetConnectedUsersAsync(["Zoë"])).IsEmpty();
         await writer.Manager.RemoveFromGroupAsync(peer.Id, "{b}");
