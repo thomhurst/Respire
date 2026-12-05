@@ -14,7 +14,7 @@ namespace Respire.Tests;
 
 #pragma warning disable RESP010 // Each telemetry scenario owns an isolated fake server and client configuration.
 
-[NotInParallel]
+[NotInParallel] // Configures process-wide RespireMetrics and listens to the process-wide meters.
 public class TypedFacetObservationTests
 {
     [Test]

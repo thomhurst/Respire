@@ -9,9 +9,10 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the others run in parallel.
 public class RedisMetricSchemaTests
 {
+    [NotInParallel]
     [Test]
     [Arguments(6379)]
     [Arguments(6380)]
@@ -45,6 +46,7 @@ public class RedisMetricSchemaTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task UnroutedErrorsOmitEndpointTags()
     {
@@ -115,6 +117,7 @@ public class RedisMetricSchemaTests
     }
 
     /// <summary>A full flush waits for dependency invalidation and counts each removed response once.</summary>
+    [NotInParallel]
     [Test]
     public async Task FlushWaitsForInvalidationAndCountsEachResponseOnce()
     {
@@ -174,6 +177,7 @@ public class RedisMetricSchemaTests
     }
 
     /// <summary>Checks a stale lookup cannot report an expiration already counted by a flush.</summary>
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -205,6 +209,7 @@ public class RedisMetricSchemaTests
         await Assert.That(capture.Items.Where(item => item.Name == "redis.client.csc.evictions").Sum(item => item.Value)).IsEqualTo(1);
     }
 
+    [NotInParallel]
     [Test]
     public async Task ExpirationUsesTtlReason()
     {
@@ -217,6 +222,7 @@ public class RedisMetricSchemaTests
         await Assert.That(expired.Tags["redis.client.csc.reason"]).IsEqualTo("ttl");
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("clear")]
     [Arguments("mutation")]
@@ -257,6 +263,7 @@ public class RedisMetricSchemaTests
         await Assert.That(capture.Items.Any(item => item.Name == "redis.client.csc.evictions")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     public async Task OneServerInvalidationCountsEachDependentQueryResponse()
     {
@@ -281,6 +288,7 @@ public class RedisMetricSchemaTests
         await Assert.That(cache.Count).IsEqualTo(0);
     }
 
+    [NotInParallel]
     [Test]
     public async Task MaintenanceUsesStandardIdentityAndNotificationAttributes()
     {
@@ -296,6 +304,7 @@ public class RedisMetricSchemaTests
         await Assert.That(item.Tags.ContainsKey("respire.maintenance.kind")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     public async Task ThrowingStandardListenersDoNotChangeCacheOrSuppressSelectionMetrics()
     {
@@ -321,6 +330,7 @@ public class RedisMetricSchemaTests
         await Assert.That(capture.Items.Count(item => item.Name == "respire.failover.endpoint.switches")).IsEqualTo(1);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DisabledMappedCountersAllocateNothing()
     {
@@ -362,6 +372,7 @@ public class RedisMetricSchemaTests
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
+    [NotInParallel]
     [Test]
     public async Task CacheRequestsShareInstrumentWithHitAndMissLabels()
     {
@@ -386,6 +397,7 @@ public class RedisMetricSchemaTests
         await Assert.That(capture.Items.Any(item => item.Name is "respire.client_cache.hits" or "respire.client_cache.misses")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     public async Task EvictionsCountRemovedEntriesRatherThanInvalidatedKeys()
     {
@@ -413,6 +425,7 @@ public class RedisMetricSchemaTests
         await Assert.That(capture.Items.Count(item => item.Name == "respire.client_cache.invalidations")).IsEqualTo(2);
     }
 
+    [NotInParallel]
     [Test]
     public async Task GeographicFailoversExcludeInitialSelectionAndUnavailableStates()
     {

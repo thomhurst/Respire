@@ -140,7 +140,6 @@ public class ArgumentFormattingTests
         => T.Parse(text, provider);
 
     [Test]
-    [NotInParallel]
     public async Task SpanAndUtf8InterpolationAllocateNothing()
     {
         var start = AsyncFlushSignalTests.CreateProbeStartInfo(Environment.ProcessPath,

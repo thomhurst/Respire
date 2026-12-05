@@ -9,7 +9,6 @@ using TUnit.Core;
 namespace Respire.SignalR.Tests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-[NotInParallel("signalr-integration")]
 public class DeliveryGapTests(RedisTestContainer fixture)
 {
     [Test]

@@ -105,7 +105,6 @@ public partial class RespireHybridCacheCoherenceTests(RedisTestContainer fixture
     }
 
     [Test]
-    [NotInParallel]
     public async Task ReplicaRoutingOnTheSourceStillTracksPrimaryInvalidations()
     {
         await using var topology = await RespireContainerFixture.StartAsync(new()

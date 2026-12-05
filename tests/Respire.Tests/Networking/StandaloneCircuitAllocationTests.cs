@@ -17,7 +17,6 @@ public class StandaloneCircuitAllocationTests
     private static readonly long ProbeStarted = Stopwatch.GetTimestamp();
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(false, true)]
@@ -26,7 +25,6 @@ public class StandaloneCircuitAllocationTests
         => await RunProbeAsync(raw, disabledRetryPolicy, busyWorker: false);
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(false, true)]
@@ -56,7 +54,7 @@ public class StandaloneCircuitAllocationTests
         return start;
     }
 
-    [Test, ParallelLimiter<ChildProcessProbes>]
+    [Test]
     [Arguments("entry")]
     [Arguments("pool-warmup")]
     [Arguments("measurement-dispatch")]

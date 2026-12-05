@@ -73,7 +73,6 @@ public class BatchWireTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task CanceledBatchScanObservesLatePageError()
     {
         const string PageError = "abandoned batch scan page";

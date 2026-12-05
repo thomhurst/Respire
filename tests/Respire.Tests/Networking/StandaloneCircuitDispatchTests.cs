@@ -13,7 +13,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public partial class StandaloneCircuitDispatchTests
 {
     [Test]
@@ -133,6 +132,8 @@ public partial class StandaloneCircuitDispatchTests
         finally { cache.CompleteRead(in read, default, allowInsert: false); }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, false, false)]
     [Arguments(false, false, true)]
@@ -213,6 +214,8 @@ public partial class StandaloneCircuitDispatchTests
         finally { cache.CompleteRead(in read, default, allowInsert: false); }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -420,6 +423,8 @@ public partial class StandaloneCircuitDispatchTests
         };
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("raw", false, false)]
     [Arguments("string", false, false)]
@@ -599,6 +604,8 @@ public partial class StandaloneCircuitDispatchTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("activity", false)]
     [Arguments("activity", true)]
@@ -998,6 +1005,8 @@ public partial class StandaloneCircuitDispatchTests
         await Assert.That(server.CommandsSeen).IsEqualTo(commands);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]

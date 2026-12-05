@@ -16,8 +16,6 @@ using Respire.StackExchangeCompat;
 namespace Microsoft.Extensions.Caching.StackExchangeRedis;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
-// Preserve upstream TTLs without concurrent blocking tests starving refresh continuations on small CI runners.
-[NotInParallel]
 public class TimeExpirationAsyncTests(RedisTestContainer fixture)
 {
     // async twin to UpstreamCache.ThrowsArgumentOutOfRange

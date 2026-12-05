@@ -1,5 +1,3 @@
-using TUnit.Core.Interfaces;
-
 namespace Respire.IntegrationTests;
 
 /// <summary>Keys shared by fixtures and <c>NotInParallel</c> constraints across test classes.</summary>
@@ -11,11 +9,6 @@ public static class TestConstraints
     /// continuity flush, which legitimately turns an expected local hit into a server miss.
     /// </summary>
     public const string ClientCacheServer = "client-cache";
-
-    /// <summary>
-    /// Serializes the exact hit-count tests on <see cref="ClientCacheServer"/> with each other only.
-    /// </summary>
-    public const string ClientCacheHits = "client-cache-hits";
 }
 
 /// <summary>Categories used to select subsets of the suite in CI.</summary>
@@ -27,15 +20,4 @@ public static class TestCategories
     /// <c>--treenode-filter "/*/*/*/*[Category!=ProtocolIndependent]"</c>; untagged tests always run there.
     /// </summary>
     public const string ProtocolIndependent = "ProtocolIndependent";
-}
-
-/// <summary>
-/// Caps concurrent tests that start their own multi-node topology (cluster, Sentinel, replicas),
-/// which each run several server processes and are sensitive to timing under heavy load.
-/// The limited queue drains after the other tests finish, so it sets the end of the run; most
-/// of each topology's server processes sit idle, so five at once still leaves CPU headroom.
-/// </summary>
-public sealed class DockerHeavy : IParallelLimit
-{
-    public int Limit => 5;
 }

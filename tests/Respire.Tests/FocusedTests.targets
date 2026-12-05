@@ -7,9 +7,9 @@
       <!-- Keep linked shared sources, helpers, configuration, and the real entry point. -->
       <_FocusedInfrastructure Include="@(Compile)" Condition="'%(Compile.Link)' != ''" />
       <_FocusedInfrastructure Include="
-        AllocationMeasurement.cs;ChildProcessProbes.cs;CommandRouteOwnership.cs;
+        AllocationMeasurement.cs;CommandRouteOwnership.cs;
         MetricConfigurationScope.cs;Program.cs;TestCategories.cs;TestConfiguration.cs;
-        TestConstraints.cs;TestTelemetry.cs;TimingSensitive.cs;
+        TestTelemetry.cs;
         Networking/ClusterRecoveryTestClock.cs;Networking/DispatchedWakeDiagnostics.cs;
         Networking/FakeRespServer.cs;Networking/ReservedUnavailablePort.cs;
         Networking/SentinelHintBuilder.cs;Networking/SentinelMonitorProbe.cs;

@@ -7,7 +7,8 @@ namespace Respire.IntegrationTests;
 
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.Keyed, Key = "standalone-command-retry")]
 [Category(TestCategories.ProtocolIndependent)]
-[NotInParallel]
+// The CONFIG SET rows change and then reset this class's own server-wide timeout; rows exclude only each other.
+[NotInParallel("standalone-command-retry")]
 public class StandaloneCommandRetryIntegrationTests(RedisTestContainer fixture)
 {
     [Test]

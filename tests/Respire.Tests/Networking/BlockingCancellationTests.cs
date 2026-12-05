@@ -70,7 +70,6 @@ public class BlockingCancellationTests
     }
 
     [Test]
-    [NotInParallel] // All 1,000 cleanups must finish inside the production one-second budget.
     [Arguments("standalone", RespireProtocol.Resp2)]
     [Arguments("standalone", RespireProtocol.Resp3)]
     [Arguments("cluster", RespireProtocol.Resp2)]

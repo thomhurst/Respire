@@ -11,7 +11,6 @@ namespace Respire.Streaming.Tests;
 public class JobSchedulingClusterTests
 {
     [Test]
-    [NotInParallel]
     public async Task ActiveFollowupsUseSameSlotKeysWithPrefixedTransactions()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()
@@ -47,7 +46,6 @@ public class JobSchedulingClusterTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task ReplaceUsesExplicitSameSlotLifecycleKeysWithPrefixedTransactionsAndAcquisition()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()
@@ -85,7 +83,6 @@ public class JobSchedulingClusterTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task TransactionalEnqueueSharesCallerHashSlotAndRejectsCrossSlotWrites()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()
@@ -122,7 +119,6 @@ public class JobSchedulingClusterTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task PrefixedEnqueuePromotionAndRetryExecuteInOneRealClusterSlot()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new()

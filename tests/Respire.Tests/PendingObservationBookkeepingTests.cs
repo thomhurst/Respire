@@ -8,9 +8,10 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the others run in parallel.
 public class PendingObservationBookkeepingTests
 {
+    [NotInParallel]
     [Test]
     [MatrixDataSource]
     public async Task AddedRetriesSaturateWithOrWithoutFailureStorage(
@@ -64,6 +65,7 @@ public class PendingObservationBookkeepingTests
         pending.ReportError();
     }
 
+    [NotInParallel]
     [Test]
     [MatrixDataSource]
     public async Task CopiedNestedRetriesKeepIndependentFinalErrorsAndOriginalCancellation(
@@ -116,6 +118,7 @@ public class PendingObservationBookkeepingTests
             : Array.Empty<(bool, int)>());
     }
 
+    [NotInParallel]
     [Test]
     public async Task SuccessfulDeferredRetriesUseNoFailureStorageOrInspectionAllocation()
     {

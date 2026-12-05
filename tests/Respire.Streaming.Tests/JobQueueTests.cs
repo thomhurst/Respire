@@ -12,7 +12,7 @@ namespace Respire.Streaming.Tests;
 
 public class JobQueueTests
 {
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false, 0L)]
     [Arguments(true, 0L)]
     [Arguments(false, 1000L)]

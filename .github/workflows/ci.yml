@@ -35,6 +35,10 @@ env:
   # Test jobs compile without Roslyn analyzers (source generators still run) or XML documentation.
   # The Modular Pipeline workflow builds the whole solution with both on for every pull request.
   TEST_BUILD_ARGS: -p:RunAnalyzers=false -p:GenerateDocumentationFile=false
+  # TUnit adaptive parallelism (experimental): each test process raises or lowers its concurrency
+  # limit from measured CPU, memory and throughput instead of a fixed 2x processor count. If a test
+  # fails only with it on, rerun with --maximum-parallel-tests set to the highest limit in the summary.
+  TUNIT_ADAPTIVE_PARALLELISM: 1
   # Images the test jobs pull through Testcontainers, pre-pulled while they build. The Ryuk reaper
   # reference is the one Testcontainers 4.16.0 pins; update it with the package. A stale or missing
   # entry only costs the pull at test time.

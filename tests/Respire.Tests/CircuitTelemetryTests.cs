@@ -4,7 +4,7 @@ using Respire.Internal;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Configures process-wide RespireMetrics and listens to the process-wide meters.
 public sealed class CircuitTelemetryTests
 {
     internal const string Transitions = "respire.circuit.transitions";

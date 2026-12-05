@@ -8,7 +8,6 @@ using StackExchange.Redis;
 
 namespace Respire.Analyzers.Tests;
 
-[NotInParallel]
 public sealed class StackExchangeMigrationTests
 {
     private static readonly ImmutableDictionary<string, ReportDiagnostic> Enabled =

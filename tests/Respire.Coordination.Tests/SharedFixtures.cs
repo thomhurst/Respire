@@ -4,24 +4,6 @@ using TUnit.Core.Interfaces;
 namespace Respire.Coordination.Tests;
 
 /// <summary>
-/// Caps concurrency for wire tests that assert on wall-clock margins (short deadlines, Task.Delay,
-/// Stopwatch). They tolerate a little company but not a saturated machine.
-/// </summary>
-public sealed class TimingSensitive : IParallelLimit
-{
-    public int Limit => 2;
-}
-
-/// <summary>
-/// Serializes dedicated Cluster/Sentinel containers. Those topologies publish fixed host ports chosen
-/// just before Docker binds them, so concurrent starts can race for the same ports.
-/// </summary>
-public sealed class ContainerTopology : IParallelLimit
-{
-    public int Limit => 1;
-}
-
-/// <summary>
 /// One container for the whole test session. Tests must only use keys with a unique prefix
 /// (<see cref="Key"/>) and must not kill, pause or reconfigure the server.
 /// </summary>
@@ -79,7 +61,7 @@ public sealed class SharedRedis810 : SharedRespireContainer
 
 /// <summary>
 /// A shared Redis 7.4 Cluster. Its startup binds fixed host ports, so it is the only Cluster that
-/// outlives a single test; dedicated Cluster/Sentinel tests run under <see cref="ContainerTopology"/>.
+/// outlives a single test; other Cluster/Sentinel tests start their own dedicated topology.
 /// </summary>
 public sealed class SharedRedis74Cluster : SharedRespireContainer
 {

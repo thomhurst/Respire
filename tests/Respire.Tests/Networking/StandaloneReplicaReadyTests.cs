@@ -13,7 +13,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class StandaloneReplicaReadyTests
 {
     private static readonly byte[] ReplicaRole = "*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:6379\r\n$9\r\nconnected\r\n:0\r\n"u8.ToArray();
@@ -53,6 +52,8 @@ public class StandaloneReplicaReadyTests
         }
     }
 
+    // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
+    [NotInParallel]
     [Test]
     [Arguments(RespireReadFrom.Replica)]
     [Arguments(RespireReadFrom.ReplicaPreferred)]
@@ -369,6 +370,8 @@ public class StandaloneReplicaReadyTests
         await Assert.That(ports.Count(port => port == second.Port)).IsEqualTo(4);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]

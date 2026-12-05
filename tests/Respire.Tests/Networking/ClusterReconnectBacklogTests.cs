@@ -166,7 +166,6 @@ public class ClusterReconnectBacklogTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task CancellationAndTimeoutReleaseCapacityWithoutSending(bool cancelCaller)
@@ -358,7 +357,6 @@ public class ClusterReconnectBacklogTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(false, true)]
     [Arguments(true, false)]

@@ -83,6 +83,7 @@ public class ServerClientCommandTests
         await Assert.That(client.ClientSideCache.Count).IsEqualTo(0);
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [Arguments(false, false)]

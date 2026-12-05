@@ -9,7 +9,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class ResponseArrayPoolTests
 {
     private const string ProbeMode = "RESPIRE_RESPONSE_ARRAY_POOL_PROBE";

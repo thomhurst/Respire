@@ -61,6 +61,8 @@ public partial class StandaloneCircuitDispatchTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("disabled")]
     [Arguments("closed")]
@@ -696,6 +698,8 @@ public partial class StandaloneCircuitDispatchTests
         await Assert.That(server.ReceivedCommands.Contains("GET never")).IsFalse();
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]

@@ -6,7 +6,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class ReplicaDispatchReviewTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(10);
@@ -17,6 +16,8 @@ public class ReplicaDispatchReviewTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyReplica")]
     private static extern ref ReadEndpointRouter.ReadyReplica? ReadyPublication(ReadEndpointRouter router);
 
+    // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
+    [NotInParallel]
     [Test]
     [Arguments(RespireReadFrom.Replica, "string")]
     [Arguments(RespireReadFrom.Replica, "bytes")]

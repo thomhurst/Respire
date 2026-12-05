@@ -5,6 +5,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
+// Process-wide telemetry listener or metric configuration.
 [NotInParallel]
 public class StringLcsIndexErrorMetricsTests
 {

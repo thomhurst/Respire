@@ -588,7 +588,7 @@ public class SearchIntegrationTests(ModernRedisTestContainer fixture)
         finally { await DropIndexIfPresentAsync(search, index); }
     }
 
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     public async Task QueryAndCursorOperationsRetainCacheWhileIndexMutationsInvalidateIt()
     {
         await using var client = await ConnectAsync(3, cache: true, CacheServer);

@@ -9,7 +9,6 @@ using TUnit.Core;
 namespace Respire.IntegrationTests;
 
 [Category(TestCategories.ProtocolIndependent)]
-[NotInParallel]
 public class ProxyIntegrationTests
 {
     [Test]

@@ -6,9 +6,7 @@ using TUnit.Core.Interfaces;
 
 namespace Respire.Streaming.Tests;
 
-// Bound competition between hosted workers and tests with real-time deadlines.
-// Keep the bound independent of CPU count: tests also share Redis and Docker resources.
-// See README.md and #1938 for the concurrency comparison.
+// Hosted workers and tests with deadlines compete for CPU and Redis time.
 public sealed class StreamingTestParallelLimit : IParallelLimit
 {
     public int Limit => 2;

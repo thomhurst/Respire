@@ -115,7 +115,7 @@ public class SearchSuggestionIntegrationTests(ModernRedisTestContainer fixture)
         finally { await client.Keys.DeleteAsync(key, wrongType); }
     }
 
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     public async Task ReadsRetainCacheAndMutationsInvalidateIt()
     {
         await using var client = await ConnectAsync(3, cache: true, CacheServer);

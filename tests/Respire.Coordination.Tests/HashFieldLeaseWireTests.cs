@@ -75,7 +75,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task LeaseEstimateStartsAfterCorrectionOrderingBootstrap()
     {
         await using var server = new FakeRespServer(2, ":1\r\n"u8.ToArray());
@@ -246,7 +245,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task QueuedReleaseDeadlineIncludesRenewalWait()
     {
         await using var server = new FakeRespServer(":1\r\n"u8.ToArray(), ":1\r\n"u8.ToArray(), ":1\r\n"u8.ToArray());
@@ -308,7 +306,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task QueuedReleaseDeadlineIncludesAnUnresponsiveRenewal()
     {
         await using var server = new FakeRespServer(":1\r\n"u8.ToArray());
@@ -450,7 +447,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task UncertainAcquisitionCleanupAlsoTargetsPromotedSentinelPrimary()
     {
         await using var oldPrimary = new FakeRespServer(8, ":1\r\n"u8.ToArray())
@@ -561,7 +557,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     [Arguments(true)]
     [Arguments(false)]
     public async Task UncertainCleanupFollowsNewClusterOwnerWhileCurrentOwnerReleaseIsPending(bool originalCorrectionStalls)
@@ -637,7 +632,6 @@ public class HashFieldLeaseWireTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     [Arguments(false)]
     [Arguments(true)]
     public async Task UncertainCleanupRechecksSentinelWhileOldPrimaryCorrectionIsPending(bool promotedReleaseStalls)

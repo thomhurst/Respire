@@ -45,7 +45,7 @@ public class StandaloneBatchFlushTests
 
     private const string AllocationProbeMode = "RESPIRE_BATCH_START_ALLOCATION_PROBE";
 
-    [Test, ParallelLimiter<ChildProcessProbes>]
+    [Test]
     public async Task StartingOneHundredOperationsDoesNotAllocateOneTaskPerOperation()
     {
         var start = AsyncFlushSignalTests.CreateProbeStartInfo(Environment.ProcessPath,

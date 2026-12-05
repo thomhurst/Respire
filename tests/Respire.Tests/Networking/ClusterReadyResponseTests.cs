@@ -14,7 +14,6 @@ namespace Respire.Tests.Networking;
 /// Drives each branch of the pooled ready-cluster reply source with a controlled reply, so the
 /// hand-written continuation is covered without depending on wire timing.
 /// </summary>
-[NotInParallel]
 public class ClusterReadyResponseTests
 {
     private static readonly int Slot = ClusterHash.GetSlot("ready");
@@ -118,6 +117,7 @@ public class ClusterReadyResponseTests
     }
 
     [Test]
+    [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task PendingRepliesUsePooledSourcesWithoutAllocating()
     {
         const int count = 256;

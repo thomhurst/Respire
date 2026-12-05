@@ -9,7 +9,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
+[NotInParallel] // Every test configures process-wide metric groups (MetricConfigurationScope).
 public class ClusterReadyReplyTests
 {
     [Test]

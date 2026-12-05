@@ -7,7 +7,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Listens to the process-wide Respire ActivitySource without filtering by server.
 public class CancellationTraceTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(15);

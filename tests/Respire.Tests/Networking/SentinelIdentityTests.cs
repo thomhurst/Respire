@@ -81,7 +81,6 @@ public partial class SentinelIdentityTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task RepeatedNormalizedEvidenceMatchingDoesNotAllocate()
         => await RunMatchingProbeAsync("normal");
 

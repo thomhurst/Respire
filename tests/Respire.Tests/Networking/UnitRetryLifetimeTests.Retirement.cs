@@ -131,6 +131,8 @@ public partial class UnitRetryLifetimeTests
         }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [MethodDataSource(nameof(RetirementCases))]
     public async Task StoppedOwnerCannotResumeWhenReplacementDialIsReleased(string owner, bool dispose)
@@ -236,6 +238,8 @@ public partial class UnitRetryLifetimeTests
         CommandTimeout = TimeSpan.FromSeconds(15),
     };
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task LastCoalescedWaiterCancelsRetryBackoffBeforeSameKeyProducerStarts()
     {

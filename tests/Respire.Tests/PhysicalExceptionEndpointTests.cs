@@ -9,7 +9,6 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
 public class PhysicalExceptionEndpointTests
 {
     private static readonly RespireEndpoint Origin = new("origin.example", 6380);

@@ -18,7 +18,6 @@ using Assert = Xunit.Assert;
 namespace Respire.Orleans.Acceptance.Tests;
 
 // Real hosts use only the adapter. ProviderScenarios supplies the official-client control.
-[NotInParallel]
 public partial class SiloScenarios
 {
     [Test]

@@ -11,7 +11,9 @@ namespace Respire.Tests.Networking;
 
 public partial class SentinelRoutingTests
 {
-    [Test, NotInParallel]
+    // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
+    [NotInParallel]
+    [Test]
     [Arguments("string")]
     [Arguments("bytes")]
     [Arguments("integer")]
@@ -100,7 +102,9 @@ public partial class SentinelRoutingTests
         }
     }
 
-    [Test, NotInParallel]
+    // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
+    [NotInParallel]
+    [Test]
     [Arguments("string", false, true)]
     [Arguments("bytes", false, true)]
     [Arguments("integer", false, true)]
@@ -194,7 +198,7 @@ public partial class SentinelRoutingTests
         }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ReadyFailureHelperReleasesConsumedException(bool cancellation)
@@ -239,7 +243,7 @@ public partial class SentinelRoutingTests
         GC.Collect();
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments("string")]
     [Arguments("bytes")]
     [Arguments("integer")]

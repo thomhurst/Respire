@@ -8,7 +8,6 @@ using TUnit.Core;
 namespace Respire.IntegrationTests;
 
 [Category("ProtocolIndependent")]
-[ParallelLimiter<DockerHeavy>]
 public class ClusterAdministrationIntegrationTests
 {
     [Test]

@@ -12,7 +12,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[ParallelLimiter<TimingSensitive>]
 public class ClusterTests
 {
     [Test]
@@ -427,10 +426,6 @@ public class ClusterTests
     [Arguments("none")]
     [Arguments("transient")]
     [Arguments("moved")]
-    // Runtime sampling plus concurrent cold JIT spent 29 s entering the retry owner (#2148),
-    // before HSCAN admission. Isolate these cases from other test bodies;
-    // the ten-second command budget and the actual retry/cursor assertions stay intact.
-    [NotInParallel]
     public async Task ReadFrom_RetryEnabledBatchRecordsFreshCursorIssuer(string retry)
     {
         byte[]? topology = null;

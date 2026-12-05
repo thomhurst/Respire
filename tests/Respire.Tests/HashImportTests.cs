@@ -946,7 +946,6 @@ public class HashImportTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(false, true)]
     [Arguments(true, false)]

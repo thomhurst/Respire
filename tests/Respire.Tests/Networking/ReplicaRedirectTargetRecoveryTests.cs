@@ -197,6 +197,7 @@ public class ReplicaRedirectTargetRecoveryTests
         finally { release.TrySetResult(); }
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test, NotInParallel]
     [Arguments(false, false)]
     [Arguments(false, true)]

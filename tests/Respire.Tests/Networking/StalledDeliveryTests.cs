@@ -13,10 +13,8 @@ namespace Respire.Tests.Networking;
 /// blocks the runner while other replies wait.
 /// </summary>
 /// <remarks>
-/// Each test deliberately blocks thread-pool threads inside continuations. Run in isolation so
-/// that, on small CI runners, they neither starve one another nor the rest of the suite.
+/// Each test deliberately blocks thread-pool threads inside continuations.
 /// </remarks>
-[NotInParallel]
 [Category(TestCategories.ConstrainedRetirement)]
 public class StalledDeliveryTests
 {

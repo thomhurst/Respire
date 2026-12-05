@@ -273,7 +273,7 @@ public class TransactionDeadlineTests
         await Assert.That(async () => await session.SetAsync("later", "schema", "v")).Throws<ObjectDisposedException>();
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(true, true)]

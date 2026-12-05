@@ -155,7 +155,6 @@ public class JobCheckpointIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task RuntimeSlicesPreserveCheckpointAndFailureBudget(bool grouped)
@@ -205,7 +204,6 @@ public class JobCheckpointIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]

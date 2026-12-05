@@ -8,9 +8,10 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the others run in parallel.
 public class ErrorObservationTests
 {
+    [NotInParallel]
     [Test]
     public async Task AlreadyObservedRetriesRemainAtomicWithoutDuplicateEvents()
     {
@@ -31,6 +32,7 @@ public class ErrorObservationTests
         finally { owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -62,6 +64,7 @@ public class ErrorObservationTests
         finally { borrower.Complete(); owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task CopiesPublishAndCompleteOnlyOnce()
     {
@@ -83,6 +86,7 @@ public class ErrorObservationTests
         await Assert.That(capture.Items.Count).IsEqualTo(1);
     }
 
+    [NotInParallel]
     [Test]
     public async Task NestedBorrowersShareRetriesButIndependentCallersDoNotShareFailures()
     {
@@ -111,6 +115,7 @@ public class ErrorObservationTests
         finally { first.Complete(); second.Complete(); nested.Complete(); borrower.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task OwnerCompletionKeepsBorrowersAliveUntilTheyComplete()
     {
@@ -131,6 +136,7 @@ public class ErrorObservationTests
         finally { borrower.Complete(); other.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task ReusedGenerationRejectsStaleOwnerAndBorrowerInsteadOfDuplicateInspection()
     {
@@ -220,6 +226,7 @@ public class ErrorObservationTests
         finally { foreach (var rental in rentals) { rental.Complete(); } }
     }
 
+    [NotInParallel]
     [Test]
     public async Task ConcurrentFinalInspectionsAndCopiedCompletionsAreIdempotent()
     {
@@ -235,6 +242,7 @@ public class ErrorObservationTests
         borrower.Complete();
     }
 
+    [NotInParallel]
     [Test]
     public async Task ConcurrentBorrowersCountEveryHandledRetry()
     {
@@ -272,6 +280,7 @@ public class ErrorObservationTests
         owner.Complete();
     }
 
+    [NotInParallel]
     [Test]
     public async Task FinalPublicationClosesRetryReportingAndNewBorrowing()
     {
@@ -293,6 +302,7 @@ public class ErrorObservationTests
         finally { borrower.Complete(); owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(false, true)]
@@ -352,6 +362,7 @@ public class ErrorObservationTests
         await Assert.That(capture.Items.Count).IsEqualTo(1);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DefaultLeasesRejectBookkeepingWithoutMetrics()
     {
@@ -370,6 +381,7 @@ public class ErrorObservationTests
         await Assert.That(capture.Items.Count).IsEqualTo(0);
     }
 
+    [NotInParallel]
     [Test]
     public async Task GenerationMismatchCannotChangeLiveObservation()
     {
@@ -393,6 +405,7 @@ public class ErrorObservationTests
         finally { stale.Complete(); current.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task RetryAndReferenceLimitsDoNotThrowOrOverflow()
     {
@@ -414,6 +427,7 @@ public class ErrorObservationTests
         finally { observation.References = 1; owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task FinalInspectionRacingRetriesRejectsLateWorkWithoutThrowing()
     {
@@ -435,6 +449,7 @@ public class ErrorObservationTests
         finally { foreach (var borrower in borrowers) { borrower.Complete(); }  owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task SlowExporterDoesNotHoldOwnershipGate()
     {
@@ -468,6 +483,7 @@ public class ErrorObservationTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -513,6 +529,7 @@ public class ErrorObservationTests
         finally { owner.Complete(); }
     }
 
+    [NotInParallel]
     [Test]
     public async Task SuccessUsesNoObservationStorageOrAllocations()
     {

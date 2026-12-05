@@ -261,7 +261,6 @@ public sealed class StreamingCommandHookTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>]
     public async Task GatheredCancellationDoesNotCompleteTheHookWhileTheSocketBorrowsMemory()
     {
         var reads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

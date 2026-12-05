@@ -197,7 +197,7 @@ public class CompletionBufferRetentionTests
         await AssertClearedAndBoundedAsync(scheduler);
     }
 
-    [Test, NotInParallel]
+    [Test]
     public async Task RescuedTailRemainsOwnedUntilDeliveryAndGrowsWithinBatchLimit()
     {
         var scheduler = new CompletionScheduler();

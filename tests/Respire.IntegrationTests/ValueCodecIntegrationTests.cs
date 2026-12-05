@@ -96,7 +96,6 @@ public class ValueCodecIntegrationTests(RedisTestContainer fixture)
     }
 
     [Test]
-    [NotInParallel(TestConstraints.ClientCacheHits)] // Exact hit assertions require stable tracking connections.
     [Arguments("brotli")]
     [Arguments("deflate")]
     [Arguments("lz4")]

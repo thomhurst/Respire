@@ -10,6 +10,7 @@ namespace Respire.Tests.Networking;
 
 public partial class ReplicaRedirectTests
 {
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [Arguments(false, false)]
@@ -207,7 +208,6 @@ public partial class ReplicaRedirectTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false, false, false)]
     [Arguments(true, false, false, false)]
     [Arguments(false, true, false, false)]
@@ -272,7 +272,6 @@ public partial class ReplicaRedirectTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(false, true)]
@@ -339,6 +338,7 @@ public partial class ReplicaRedirectTests
         };
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [Arguments(false, false)]
@@ -743,6 +743,7 @@ public partial class ReplicaRedirectTests
         await Assert.That(execution.Connection.IsConnected).IsFalse();
     }
 
+    // Process-wide telemetry listener or metric configuration.
     [Test]
     [NotInParallel]
     [Arguments(false, false)]
@@ -828,6 +829,7 @@ public partial class ReplicaRedirectTests
     }
 
     [Test]
+    // A process-wide Respire ActivityListener enables tracing for every client in the process.
     [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
@@ -1009,11 +1011,9 @@ public partial class ReplicaRedirectTests
     [Arguments(true, false)]
     [Arguments(false, true)]
     [Arguments(true, true)]
-    [NotInParallel]
     public async Task TargetHandshakeSharesCommandDeadlineAndCallerCancellation(bool cancelCaller, bool retry)
     {
         // Compile the redirect and optional retry path before the deliberately short deadline.
-        // Keep this timing assertion separate from CPU-heavy source inventory tests.
         await using (var warmTarget = new FakeRespServer(FakeRespServer.OkReply, Bytes("$1\r\nx\r\n")))
         await using (var warmReplica = new FakeRespServer(FakeRespServer.OkReply,
             Bytes($"-REDIRECT 127.0.0.1:{warmTarget.Port}\r\n")))

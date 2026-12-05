@@ -8,7 +8,7 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+[NotInParallel] // Configures process-wide RespireTracing/RespireMetrics and listens to Respire telemetry.
 public class TraceSelectionTests
 {
     [Test]

@@ -256,6 +256,7 @@ public class AggregateStorageTests
         await Assert.That(measured.Control).IsGreaterThanOrEqualTo(128 * 1024L);
     }
 
+    // Inspects arrays after they return to the process-wide pool, where another test could rent them.
     [Test, NotInParallel]
     [Arguments(16, 32)]
     [Arguments(256, 1024)]

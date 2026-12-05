@@ -7,7 +7,7 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
+[NotInParallel] // Each test replaces the process-wide metric configuration and listens to the shared meter.
 public class FailoverProbeErrorMetricsTests
 {
     [Test]

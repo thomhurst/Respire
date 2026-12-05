@@ -10,7 +10,6 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[NotInParallel]
 public class BatchCommandRetryTests
 {
     private static readonly byte[] TryAgain = "-TRYAGAIN busy\r\n"u8.ToArray();
@@ -208,6 +207,7 @@ public class BatchCommandRetryTests
     }
 
     [Test]
+    [NotInParallel] // Configures process-wide metric groups and listens on the shared Respire meter.
     public async Task SnapshotAndMutationFenceSpanBackoffAndPublication()
     {
         using var configuration = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.Resiliency });
@@ -267,6 +267,7 @@ public class BatchCommandRetryTests
     }
 
     [Test]
+    [NotInParallel] // Configures process-wide metric groups and listens on the shared Respire meter.
     [Arguments("before")]
     [Arguments("reply")]
     [Arguments("backoff")]
@@ -374,6 +375,7 @@ public class BatchCommandRetryTests
     }
 
     [Test]
+    [NotInParallel] // Configures process-wide metric groups and listens on the shared Respire meter.
     public async Task ExhaustionReportsOncePerUnitAcrossReusedResponseSources()
     {
         using var configuration = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.Resiliency });
@@ -686,6 +688,7 @@ public class BatchCommandRetryTests
     }
 
     [Test]
+    [NotInParallel] // Configures process-wide metric groups and listens on the shared Respire meter.
     public async Task SuccessfulMemberCarriesUnitRetryCountOnFinalFailure()
     {
         using var configuration = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.Resiliency });

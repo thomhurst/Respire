@@ -10,7 +10,6 @@ public class WriterInvariantTests
 {
 #if DEBUG
     [Test]
-    [NotInParallel]
     [Arguments(false, 16)]
     [Arguments(true, 16)]
     [Arguments(false, 65_536)]
@@ -36,7 +35,6 @@ public class WriterInvariantTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false, 0)]
     [Arguments(true, 0)]
     [Arguments(false, 1)]
@@ -60,7 +58,6 @@ public class WriterInvariantTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ReplacingTheArrayInvalidatesAnEmptyEarlierWriter(bool complete)
@@ -97,7 +94,6 @@ public class WriterInvariantTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task AppendingPublishedBytesInvalidatesAnEarlierWriter(bool complete)

@@ -125,7 +125,6 @@ public class PendingResponseLifetimeTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task InlineConsumerCannotRecycleAReservedSourceWhileItsRunnerIsBlocked()
     {
         var pool = new PendingResponsePool(1);
@@ -176,7 +175,6 @@ public class PendingResponseLifetimeTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
@@ -259,7 +257,6 @@ public class PendingResponseLifetimeTests
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
@@ -336,7 +333,7 @@ public class PendingResponseLifetimeTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Searches the process-wide multi-reply pool for its recycled source; other rentals would take it.
     [Arguments(3, false, 0)]
     [Arguments(3, true, 0)]
     [Arguments(3, false, 1)]

@@ -243,7 +243,7 @@ public class AsyncFlushSignalTests
 
     // Check both global (non-pool producer) and local (pool producer) dispatch queues.
     // The measurement runs in a child process, which isolates its pool, GC and no-GC region.
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task DispatchedWakeAllocatesNothing(bool poolProducer)
@@ -259,7 +259,7 @@ public class AsyncFlushSignalTests
 
     // A nonzero sample must explain itself: the report control injects one escaping allocation
     // at a known wake and checks that the failure names that wake, re-measures and lists runtime events.
-    [Test, ParallelLimiter<ChildProcessProbes>]
+    [Test]
     public async Task DispatchedWakeFailureReportsAllocatingWakeAndRuntimeEvents()
     {
         var start = CreateProbeStartInfo(Environment.ProcessPath,
@@ -369,7 +369,7 @@ public class AsyncFlushSignalTests
             Path.GetFullPath("Respire.Tests.dll"))).Throws<InvalidOperationException>();
     }
 
-    [Test, ParallelLimiter<ChildProcessProbes>]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ProbeFailuresIncludeBothOutputStreams(bool timeout)

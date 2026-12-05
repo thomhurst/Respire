@@ -282,7 +282,7 @@ public class ConnectionLifetimeTests
         finally { release.TrySetResult(); }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(0, false)]
     [Arguments(1, false)]
     [Arguments(0, true)]
@@ -372,7 +372,7 @@ public class ConnectionLifetimeTests
         finally { release.TrySetResult(); }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ReplyContinuationCanStopOwnerWhileReplacementPublishes(bool retire)
@@ -419,7 +419,7 @@ public class ConnectionLifetimeTests
         }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task OldReplyContinuationCanSynchronouslyStopOwner(bool retire)
@@ -596,7 +596,7 @@ public class ConnectionLifetimeTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Changes process-wide metric configuration and listens to the shared overflow pool series.
     [Arguments(false, false)]
     [Arguments(true, false)]
     [Arguments(false, true)]
@@ -809,7 +809,7 @@ public class ConnectionLifetimeTests
         finally { release.TrySetResult(); }
     }
 
-    [Test, NotInParallel]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task LifetimeDisposalFailureStillRetiresCurrentConnections(bool currentDisposalFails)

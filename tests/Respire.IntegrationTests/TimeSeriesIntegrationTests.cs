@@ -272,7 +272,7 @@ public class TimeSeriesIntegrationTests(ModernRedisTestContainer fixture)
     }
 
     // Stable tracking is needed to prove a cache hit before each mutation, as in the cache suite.
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     public async Task LocalMutationsInvalidateTrackedReadsAndFlushCompactionDependencies()
     {
         var options = RespireOptions.Parse(CacheServer.ConnectionString) with

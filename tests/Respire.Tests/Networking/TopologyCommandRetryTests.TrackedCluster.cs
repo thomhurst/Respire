@@ -11,6 +11,8 @@ namespace Respire.Tests.Networking;
 
 public partial class TopologyCommandRetryTests
 {
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("Sentinel", false)]
     [Arguments("Sentinel", true)]
@@ -56,6 +58,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(calls).IsEqualTo(failedProducer ? 3 : 2);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments(false, "TRYAGAIN")]
     [Arguments(true, "LOADING")]
@@ -78,6 +82,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(evidence.FinalErrors).IsEqualTo(1);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task TrackedClusterCancellationDuringBackoffKeepsCallerTokenAndProducerReusable()
     {
@@ -102,6 +108,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(calls).IsEqualTo(2);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task TrackedClusterOriginalDeadlineRetiresLateReplyBeforeNextProducer()
     {
@@ -150,6 +158,8 @@ public partial class TopologyCommandRetryTests
         await Assert.That(fixture.Server.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(3);
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     [Arguments("MOVED")]
     [Arguments("ASK")]
@@ -226,6 +236,8 @@ public partial class TopologyCommandRetryTests
         finally { release.TrySetResult(); }
     }
 
+    // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
+    [NotInParallel]
     [Test]
     public async Task TrackedClusterRepeatedProducersKeepPayloadsAndTerminalMetricsIndependent()
     {

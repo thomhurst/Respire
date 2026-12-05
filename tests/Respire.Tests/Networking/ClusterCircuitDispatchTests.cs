@@ -11,11 +11,10 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-[ParallelLimiter<TimingSensitive>]
 public class ClusterCircuitDispatchTests
 {
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Configures process-wide metric groups (MetricConfigurationScope).
     [Arguments("string")]
     [Arguments("bytes")]
     [Arguments("integer")]
@@ -85,7 +84,7 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Configures process-wide metric groups (MetricConfigurationScope).
     [Arguments("MOVED", "string", false)]
     [Arguments("MOVED", "converted", true)]
     [Arguments("MOVED", "batch", true)]
@@ -208,7 +207,6 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
-    [NotInParallel]
     public async Task DisconnectedRouteRecordsFailureAndRejectsFurtherReconnect()
     {
         // Compile the cold backlog/discovery/failure paths before exercising the five-second
@@ -432,7 +430,6 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
-    [NotInParallel] // Keep the short recovery deadline clear of other tests' JIT/profiling pressure.
     [Arguments("string", false)]
     [Arguments("batch", false)]
     [Arguments("transaction", false)]
@@ -710,7 +707,7 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
-    [NotInParallel]
+    [NotInParallel] // Configures process-wide metric groups (MetricConfigurationScope).
     public async Task ConverterFailureKeepsHealthyOutcomeAndNeverReplays()
     {
         using var metrics = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.None });

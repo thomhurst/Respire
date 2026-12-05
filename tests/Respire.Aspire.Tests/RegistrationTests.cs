@@ -239,7 +239,6 @@ public class RegistrationTests
 
     /// <summary>Checks mixed client flags add tracing and metrics once without preventing later registrations.</summary>
     [Test]
-    [NotInParallel]
     public async Task MultipleClientsShareTelemetryProvidersAndEmitOnce()
     {
         var builder = Builder(new()
@@ -766,7 +765,8 @@ public class RegistrationTests
     [Arguments(true, false, true)]
     [Arguments(true, true, false)]
     [Arguments(true, true, true)]
-    [NotInParallel]
+    // Every case emits the same probe names into the global "Respire" source and meter.
+    [NotInParallel(nameof(TelemetryDisableSettingsControlAutomaticProviderWiring))]
     public async Task TelemetryDisableSettingsControlAutomaticProviderWiring(bool disableTracing, bool disableMetrics, bool disableHealthChecks)
     {
         var builder = Builder();

@@ -9,7 +9,6 @@ namespace Respire.IntegrationTests;
 // Exact hit-count assertions require stable tracking connections; shared-container overload can
 // legitimately cause a continuity flush and turn a local hit into a server miss.
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
-[NotInParallel(TestConstraints.ClientCacheHits)]
 [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
 public class ClientSideCacheIntegrationTests(RedisTestContainer fixture)
 {

@@ -222,7 +222,6 @@ public class DistributedLockerTests(RedisTestContainer fixture)
     }
 
     [Test]
-    [NotInParallel]
     [Arguments(2)]
     [Arguments(3)]
     public async Task RenewalRetainsFenceAndOwnershipLossEndsHandle(int protocol)

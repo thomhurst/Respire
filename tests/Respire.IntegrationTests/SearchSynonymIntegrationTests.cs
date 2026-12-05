@@ -94,7 +94,7 @@ public class SearchSynonymIntegrationTests(ModernRedisTestContainer fixture)
         finally { await search.DropIndexAsync(index, deleteDocuments: true); }
     }
 
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     public async Task ReadsRetainCacheAndSynonymUpdateInvalidatesIt()
     {
         await using var client = await ConnectAsync(3, cache: true, CacheServer);

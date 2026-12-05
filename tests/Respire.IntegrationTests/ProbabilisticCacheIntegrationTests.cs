@@ -8,7 +8,7 @@ namespace Respire.IntegrationTests;
 [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
 public class ProbabilisticCacheIntegrationTests(ModernRedisTestContainer fixture)
 {
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     [Arguments("bloom")]
     [Arguments("cuckoo")]
     [Arguments("cms")]
@@ -77,7 +77,7 @@ public class ProbabilisticCacheIntegrationTests(ModernRedisTestContainer fixture
         cache.GetStatistics().Hits.Should().Be(hits + 1);
     }
 
-    [Test, NotInParallel(TestConstraints.ClientCacheHits)]
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task MergeInvalidatesDestinationAndRetainsCachedSource(bool digest)

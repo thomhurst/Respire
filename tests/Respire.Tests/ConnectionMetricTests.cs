@@ -16,9 +16,10 @@ using TUnit.Core;
 
 namespace Respire.Tests;
 
-[NotInParallel]
+// Tests that configure RespireMetrics or listen to the process-wide meters run unkeyed [NotInParallel]; the others run in parallel.
 public class ConnectionMetricTests
 {
+    [NotInParallel]
     [Test]
     public async Task LateListenersSeeLiveBaselinesWithoutInventingCreationEvents()
     {
@@ -53,6 +54,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Tags["redis.client.library"] as string).StartsWith("Respire:");
     }
 
+    [NotInParallel]
     [Test]
     public async Task GroupChangesKeepTheCurrentConnectionBaseline()
     {
@@ -76,6 +78,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Events).IsEmpty();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -141,6 +144,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task CreationTimeIncludesHandshakeAndUsesSeconds()
     {
@@ -162,6 +166,7 @@ public class ConnectionMetricTests
         await Assert.That(created.Tags["db.client.connection.pool.name"] as string).IsNotNull();
     }
 
+    [NotInParallel]
     [Test]
     public async Task ReenabledListenerReadsCurrentValuesWithoutReplayingEvents()
     {
@@ -178,6 +183,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Events).IsEmpty();
     }
 
+    [NotInParallel]
     [Test]
     public async Task DedicatedLeasesBecomeIdleAndReuseWithoutAnotherWait()
     {
@@ -204,6 +210,7 @@ public class ConnectionMetricTests
         pool.Return(reused);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DedicatedCapacityWaitIsMeasuredWhenItReusesAnIdleLease()
     {
@@ -230,6 +237,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Current("respire.dedicated_pool.size")).IsEqualTo(0d);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DedicatedSizeIncludesConnectingAndHonorsMetricGroups()
     {
@@ -261,6 +269,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Current("respire.dedicated_pool.size")).IsEqualTo(0d);
     }
 
+    [NotInParallel]
     [Test]
     public async Task DedicatedIdleCapacityClosesOverflowOnce()
     {
@@ -288,6 +297,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Tags["redis.client.connection.close.reason"]).IsEqualTo("pool_eviction_idle");
     }
 
+    [NotInParallel]
     [Test]
     public async Task EofAndReplacementKeepCountsAndCloseReasonsTruthful()
     {
@@ -314,6 +324,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Tags.ContainsKey("error.type")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -359,6 +370,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Tags.ContainsKey("error.type")).IsFalse();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -418,6 +430,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task ConcurrentStreamTransitionsNeverInventASecondPendingReply()
     {
@@ -470,6 +483,7 @@ public class ConnectionMetricTests
         await Assert.That(invalidCount).IsEqualTo(0);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -510,6 +524,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Current("db.client.connection.count", "idle")).IsEqualTo(1d);
     }
 
+    [NotInParallel]
     [Test]
     public async Task FailedHandshakeClosesTheSocketWithoutPublishingAReadyConnection()
     {
@@ -527,6 +542,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Tags["error.type"]).IsEqualTo(typeof(RespireServerException).FullName);
     }
 
+    [NotInParallel]
     [Test]
     public async Task FailedTlsHandshakeCountsTheConnectedSocketAsAnErrorClose()
     {
@@ -570,6 +586,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false, true)]
     [Arguments(true, true)]
@@ -630,6 +647,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task PubSubConnectionsStayUsedWithoutPendingCommandReplies()
     {
@@ -652,6 +670,7 @@ public class ConnectionMetricTests
         await Assert.That((bool)used.Tags["redis.client.connection.pubsub"]!).IsTrue();
     }
 
+    [NotInParallel]
     [Test]
     public async Task RenewalFailureRetainsItsAuthenticationCategoryAndExceptionType()
     {
@@ -683,6 +702,7 @@ public class ConnectionMetricTests
             => Interlocked.Increment(ref _calls) == 1 ? ValueTask.FromResult(initial) : new(renewal.WaitAsync(cancellationToken));
     }
 
+    [NotInParallel]
     [Test]
     public async Task MaintenanceCompletionAndExpiryClearTheRelaxedAllowance()
     {
@@ -727,6 +747,7 @@ public class ConnectionMetricTests
         await Assert.That(capture.Current("redis.client.connection.relaxed_timeout")).IsEqualTo(0d);
     }
 
+    [NotInParallel]
     [Test]
     public async Task MovingCountsPublishedReplacementsRatherThanDuplicateNotifications()
     {
@@ -748,6 +769,7 @@ public class ConnectionMetricTests
         await Assert.That(handoff.Unit).IsEqualTo("1");
     }
 
+    [NotInParallel]
     [Test]
     public async Task MovingDoesNotCountSocketsClosedBeforePublication()
     {
@@ -787,6 +809,7 @@ public class ConnectionMetricTests
         await Assert.That(target.ReceivedCommands.Contains("PING")).IsTrue();
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false, false)]
     [Arguments(true, false)]
@@ -816,6 +839,7 @@ public class ConnectionMetricTests
         await Assert.That(closed.Value).IsEqualTo(1d);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("standalone")]
     [Arguments("sentinel")]
@@ -891,6 +915,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -961,6 +986,7 @@ public class ConnectionMetricTests
         await Assert.That(handoffs.Length).IsEqualTo(moving ? 2 : 0);
     }
 
+    [NotInParallel]
     [Test]
     [Arguments("standalone", false)]
     [Arguments("standalone", true)]
@@ -1100,6 +1126,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task PoolRegisteredAfterPublicationDoesNotCountLateLeases()
     {
@@ -1147,6 +1174,7 @@ public class ConnectionMetricTests
         return server;
     }
 
+    [NotInParallel]
     [Test]
     public async Task BlockingHandoffListenerCannotDelayOldSocketRetirement()
     {
@@ -1207,6 +1235,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     public async Task ListenerExceptionsDoNotChangeConnectionOrDisposalOutcomes()
     {
@@ -1328,6 +1357,7 @@ public class ConnectionMetricTests
         await Assert.That(registry.ForPool(new string('x', 257), 6379, 0, "shared").Tags.Last().Value).IsEqualTo("overflow/shared");
     }
 
+    [NotInParallel]
     [Test]
     public async Task ReusedEndpointIdentitiesAllocateNothing()
     {
@@ -1362,6 +1392,7 @@ public class ConnectionMetricTests
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -1439,6 +1470,7 @@ public class ConnectionMetricTests
         }
     }
 
+    [NotInParallel]
     [Test]
     [Arguments(RespireMetricGroups.None)]
     [Arguments(RespireMetricGroups.All)]
@@ -1460,6 +1492,7 @@ public class ConnectionMetricTests
         await Assert.That(measured.Item2).IsGreaterThan(0L);
     }
 
+    [NotInParallel]
     [Test]
     public async Task WatchdogCloseCallbackReleasesTheReceiveDeadlineGate()
     {

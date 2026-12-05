@@ -175,7 +175,6 @@ public class RedisRateLimiterTests
     }
 
     [Test]
-    [ParallelLimiter<ContainerTopology>] // Dedicated: this test fails the primary over.
     public async Task FixedWindowStateSurvivesSentinelPrimaryFailover()
     {
         await using var fixture = await RespireContainerFixture.StartAsync(new() { Topology = RespireContainerTopology.Sentinel });
@@ -279,7 +278,6 @@ public class RedisRateLimiterTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>] // Asserts against Redis clock phases.
     public async Task SlidingWindowDoesNotExpirePermitsBeforeAFullWindow()
     {
         var fixture = Redis74;
@@ -301,7 +299,6 @@ public class RedisRateLimiterTests
     }
 
     [Test]
-    [ParallelLimiter<TimingSensitive>] // Asserts against Redis clock phases.
     public async Task SlidingWindowBulkRetryWaitsForEnoughSegments()
     {
         var fixture = Redis74;
