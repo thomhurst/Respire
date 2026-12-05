@@ -104,6 +104,68 @@ Request and reply sizes grow with the number of distinct names in each batch. If
 to bound the size of a Redis command, query smaller batches. Each batch adds a round trip
 to each node it queries.
 
+## Manage groups by user
+
+A common way to reach a large audience is one group per resource, such as a document or a room:
+each authorized connection joins when it opens the resource, and each change is sent once to the
+group. Revoking access then means removing a user's connections from the group, wherever they are
+connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, so you do
+not need to track connection IDs yourself.
+
+```csharp
+using Microsoft.AspNetCore.SignalR;
+using Respire.SignalR;
+
+async Task RevokeAsync<THub>(IRespireHubUserGroups<THub> userGroups, IHubContext<THub> hub,
+    string userId, string group, CancellationToken cancellationToken)
+    where THub : Hub
+{
+    await userGroups.RemoveUserFromGroupAsync(userId, group, cancellationToken);
+    // The user's connections have left the group on every server before this send.
+    await hub.Clients.Group(group).SendAsync("memberRemoved", userId, cancellationToken);
+}
+
+Task CommentAsync<THub>(IRespireHubUserGroups<THub> userGroups, string group, string comment,
+    IReadOnlyList<string> usersWhoBlockedAuthor, CancellationToken cancellationToken)
+    where THub : Hub
+    => userGroups.SendGroupExceptUsersAsync(group, "comment", [comment], usersWhoBlockedAuthor, cancellationToken);
+```
+
+| Method | Effect |
+| --- | --- |
+| `AddUserToGroupAsync` | Adds each of the user's current connections, on every server, to the group |
+| `RemoveUserFromGroupAsync` | Removes each of the user's current connections, on every server, from the group |
+| `SendGroupExceptUsersAsync` | Sends to the group, skipping every connection of the listed users |
+
+User IDs are the values from SignalR's `IUserIdProvider`, compared ordinally.
+
+`AddUserToGroupAsync` and `RemoveUserFromGroupAsync` complete when every server has applied the
+change to its own connections, including servers where the user has none. A send to the group
+after the call returns reaches the added connections and skips the removed ones. If a server does
+not acknowledge within `GroupAckTimeout`, the call throws `TimeoutException`. The change can then
+be applied on some servers only, so retry it or treat the outcome as unknown. A server that starts
+or stops during the call can also cause a timeout.
+
+These calls change only connections that exist when each server processes them. A connection the
+user opens afterwards does not inherit the change, so keep the access check in your hub's join
+path, where each new connection joins the group.
+
+`SendGroupExceptUsersAsync` sends one message; each server skips its own connections of the
+excluded users. With an empty exclusion list it is an ordinary group send.
+
+Each operation takes one broadcast to every server of the hub, and each server acknowledges a
+membership change. In regular Cluster pub/sub, where `PUBLISH` counts only node-local receivers,
+the caller also counts subscribers on every node to learn how many acknowledgements to wait for.
+Sharded pub/sub needs no extra query.
+
+Every server must run a Respire backplane that supports these operations:
+
+- Microsoft's backplane and older Respire servers ignore membership changes by user, and the caller
+  does not wait for them, so their connections keep their memberships.
+- They cannot apply a user exclusion, so they drop a `SendGroupExceptUsersAsync` message with a
+  non-empty exclusion list, and log an error, rather than deliver it to excluded users. Their
+  other group members miss that message.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

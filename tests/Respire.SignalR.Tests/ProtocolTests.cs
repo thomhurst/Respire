@@ -61,6 +61,27 @@ public class ProtocolTests
     }
 
     [Test]
+    public async Task UserExclusionIsRejectedByMicrosoftReader()
+    {
+        await using var services = new ServiceCollection().AddLogging().AddSignalR().AddMessagePackProtocol()
+            .Services.BuildServiceProvider();
+        var serializer = new DefaultHubMessageSerializer(services.GetRequiredService<IHubProtocolResolver>(), null, null);
+        var bytes = new RedisProtocol(serializer).WriteInvocation("event", [], excludedConnectionIds: ["connection"],
+            excludedUserIds: ["alice", "bob", "alice"]);
+        var decoded = RedisProtocol.ReadInvocation(bytes);
+        await Assert.That(decoded.ExcludedConnectionIds!.Single()).IsEqualTo("connection");
+        await Assert.That(decoded.ExcludedUserIds!.Order().SequenceEqual(["alice", "bob"])).IsTrue();
+        await Assert.That(decoded.InvocationId).IsNull();
+        await Assert.That(RedisProtocol.ReadInvocation(new RedisProtocol(serializer).WriteInvocation("event", [],
+            excludedUserIds: [])).ExcludedUserIds).IsNull();
+        var protocolType = typeof(RedisHubLifetimeManager<>).Assembly
+            .GetType("Microsoft.AspNetCore.SignalR.StackExchangeRedis.Internal.RedisProtocol", true)!;
+        // A reader that cannot apply the exclusion must drop the message rather than deliver it.
+        await Assert.That(() => protocolType.GetMethod("ReadInvocation")!.Invoke(null, [new ReadOnlyMemory<byte>(bytes)]))
+            .Throws<TargetInvocationException>();
+    }
+
+    [Test]
     public async Task ClientResultBindersRejectInvocationsAndStreamsExplicitly()
     {
         var fallback = typeof(RespireHubLifetimeManager<BackplaneTestHub>)
@@ -95,13 +116,14 @@ public class ProtocolTests
         await Assert.That(channels.Group("group")).IsEqualTo("Hub:group:group");
         await Assert.That(channels.User("user")).IsEqualTo("Hub:user:user");
         await Assert.That(channels.GroupManagement).IsEqualTo("Hub:internal:groups");
+        await Assert.That(channels.UserGroupManagement).IsEqualTo("Hub:internal:user-groups");
         await Assert.That(channels.Ack("server")).IsEqualTo("Hub:internal:ack:server");
         await Assert.That(channels.ReturnResults).IsEqualTo("Hub:internal:return:server");
         await Assert.That(RedisProtocol.WriteAck(42).SequenceEqual(new byte[] { 0x91, 0x2a })).IsTrue();
         var group = RedisProtocol.ReadGroupCommand(RedisProtocol.WriteGroupCommand(new(42, "server", GroupAction.Add, "group", "connection")));
         await Assert.That(group.Id).IsEqualTo(42);
         await Assert.That(group.Action).IsEqualTo(GroupAction.Add);
-        await Assert.That(group.ConnectionId).IsEqualTo("connection");
+        await Assert.That(group.Target).IsEqualTo("connection");
         var completion = RedisProtocol.ReadCompletion(RedisProtocol.WriteCompletionMessage(new byte[] { 1, 2, 3 }, "json"));
         await Assert.That(completion.CompletionMessage.ToArray().SequenceEqual(new byte[] { 1, 2, 3 })).IsTrue();
     }

@@ -51,6 +51,33 @@ internal sealed class RespirePubSub : IAsyncDisposable
         return _client.PublishAsync(Channel(channel), payload, token);
     }
 
+    /// <summary>Publishes and returns the number of subscribers across the deployment.</summary>
+    /// <remarks>Where PUBLISH counts only node-local receivers, the count is the sum of every node's
+    /// subscribers after publishing. A subscriber that joins between the two is counted but did not receive.</remarks>
+    internal async ValueTask<long> PublishCountingAllAsync(string channel, byte[] payload, CancellationToken token)
+    {
+        long receivers = await PublishAsync(channel, payload, token).ConfigureAwait(false);
+
+        if (ReceiverCountIsGlobal)
+        {
+            return receivers;
+        }
+
+        var nodes = await _client.Server.PubSubSubscriberCountsOnAllNodesAsync(
+            [_client.ResolveChannel(_options.ChannelPrefix + channel)], sharded: false, token).ConfigureAwait(false);
+        receivers = 0;
+
+        foreach (var node in nodes)
+        {
+            foreach (var count in node.Value)
+            {
+                receivers += count.Subscribers;
+            }
+        }
+
+        return receivers;
+    }
+
     internal async Task<ChannelSubscription> SubscribeAsync(string channel)
     {
         await _gate.WaitAsync(Stopping).ConfigureAwait(false);

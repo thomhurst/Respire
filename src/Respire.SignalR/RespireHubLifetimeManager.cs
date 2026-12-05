@@ -426,6 +426,47 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         finally { _ackHandler.RemoveAck(id); }
     }
 
+    internal async Task SendUserGroupActionAndWaitForAcks(string userId, string groupName, GroupAction action,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        ArgumentNullException.ThrowIfNull(groupName);
+        cancellationToken.ThrowIfCancellationRequested();
+        await EnsureRedisServerConnection().WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        var id = Interlocked.Increment(ref _internalAckId);
+        // Every Respire server, including this one, applies the command and acknowledges it. The
+        // receiver count is known only after publishing, so count acknowledgements that arrive first.
+        var ack = _ackHandler.CreateAck(id, expected: long.MaxValue);
+        var message = RedisProtocol.WriteGroupCommand(new RedisGroupCommand(id, _serverName, action, groupName, userId));
+
+        try
+        {
+            var channel = _channels.UserGroupManagement;
+            RedisLog.PublishToChannel(_logger, channel);
+            long receivers = await _bus.PublishCountingAllAsync(channel, message, cancellationToken).ConfigureAwait(false);
+            RedisLog.Published(_logger, channel, receivers);
+            _ackHandler.SetExpected(id, receivers);
+            await ack.WaitAsync(_options.GroupAckTimeout, cancellationToken).ConfigureAwait(false);
+        }
+        finally { _ackHandler.RemoveAck(id); }
+    }
+
+    internal Task SendGroupExceptUsersAsync(string groupName, string methodName, object?[] args,
+        IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(groupName);
+        ArgumentNullException.ThrowIfNull(excludedUserIds);
+
+        foreach (var userId in excludedUserIds)
+        {
+            ArgumentNullException.ThrowIfNull(userId, nameof(excludedUserIds));
+        }
+
+        var message = _protocol.WriteInvocation(methodName, args, excludedUserIds: excludedUserIds);
+        return PublishAsync(_channels.Group(groupName), message, cancellationToken);
+    }
+
     private Task RemoveUserAsync(HubConnectionContext connection)
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
@@ -606,7 +647,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             {
                 var groupMessage = RedisProtocol.ReadGroupCommand(channelMessage.Message);
 
-                var connection = _connections[groupMessage.ConnectionId];
+                var connection = _connections[groupMessage.Target];
 
                 if (connection == null)
                 {
@@ -626,6 +667,37 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
                 // Send an ack to the server that sent the original command.
                 await PublishAsync(_channels.Ack(groupMessage.ServerName), RedisProtocol.WriteAck(groupMessage.Id), channelMessage.Stopping).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RedisLog.InternalMessageFailed(_logger, ex);
+            }
+        });
+    }
+
+    private async Task SubscribeToUserGroupManagementChannel()
+    {
+        var channel = await _bus.SubscribeAsync(_channels.UserGroupManagement).ConfigureAwait(false);
+        channel.OnMessage(async channelMessage =>
+        {
+            try
+            {
+                var command = RedisProtocol.ReadGroupCommand(channelMessage.Message);
+
+                foreach (var connection in _users.GetConnections(_channels.User(command.Target)))
+                {
+                    if (command.Action == GroupAction.Add)
+                    {
+                        await AddGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        await RemoveGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
+                    }
+                }
+
+                // Every server acknowledges, with or without local connections for the user.
+                await PublishAsync(_channels.Ack(command.ServerName), RedisProtocol.WriteAck(command.Id), channelMessage.Stopping).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -745,6 +817,12 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 foreach (var groupConnection in groupConnections)
                 {
                     if (invocation.ExcludedConnectionIds?.Contains(groupConnection.ConnectionId) == true)
+                    {
+                        continue;
+                    }
+
+                    if (invocation.ExcludedUserIds is { } excludedUsers && groupConnection.UserIdentifier is { } user
+                        && excludedUsers.Contains(user))
                     {
                         continue;
                     }
@@ -883,6 +961,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                         await SubscribeToAll().ConfigureAwait(false);
                         await SubscribeToGroupManagementChannel().ConfigureAwait(false);
                         await SubscribeToAckChannel().ConfigureAwait(false);
+                        await SubscribeToUserGroupManagementChannel().ConfigureAwait(false);
                         await SubscribeToReturnResultsAsync().ConfigureAwait(false);
                         var heartbeats = await _bus.SubscribeAsync(ClientResultHeartbeats.Channel(_channels.ReturnResults)).ConfigureAwait(false);
                         heartbeats.OnMessage(message => _clientResultHeartbeats.Receive(RedisProtocol.ReadHeartbeat(message.Message)));

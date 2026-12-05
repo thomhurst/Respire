@@ -4,31 +4,42 @@ namespace Respire.SignalR.Internal;
 
 internal sealed class AckHandler : IDisposable
 {
-    private readonly ConcurrentDictionary<int, TaskCompletionSource> _pending = new();
+    private readonly ConcurrentDictionary<int, PendingAck> _pending = new();
     private readonly Lock _gate = new();
     private bool _disposed;
 
-    internal Task CreateAck(int id)
+    /// <summary>Creates a wait that completes after <paramref name="expected"/> acknowledgements.</summary>
+    /// <remarks>Pass <see cref="long.MaxValue"/> when the count is known only after publishing, then call
+    /// <see cref="SetExpected"/>. Acknowledgements that arrive first are counted.</remarks>
+    internal Task CreateAck(int id, long expected = 1)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = new PendingAck(expected);
 
-            if (!_pending.TryAdd(id, completion))
+            if (!_pending.TryAdd(id, pending))
             {
                 throw new InvalidOperationException("Duplicate group acknowledgement.");
             }
 
-            return completion.Task;
+            return pending.Completion.Task;
+        }
+    }
+
+    internal void SetExpected(int id, long expected)
+    {
+        if (_pending.TryGetValue(id, out var pending) && pending.SetExpected(expected))
+        {
+            Complete(id, pending);
         }
     }
 
     internal void TriggerAck(int id)
     {
-        if (_pending.TryRemove(id, out var completion))
+        if (_pending.TryGetValue(id, out var pending) && pending.Receive())
         {
-            completion.TrySetResult();
+            Complete(id, pending);
         }
     }
 
@@ -47,10 +58,45 @@ internal sealed class AckHandler : IDisposable
 
             foreach (var id in _pending.Keys)
             {
-                if (_pending.TryRemove(id, out var completion))
+                if (_pending.TryRemove(id, out var pending))
                 {
-                    completion.TrySetCanceled();
+                    pending.Completion.TrySetCanceled();
                 }
+            }
+        }
+    }
+
+    private void Complete(int id, PendingAck pending)
+    {
+        _pending.TryRemove(KeyValuePair.Create(id, pending));
+        pending.Completion.TrySetResult();
+    }
+
+    private sealed class PendingAck(long expected)
+    {
+        private readonly Lock _gate = new();
+        private long _expected = expected;
+        private long _received;
+
+        internal TaskCompletionSource Completion
+        {
+            get;
+        } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal bool Receive()
+        {
+            lock (_gate)
+            {
+                return ++_received >= _expected;
+            }
+        }
+
+        internal bool SetExpected(long expected)
+        {
+            lock (_gate)
+            {
+                _expected = expected;
+                return _received >= expected;
             }
         }
     }

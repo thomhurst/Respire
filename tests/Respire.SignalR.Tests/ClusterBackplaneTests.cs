@@ -34,6 +34,13 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
     public async Task ClusterFindsSubscribersAcrossNodes(bool sharded)
         => await SubscriberQueryTests.AssertSubscribersAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
 
+    // Classic mode keeps the second server's subscriptions on another node, where PUBLISH counts only local receivers.
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClusterUserMembershipChangesWaitForEveryServer(bool sharded)
+        => await UserGroupTests.AssertUserMembershipAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]

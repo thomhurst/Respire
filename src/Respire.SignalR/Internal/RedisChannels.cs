@@ -30,6 +30,18 @@ internal sealed class RedisChannels
     }
 
     /// <summary>
+    /// Gets the name of the Respire-only channel for user group management messages.
+    /// </summary>
+    /// <remarks>
+    /// Every Respire server applies each message to its own connections for the user and acknowledges it.
+    /// Microsoft's backplane does not subscribe, so it neither receives nor acknowledges these messages.
+    /// </remarks>
+    public string UserGroupManagement
+    {
+        get;
+    }
+
+    /// <summary>
     /// Gets the name of the internal channel for receiving client results.
     /// </summary>
     public string ReturnResults
@@ -43,6 +55,7 @@ internal sealed class RedisChannels
 
         All = prefix + ":all";
         GroupManagement = prefix + ":internal:groups";
+        UserGroupManagement = prefix + ":internal:user-groups";
         ReturnResults = _prefix + ":internal:return:" + serverName;
     }
 
