@@ -1,3 +1,3 @@
-FROM redis:8.10-alpine@sha256:40ef574f76188976d4945c9b4a9fa9ba4209af61cf76afc38f1d93e8a2fc9cb2
+FROM redis:8.12-alpine@sha256:cce4ac3b0869ce89ce9e94fab437f323cf825e1fb66c42d4388f3068b94a46e1
 COPY start.sh /sample/start.sh
 ENTRYPOINT ["sh", "/sample/start.sh"]

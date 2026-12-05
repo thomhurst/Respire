@@ -7,7 +7,7 @@ description: Run Hangfire.Redis.StackExchange on Respire through the StackExchan
 
 `Hangfire.Redis.StackExchange` runs on Respire unchanged. Pass the
 [StackExchange.Redis adapter](stackexchange-interop.md) to `RedisStorage` and Hangfire uses Respire
-for every storage operation. Tested with version **1.12.0** on .NET 10 and .NET 11, over RESP2 and RESP3.
+for every storage operation. Tested with version **1.13.0** on .NET 10 and .NET 11, over RESP2 and RESP3.
 
 ```bash
 dotnet add package Respire.StackExchangeCompat
@@ -39,6 +39,5 @@ var storage = new Hangfire.Redis.StackExchange.RedisStorage(multiplexer,
 ## Limitations
 
 - Tested with standalone Redis only. Redis Cluster and Sentinel are not covered.
-- Tested with Hangfire.Redis.StackExchange 1.12.0. Check other versions before upgrading.
 - Not every dashboard query has been exercised.
 - The adapter implements the members listed in the [adapter guide](stackexchange-interop.md). Anything else throws `NotSupportedException`.

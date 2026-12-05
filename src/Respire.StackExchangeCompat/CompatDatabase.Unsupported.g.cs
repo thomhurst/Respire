@@ -32,6 +32,9 @@ partial class CompatDatabase
     public global::System.Boolean HyperLogLogAdd(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @values, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HyperLogLogAdd");
     /// <inheritdoc />
+    public global::System.Boolean KeyBless(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.BlessFlags @bless, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("KeyBless");
+    /// <inheritdoc />
     public global::System.Boolean KeyCopy(global::StackExchange.Redis.RedisKey @sourceKey, global::StackExchange.Redis.RedisKey @destinationKey, global::System.Int32 @destinationDatabase, global::System.Boolean @replace, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeyCopy");
     /// <inheritdoc />
@@ -43,6 +46,15 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::System.Boolean KeyTouch(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeyTouch");
+    /// <inheritdoc />
+    public global::System.Boolean KeyUnbless(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.BlessFlags @bless, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("KeyUnbless");
+    /// <inheritdoc />
+    public global::System.Boolean SetAdd(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @value, global::StackExchange.Redis.Expiration @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetAdd");
+    /// <inheritdoc />
+    public global::System.Boolean SetAdd(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @values, global::StackExchange.Redis.Expiration @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetAdd");
     /// <inheritdoc />
     public global::System.Boolean SetContains(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @value, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SetContains");
@@ -284,14 +296,32 @@ partial class CompatDatabase
     public global::System.Int64[] ListPositions(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @element, global::System.Int64 @count, global::System.Int64 @rank, global::System.Int64 @maxLength, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ListPositions");
     /// <inheritdoc />
+    public global::System.Int64[] SetMemberGetExpireDateTime(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetMemberGetExpireDateTime");
+    /// <inheritdoc />
+    public global::System.Int64[] SetMemberGetTimeToLive(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetMemberGetTimeToLive");
+    /// <inheritdoc />
+    public global::System.Int64[] StringBitPositions(global::StackExchange.Redis.RedisKey @key, global::System.Boolean @bit, global::System.Int64 @start, global::System.Int64 @end, global::StackExchange.Redis.StringIndexType @indexType, global::System.Nullable<global::System.Int64> @limit, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("StringBitPositions");
+    /// <inheritdoc />
     public global::StackExchange.Redis.ArrayInfo ArrayInfo(global::StackExchange.Redis.RedisKey @key, global::System.Boolean @full, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ArrayInfo");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.BlessFlags KeyBlessFlags(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("KeyBlessFlags");
     /// <inheritdoc />
     public global::StackExchange.Redis.ExpireResult[] HashFieldExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.DateTime @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HashFieldExpire");
     /// <inheritdoc />
     public global::StackExchange.Redis.ExpireResult[] HashFieldExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.TimeSpan @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HashFieldExpire");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.ExpireResult[] SetMemberExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::System.DateTime @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetMemberExpire");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.ExpireResult[] SetMemberExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::System.TimeSpan @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetMemberExpire");
     /// <inheritdoc />
     public global::StackExchange.Redis.GeoRadiusResult[] GeoRadius(global::StackExchange.Redis.RedisKey @key, global::System.Double @longitude, global::System.Double @latitude, global::System.Double @radius, global::StackExchange.Redis.GeoUnit @unit, global::System.Int32 @count, global::System.Nullable<global::StackExchange.Redis.Order> @order, global::StackExchange.Redis.GeoRadiusOptions @options, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("GeoRadius");
@@ -349,6 +379,9 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::StackExchange.Redis.PersistResult[] HashFieldPersist(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HashFieldPersist");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.PersistResult[] SetMemberPersist(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SetMemberPersist");
     /// <inheritdoc />
     public global::StackExchange.Redis.RedisArrayEntry[] ArrayGrep(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.ArrayGrepRequest @request, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ArrayGrep");
@@ -607,6 +640,15 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::StackExchange.Redis.SortedSetEntry[] SortedSetCombineWithScores(global::StackExchange.Redis.SetOperation @operation, global::StackExchange.Redis.RedisKey[] @keys, global::System.Double[] @weights, global::StackExchange.Redis.Aggregate @aggregate, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SortedSetCombineWithScores");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.SortedSetEntry[] SortedSetMove(global::StackExchange.Redis.RedisKey @sourceKey, global::StackExchange.Redis.RedisKey @destinationKey, global::StackExchange.Redis.Order @order, global::System.Nullable<global::System.Int64> @count, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SortedSetMove");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.SortedSetEntry[] SortedSetMoveByScore(global::StackExchange.Redis.RedisKey @sourceKey, global::StackExchange.Redis.RedisKey @destinationKey, global::System.Double @start, global::System.Double @stop, global::StackExchange.Redis.Exclude @exclude, global::System.Nullable<global::System.Int64> @count, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SortedSetMoveByScore");
+    /// <inheritdoc />
+    public global::StackExchange.Redis.SortedSetEntry[] SortedSetMoveMembers(global::StackExchange.Redis.RedisKey @sourceKey, global::StackExchange.Redis.RedisKey @destinationKey, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("SortedSetMoveMembers");
     /// <inheritdoc />
     public global::StackExchange.Redis.SortedSetEntry[] SortedSetPop(global::StackExchange.Redis.RedisKey @key, global::System.Int64 @count, global::StackExchange.Redis.Order @order, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SortedSetPop");

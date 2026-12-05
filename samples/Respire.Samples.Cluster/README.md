@@ -3,7 +3,7 @@
 A console app that connects through one seed, lists the discovered shards, and
 round-trips three expiring keys in different hash-slot ranges.
 
-The Compose topology is for local development only: three Redis 8.10 primaries
+The Compose topology is for local development only: three Redis 8.12 primaries
 in one container, with no replicas, persistence, or authentication. Host ports
 match the advertised ports, so a .NET process on the host can follow discovered
 endpoints and MOVED redirects.

@@ -44,7 +44,7 @@
     },
     "@docusaurus/bundler@3.10.2": {
       "postcss-selector-parser": "7.2.1",
-      "serialize-javascript": "7.1.4"
+      "serialize-javascript": "7.1.5"
     },
     "sockjs@0.3.24": {
       "uuid": "14.0.3"

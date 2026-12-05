@@ -11,6 +11,9 @@ partial class RespireConnectionMultiplexer
     public global::System.Int32 GetHashSlot(global::StackExchange.Redis.RedisKey @key)
         => throw Compatibility.Unsupported("GetHashSlot");
     /// <inheritdoc />
+    public global::System.Int32 HashSlot(global::StackExchange.Redis.RedisChannel @channel)
+        => throw Compatibility.Unsupported("HashSlot");
+    /// <inheritdoc />
     public global::System.Int32 HashSlot(global::StackExchange.Redis.RedisKey @key)
         => throw Compatibility.Unsupported("HashSlot");
     /// <inheritdoc />

@@ -101,8 +101,14 @@ partial class CompatServer
     public global::StackExchange.Redis.ServerCounters GetCounters()
         => throw Compatibility.Unsupported("GetCounters");
     /// <inheritdoc />
+    public global::System.Collections.Generic.IAsyncEnumerable<global::StackExchange.Redis.RedisKey> BlessedKeysAsync(global::StackExchange.Redis.BlessFlags @bless, global::System.Int32 @database, global::System.Int32 @pageSize, global::System.Int64 @cursor, global::System.Int32 @pageOffset, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("BlessedKeysAsync");
+    /// <inheritdoc />
     public global::System.Collections.Generic.IAsyncEnumerable<global::StackExchange.Redis.RedisKey> KeysAsync(global::System.Int32 @database, global::StackExchange.Redis.RedisValue @pattern, global::System.Int32 @pageSize, global::System.Int64 @cursor, global::System.Int32 @pageOffset, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeysAsync");
+    /// <inheritdoc />
+    public global::System.Collections.Generic.IEnumerable<global::StackExchange.Redis.RedisKey> BlessedKeys(global::StackExchange.Redis.BlessFlags @bless, global::System.Int32 @database, global::System.Int32 @pageSize, global::System.Int64 @cursor, global::System.Int32 @pageOffset, global::StackExchange.Redis.CommandFlags @flags)
+        => throw Compatibility.Unsupported("BlessedKeys");
     /// <inheritdoc />
     public global::System.Collections.Generic.IEnumerable<global::StackExchange.Redis.RedisKey> Keys(global::System.Int32 @database, global::StackExchange.Redis.RedisValue @pattern, global::System.Int32 @pageSize, global::System.Int64 @cursor, global::System.Int32 @pageOffset, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("Keys");

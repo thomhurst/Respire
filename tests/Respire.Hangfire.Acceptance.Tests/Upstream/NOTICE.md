@@ -3,7 +3,7 @@
 These files adapt `Hangfire.Redis.Tests` from
 [Hangfire.Redis.StackExchange commit da8e39a33df204900afc30aeb65110f76f081c55](https://github.com/marcoCasamento/Hangfire.Redis.StackExchange/tree/da8e39a33df204900afc30aeb65110f76f081c55/Hangfire.Redis.Tests).
 This is the repository commit in the NuGet metadata for `Hangfire.Redis.StackExchange` 1.12.0.
-The tests execute that NuGet package, not a rebuilt or modified copy of its production source.
+The tests execute the NuGet package version selected in `Directory.Packages.props`.
 
 Copyright © 2015 Marco Casamento. The original product is by Sergey Odinokov.
 The upstream package declares `LGPL-3.0-or-later`; the copied upstream notice is
@@ -25,8 +25,8 @@ These upstream-derived files retain those terms; the repository's MIT license do
 - Retain the upstream mocks for argument checks and state-handler callback verification.
   They are not used in place of production Redis behavior.
 - Dispose both clients and the watcher/subscription cancellation sources after each test.
-- Preserve the subscription timeout's 99 ms lower bound, removing its 120 ms scheduling
-  ceiling so a loaded host cannot fail a correct wait merely by resuming the thread late.
+- Require the subscription to wait at least 99 ms. Request 115 ms on Windows to allow
+  for one system clock tick of early expiry and 100 ms elsewhere. Allow late wakeups on loaded hosts.
 - Capture exceptions in lock-test thread callbacks, release waiters in `finally`, and
   rethrow on the test thread after joining. Dispose the synchronization events after joining.
   The upstream lock assertions and thread-based ownership checks remain intact.
