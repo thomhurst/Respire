@@ -1,1 +1,3 @@
 #nullable enable
+Respire.Caching.RespireCacheOptions.DisableSlidingExpiration.get -> bool
+Respire.Caching.RespireCacheOptions.DisableSlidingExpiration.set -> void

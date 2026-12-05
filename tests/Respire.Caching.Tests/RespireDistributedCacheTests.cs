@@ -110,6 +110,24 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task AbsoluteOnlyDecoratorReadsExistingSlidingEntryWithoutExtendingItsTtl()
+    {
+        const string Key = "legacy-sliding";
+        byte[] value = [0, 255];
+        await Cache.SetAsync(Key, value, new() { SlidingExpiration = TimeSpan.FromMinutes(5) });
+        await Client.Keys.ExpireAsync(Key, TimeSpan.FromMinutes(1));
+
+        var decorator = new ScriptInterceptingClient(Client, static (_, send) => send());
+        await using var cache = decorator.AsDistributedCache(new() { DisableSlidingExpiration = true });
+        await Assert.That(await cache.GetAsync(Key)).IsEquivalentTo(value);
+        await cache.RefreshAsync(Key);
+        long ttl = await PttlAsync(Key);
+        await Assert.That(ttl).IsGreaterThan(0);
+        await Assert.That(ttl).IsLessThanOrEqualTo(60_000);
+        await Assert.That(decorator.ScriptCalls).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task SetAndGet_RoundTripsBytes()
     {
         var value = Encoding.UTF8.GetBytes("hello distributed cache");

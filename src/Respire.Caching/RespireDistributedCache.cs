@@ -2,8 +2,10 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Caching.Distributed;
+using Respire.Commands;
 using Respire.Compression;
 using Respire.Internal;
+using Respire.Protocol;
 
 namespace Respire.Caching;
 
@@ -196,6 +198,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
     private readonly IRespireClient _client;
     private readonly IRespireValueCodec? _valueCodec;
+    private readonly bool _disableSlidingExpiration;
     private readonly RespireClient? _ownedClient;
 
     // The real client (a key-prefixed view is still a RespireClient), which exposes wire-level
@@ -245,16 +248,15 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         ArgumentNullException.ThrowIfNull(client);
         _client = ApplyInstanceName(client, options);
         _valueCodec = options?.ValueCodec;
+        _disableSlidingExpiration = options?.DisableSlidingExpiration == true;
         _wireClient = _client as RespireClient;
     }
 
     /// <summary>Owns <paramref name="ownedClient"/> — disposes it with the cache.</summary>
     internal RespireDistributedCache(RespireClient ownedClient, RespireCacheOptions? options)
+        : this((IRespireClient)ownedClient, options)
     {
         _ownedClient = ownedClient;
-        _client = ApplyInstanceName(ownedClient, options);
-        _valueCodec = options?.ValueCodec;
-        _wireClient = _client as RespireClient;
     }
 
     private static IRespireClient ApplyInstanceName(IRespireClient client, RespireCacheOptions? options)
@@ -283,14 +285,8 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     {
         ArgumentNullException.ThrowIfNull(key);
         token.ThrowIfCancellationRequested();
-        using var result = await RunGetScriptAsync(key, returnData: true, token, observation).ConfigureAwait(false);
-
-        if (result.IsNull)
-        {
-            return null;
-        }
-
-        var payload = result[1];
+        using var result = await ReadEntryAsync(key, token, observation).ConfigureAwait(false);
+        var payload = GetPayload(result);
 
         if (payload.IsNull)
         {
@@ -328,14 +324,8 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(destination);
         token.ThrowIfCancellationRequested();
-        using var result = await RunGetScriptAsync(key, returnData: true, token, observation).ConfigureAwait(false);
-
-        if (result.IsNull)
-        {
-            return false;
-        }
-
-        var payload = result[1];
+        using var result = await ReadEntryAsync(key, token, observation).ConfigureAwait(false);
+        var payload = GetPayload(result);
 
         if (payload.IsNull)
         {
@@ -354,6 +344,38 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         }
 
         return true;
+    }
+
+    private ValueTask<RespireResult> ReadEntryAsync(string key, CancellationToken token, RespireTelemetry.ErrorObservation observation)
+    {
+        if (!_disableSlidingExpiration)
+        {
+            return RunGetScriptAsync(key, returnData: true, token, observation);
+        }
+
+        if (_wireClient is { } wire)
+        {
+            var command = new Cmd2(Verbs.HGet, wire.Key(key), "data");
+            return wire.ConvertResponseUnhookedAsync("HGET", command, token, wire,
+                static (RespireClient _, in RespValue value) => new RespireResult(in value),
+                transferOwnership: true, observation: observation);
+        }
+
+        return ReadWrappedEntryAsync(key, token, observation);
+    }
+
+    private async ValueTask<RespireResult> ReadWrappedEntryAsync(string key, CancellationToken token,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        byte[]? bytes = await DispatchResponseSource.InvokeDecorated((Client: _client, Key: key, Token: token), observation,
+            static state => state.Client.Hashes.GetBytesAsync(state.Key, "data", state.Token)).ConfigureAwait(false);
+        return new RespireResult(bytes is null ? RespValue.Null : RespValue.BulkString(bytes));
+    }
+
+    private RespireResult GetPayload(in RespireResult result)
+    {
+        // HGET returns the payload directly. The refresh script returns nil or [capped, payload, ...].
+        return _disableSlidingExpiration || result.IsNull ? result : result[1];
     }
 
     /// <inheritdoc/>
@@ -376,7 +398,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                         static s =>
                         {
                             ArgumentNullException.ThrowIfNull(s.Key, "key");
-                            ArgumentNullException.ThrowIfNull(s.Options, "options");
+                            s.Cache.ValidateSetOptions(s.Options);
                             return "SET";
                         })
                     : SetCoreAsync(key, value, options, token, owner.Observation)))).AsTask();
@@ -403,7 +425,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                         static s =>
                         {
                             ArgumentNullException.ThrowIfNull(s.Key, "key");
-                            ArgumentNullException.ThrowIfNull(s.Options, "options");
+                            s.Cache.ValidateSetOptions(s.Options);
                             return "SET";
                         })
                     : SetSequenceCoreAsync(key, value, options, token, owner.Observation))));
@@ -416,13 +438,23 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         // Coalesce only after admission. The encoded frame remains owned through the send.
         => SetCoreAsync(key, value.IsSingleSegment ? value.First : value.ToArray(), options, token, observation);
 
+    private void ValidateSetOptions(DistributedCacheEntryOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+
+        if (_disableSlidingExpiration && options.SlidingExpiration.HasValue)
+        {
+            throw new ArgumentException("Sliding expiration is disabled for this distributed cache.", nameof(options));
+        }
+    }
+
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     [RuntimeAsyncMethodGeneration(false)]
     private async ValueTask SetCoreAsync(string key, ReadOnlyMemory<byte> value, DistributedCacheEntryOptions options,
         CancellationToken token, RespireTelemetry.ErrorObservation observation)
     {
         ArgumentNullException.ThrowIfNull(key);
-        ArgumentNullException.ThrowIfNull(options);
+        ValidateSetOptions(options);
         token.ThrowIfCancellationRequested();
 
         if (_valueCodec is not null)
@@ -792,6 +824,12 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     {
         ArgumentNullException.ThrowIfNull(key);
         token.ThrowIfCancellationRequested();
+
+        if (_disableSlidingExpiration)
+        {
+            return true;
+        }
+
         var result = await RunGetScriptAsync(key, returnData: false, token, observation).ConfigureAwait(false);
         result.Dispose();
         return true;

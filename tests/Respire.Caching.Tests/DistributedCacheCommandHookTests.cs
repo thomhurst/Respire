@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using Microsoft.Extensions.Caching.Distributed;
 using Respire.Compression;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
@@ -10,6 +11,51 @@ namespace Respire.Caching.Tests;
 
 public class DistributedCacheCommandHookTests
 {
+    [Test]
+    public async Task AbsoluteOnlyReadsUseHgetAndRefreshSendsNothing()
+    {
+        await using var server = Server();
+        server.ReplyOverride = (_, command) => command == "HGET cache:key data" ? "$0\r\n\r\n"u8.ToArray() : null;
+        var hook = new Hook();
+        await using var client = await RespireClient.ConnectAsync(Options(server, hook));
+        var codec = new Codec();
+        await using var cache = client.AsDistributedCache(new()
+        {
+            InstanceName = "cache:",
+            DisableSlidingExpiration = true,
+            ValueCodec = codec
+        });
+
+        await Assert.That(await cache.GetAsync("key")).IsEquivalentTo(Array.Empty<byte>());
+        var destination = new ArrayBufferWriter<byte>();
+        await Assert.That(await cache.TryGetAsync("key", destination)).IsTrue();
+        cache.Refresh("key");
+        await cache.RefreshAsync("key");
+
+        await Assert.That(server.ReceivedCommands.ToArray()).IsEquivalentTo(new[] { "HGET cache:key data", "HGET cache:key data" });
+        await Assert.That(hook.Completed.Select(entry => entry.Context.Command).ToArray())
+            .IsEquivalentTo(new[] { "GET", "GET", "REFRESH", "REFRESH" });
+        await Assert.That(codec.Calls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task AbsoluteOnlyCacheRejectsSlidingWritesBeforeEncoding()
+    {
+        await using var server = Server();
+        await using var client = await RespireClient.ConnectAsync(Options(server, new Hook()));
+        var codec = new Codec();
+        await using var cache = client.AsDistributedCache(new() { DisableSlidingExpiration = true, ValueCodec = codec });
+        var sliding = new DistributedCacheEntryOptions
+        {
+            SlidingExpiration = TimeSpan.FromMinutes(5)
+        };
+
+        await Assert.That(async () => await cache.SetAsync("key", new byte[] { 1 }, sliding)).Throws<ArgumentException>();
+        await Assert.That(async () => await cache.SetAsync("key", ReadOnlySequence<byte>.Empty, sliding)).Throws<ArgumentException>();
+        await Assert.That(server.ReceivedCommands).IsEmpty();
+        await Assert.That(codec.Calls).IsEqualTo(0);
+    }
+
     [Test]
     [Arguments("get", "key")]
     [Arguments("try-get", "key")]

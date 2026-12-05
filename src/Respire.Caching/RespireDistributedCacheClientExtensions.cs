@@ -5,7 +5,7 @@ public static class RespireDistributedCacheClientExtensions
 {
     /// <summary>Creates a distributed-cache adapter without taking ownership of the client.</summary>
     /// <param name="client">Caller-owned Respire client.</param>
-    /// <param name="options">Optional cache key prefix and value codec.</param>
+    /// <param name="options">Optional key prefix, expiration policy and value codec.</param>
     /// <returns>A new adapter using the supplied client and cache options.</returns>
     /// <remarks>
     /// Performs no network I/O. Disposing the adapter does not dispose the client.

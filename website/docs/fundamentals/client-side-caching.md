@@ -588,9 +588,9 @@ builder.Services.AddRespire(options =>
 });
 ```
 
-`RespireDistributedCache` reads through Lua scripts to keep Microsoft-compatible sliding expiration,
-so it never uses this cache. Enable client-side caching on a separately registered `IRespireClient`
-for direct reads. For an application-level object cache, use `HybridCache`.
+`RespireDistributedCache` normally reads through Lua to refresh sliding expiration. Set
+`RespireCacheOptions.DisableSlidingExpiration` to let its reads use the client's tracked
+`HGET` cache. See [Microsoft caching](../integrations/caching.md#read-without-sliding-expiration).
 
 ## Diagnostics
 

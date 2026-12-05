@@ -23,6 +23,15 @@ public class RespireCacheOptions
     }
 
     /// <summary>
+    /// Use HGET for reads, allowing RESP3 client-side caching when enabled on the client.
+    /// Writes reject sliding expiration and refresh calls leave the Redis TTL unchanged.
+    /// </summary>
+    public bool DisableSlidingExpiration
+    {
+        get; set;
+    }
+
+    /// <summary>
     /// Optional codec for the cache's data field, including HybridCache L2 payloads.
     /// Null preserves raw bytes and Microsoft Redis cache interoperability.
     /// </summary>
