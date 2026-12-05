@@ -446,8 +446,10 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                 {
                     // Candidate scheduling and failure accounting belong to this seed loop.
                     await EnsureRouteNodeConnectedAsync(node, cancellationToken, discovery: null).ConfigureAwait(false);
-                    SetSeed(node);
+                    // Publishing the seed lets concurrent callers bypass discovery. Finish the slot query
+                    // first so a sharded subscription can use the advertised primary.
                     _ = await TryLoadSlotsAsync(node, cancellationToken).ConfigureAwait(false);
+                    SetSeed(node);
                     return;
                 }
                 catch (Exception ex) when (CanRetryConnectionFailure(ex, cancellationToken)
