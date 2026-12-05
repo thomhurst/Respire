@@ -1,9 +1,10 @@
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
+using System.Net.NetworkInformation;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Orleans;
 using Orleans.Configuration;
 using Orleans.Hosting;
@@ -20,6 +21,22 @@ namespace Respire.Orleans.Acceptance.Tests;
 // Real hosts use only the adapter. ProviderScenarios supplies the official-client control.
 public partial class SiloScenarios
 {
+    [Test]
+    public void SiloAndGatewayListenOnAdvertisedPortsBeforeStartup()
+    {
+        using var host = new HostBuilder().UseOrleans(silo =>
+        {
+            silo.UseLocalhostClustering();
+            SiloListeners.Register(silo.Services);
+        }).Build();
+        var options = host.Services.GetRequiredService<IOptions<EndpointOptions>>().Value;
+        var listeners = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners();
+
+        Assert.NotEqual(options.SiloPort, options.GatewayPort);
+        Assert.Contains(new IPEndPoint(IPAddress.Loopback, options.SiloPort), listeners);
+        Assert.Contains(new IPEndPoint(IPAddress.Loopback, options.GatewayPort), listeners);
+    }
+
     [Test]
     [Arguments(RespireContainerTopology.Standalone, true)]
     [Arguments(RespireContainerTopology.Standalone, false)]
@@ -223,7 +240,6 @@ public partial class SiloScenarios
 
     private static HostedScenario BuildSilo(ProviderConnections connections, string serviceId, string clusterId, bool fastDetection = false)
     {
-        var (siloPort, gatewayPort) = FreePorts();
         var builder = new HostBuilder().ConfigureLogging(log => log.AddConsole().SetMinimumLevel(LogLevel.Warning));
         builder.UseOrleans(silo =>
         {
@@ -245,12 +261,7 @@ public partial class SiloScenarios
             });
             }
 
-            silo.Configure<EndpointOptions>(options =>
-            {
-                options.AdvertisedIPAddress = IPAddress.Loopback;
-                options.SiloPort = siloPort;
-                options.GatewayPort = gatewayPort;
-            });
+            SiloListeners.Register(silo.Services);
             silo.Configure<ReminderOptions>(options =>
             {
                 options.MinimumReminderPeriod = TimeSpan.FromSeconds(1);
@@ -301,25 +312,25 @@ public partial class SiloScenarios
         return await silo.Host.Services.GetRequiredService<ReminderDeliveries>().Received.Reader.ReadAsync(deadline.Token);
     }
 
-    private static (int Silo, int Gateway) FreePorts()
-    {
-        // Keep both reservations open until selected so the OS cannot return the same port twice.
-        using var silo = new TcpListener(IPAddress.Loopback, 0);
-        using var gateway = new TcpListener(IPAddress.Loopback, 0);
-        silo.Start();
-        gateway.Start();
-        return (((IPEndPoint)silo.LocalEndpoint).Port, ((IPEndPoint)gateway.LocalEndpoint).Port);
-    }
-
     private sealed class HostedScenario(IHost host, string role) : IAsyncDisposable
     {
         public IHost Host => host;
         private bool _disposed;
+        private Exception? _startupError;
 
         public async Task Start()
         {
             using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-            await host.StartAsync(deadline.Token);
+
+            try
+            {
+                await host.StartAsync(deadline.Token);
+            }
+            catch (Exception error)
+            {
+                _startupError = error;
+                throw;
+            }
         }
 
         public async ValueTask DisposeAsync()
@@ -336,6 +347,10 @@ public partial class SiloScenarios
             try
             {
                 await host.StopAsync(deadline.Token).WaitAsync(deadline.Token);
+            }
+            catch (Exception stopError) when (_startupError is not null)
+            {
+                throw new AggregateException($"{role} failed during startup and shutdown.", _startupError, stopError);
             }
             catch (OperationCanceledException) when (deadline.IsCancellationRequested)
             {

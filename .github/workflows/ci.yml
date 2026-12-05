@@ -211,7 +211,7 @@ jobs:
           status=0
           for protocol in 2 3; do
             RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.Orleans.Acceptance.Tests -c Release \
-              -f ${{ matrix.framework }} --no-build -- --minimum-expected-tests 28 --report-trx \
+              -f ${{ matrix.framework }} --no-build -- --minimum-expected-tests 29 --report-trx \
               --results-directory "$GITHUB_WORKSPACE/TestResults/orleans/${{ matrix.framework }}/resp$protocol" || {
                 status=$?
                 echo "::error::Orleans RESP$protocol failed with exit code $status"
