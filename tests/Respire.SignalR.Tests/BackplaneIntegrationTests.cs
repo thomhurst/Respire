@@ -830,7 +830,7 @@ internal sealed class TestUserIdProvider : IUserIdProvider
         => connection.GetHttpContext()?.Request.Query["user"].ToString();
 }
 
-internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposable
+internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? trace) : IAsyncDisposable
 {
     internal WebApplication Application => application;
 
@@ -838,7 +838,7 @@ internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposab
 
     internal static async Task<BackplaneHost> StartAsync(string connectionString, string prefix, bool microsoft,
         bool sharded, TimeSpan? ackTimeout = null, bool cluster = false, TimeSpan? remoteResultTimeout = null,
-        RespireCommandHook? commandHook = null)
+        RespireCommandHook? commandHook = null, BroadcastTrace? trace = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -879,13 +879,14 @@ internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposab
             });
         }
 
+        trace?.ConfigureLogging(builder.Logging);
         var app = builder.Build();
         app.MapHub<BackplaneTestHub>("/hub");
 
         try
         {
             await app.StartAsync();
-            return new(app);
+            return new(app, trace);
         }
         catch { await app.DisposeAsync(); throw; }
     }
@@ -901,6 +902,11 @@ internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposab
         if (messagePack)
         {
             builder.AddMessagePackProtocol();
+        }
+
+        if (trace is not null)
+        {
+            builder.ConfigureLogging(trace.ConfigureLogging);
         }
 
         var connection = builder.Build();

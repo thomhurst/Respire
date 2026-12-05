@@ -47,4 +47,10 @@ internal static partial class RedisLog
 
     [LoggerMessage(19, LogLevel.Debug, "Failed to unsubscribe from SignalR backplane channel {Channel}.")]
     internal static partial void UnsubscribeFailed(ILogger logger, string channel, Exception error);
+
+    [LoggerMessage(20, LogLevel.Trace, "Redis reported {ReceiverCount} subscribers for the publication to {Channel}.")]
+    internal static partial void Published(ILogger logger, string channel, long receiverCount);
+
+    [LoggerMessage(21, LogLevel.Trace, "Local broadcast writes completed (connection count {ConnectionCount}).")]
+    internal static partial void BroadcastWritten(ILogger logger, int connectionCount);
 }
