@@ -3,3 +3,21 @@ Respire.SignalR.IRespireHubSubscribers<THub>
 Respire.SignalR.IRespireHubSubscribers<THub>.GetConnectedUsersAsync(System.Collections.Generic.IReadOnlyList<string!>! userIds, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<string!>!>
 Respire.SignalR.IRespireHubSubscribers<THub>.GetGroupsWithSubscribersAsync(System.Collections.Generic.IReadOnlyList<string!>! groups, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyList<string!>!>
 Respire.SignalR.RespireHubLifetimeManager<THub>.RespireHubLifetimeManager(Respire.RespireClient! client, Microsoft.Extensions.Logging.ILogger<Respire.SignalR.RespireHubLifetimeManager<THub!>!>! logger, Microsoft.Extensions.Options.IOptions<Respire.SignalR.RespireSignalROptions!>! options, Microsoft.AspNetCore.SignalR.IHubProtocolResolver! hubProtocolResolver, Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.SignalR.HubOptions!>? globalHubOptions, Microsoft.Extensions.Options.IOptions<Microsoft.AspNetCore.SignalR.HubOptions<THub!>!>? hubOptions, Microsoft.Extensions.Hosting.IHostApplicationLifetime? applicationLifetime) -> void
+Respire.SignalR.IRespireHubPresence<THub>
+Respire.SignalR.IRespireHubPresence<THub>.UserPresenceChanged -> System.Func<Respire.SignalR.RespireUserPresenceTransition, System.Threading.CancellationToken, System.Threading.Tasks.ValueTask>?
+Respire.SignalR.RespireUserPresenceTransition
+Respire.SignalR.RespireUserPresenceTransition.Connected.get -> bool
+Respire.SignalR.RespireUserPresenceTransition.Connected.init -> void
+Respire.SignalR.RespireUserPresenceTransition.Deconstruct(out string! UserId, out bool Connected, out long Version) -> void
+Respire.SignalR.RespireUserPresenceTransition.Equals(Respire.SignalR.RespireUserPresenceTransition other) -> bool
+Respire.SignalR.RespireUserPresenceTransition.RespireUserPresenceTransition() -> void
+Respire.SignalR.RespireUserPresenceTransition.RespireUserPresenceTransition(string! UserId, bool Connected, long Version) -> void
+Respire.SignalR.RespireUserPresenceTransition.UserId.get -> string!
+Respire.SignalR.RespireUserPresenceTransition.UserId.init -> void
+Respire.SignalR.RespireUserPresenceTransition.Version.get -> long
+Respire.SignalR.RespireUserPresenceTransition.Version.init -> void
+override Respire.SignalR.RespireUserPresenceTransition.GetHashCode() -> int
+static Respire.SignalR.RespireUserPresenceTransition.operator !=(Respire.SignalR.RespireUserPresenceTransition left, Respire.SignalR.RespireUserPresenceTransition right) -> bool
+static Respire.SignalR.RespireUserPresenceTransition.operator ==(Respire.SignalR.RespireUserPresenceTransition left, Respire.SignalR.RespireUserPresenceTransition right) -> bool
+~override Respire.SignalR.RespireUserPresenceTransition.Equals(object obj) -> bool
+~override Respire.SignalR.RespireUserPresenceTransition.ToString() -> string

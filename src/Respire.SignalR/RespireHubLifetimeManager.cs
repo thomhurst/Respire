@@ -2,6 +2,7 @@
 // The .NET Foundation licenses this file to you under the MIT license.
 
 using System.Buffers;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
@@ -34,6 +35,12 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private readonly IHubProtocolResolver _hubProtocolResolver;
     private readonly ClientResultsManager _clientResultsManager = new();
     private readonly ClientResultHeartbeats _clientResultHeartbeats;
+    private readonly UserPresenceRegistry _presence;
+    private readonly ConcurrentDictionary<string, byte> _presenceToReconcile = new(StringComparer.Ordinal);
+    private readonly Lock _presenceGate = new();
+    private readonly SemaphoreSlim _presenceWake = new(0);
+    private Func<RespireUserPresenceTransition, CancellationToken, ValueTask>? _userPresenceChanged;
+    private Task? _presenceRenewal;
     private Task _heartbeatTask = Task.CompletedTask;
     private bool _initialized;
     private int _disposed;
@@ -41,6 +48,32 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private readonly AckHandler _ackHandler;
     private int _internalAckId;
+
+    // Exposed through IRespireHubPresence<THub>. Without handlers, connections make no presence requests.
+    internal event Func<RespireUserPresenceTransition, CancellationToken, ValueTask>? UserPresenceChanged
+    {
+        add
+        {
+            lock (_presenceGate)
+            {
+                _userPresenceChanged += value;
+
+                if (_presenceRenewal is null && Volatile.Read(ref _disposed) == 0)
+                {
+                    _presenceRenewal = RenewPresenceAsync();
+                }
+            }
+        }
+        remove
+        {
+            lock (_presenceGate)
+            {
+                _userPresenceChanged -= value;
+            }
+        }
+    }
+
+    private bool TracksPresence => Volatile.Read(ref _userPresenceChanged) is not null;
 
     /// <summary>
     /// Constructs the <see cref="RespireHubLifetimeManager{THub}"/> with types from Dependency Injection.
@@ -107,6 +140,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         };
         _bus = new RespirePubSub(client, _options, logger, typeof(THub).FullName!);
         _clientResultHeartbeats = new(_bus, _clientResultsManager, logger);
+        _presence = new UserPresenceRegistry(client, configured.ChannelPrefix, typeof(THub).FullName!, _serverName);
         _ackHandler = new AckHandler();
         _channels = new RedisChannels(typeof(THub).FullName!, _serverName);
 
@@ -166,8 +200,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         var connectionChannel = _channels.Connection(connection.ConnectionId);
         var tasks = new List<Task>();
 
-        RedisLog.Unsubscribe(_logger, connectionChannel);
-        tasks.Add(_bus.UnsubscribeAsync(connectionChannel));
+        tasks.Add(UnsubscribeChannelAsync(connectionChannel));
 
         var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
         var groupNames = feature.Groups;
@@ -398,11 +431,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             feature.Groups.Remove(groupName);
 
             await _groups.RemoveSubscriptionAsync(groupChannel, connection, this, static (state, channelName) =>
-            {
-                var lifetimeManager = (RespireHubLifetimeManager<THub>)state;
-                RedisLog.Unsubscribe(lifetimeManager._logger, channelName);
-                return lifetimeManager._bus.UnsubscribeAsync(channelName);
-            }).ConfigureAwait(false);
+                ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName)).ConfigureAwait(false);
         }
         finally
         {
@@ -430,12 +459,226 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
 
-        return _users.RemoveSubscriptionAsync(userChannel, connection, this, static (state, channelName) =>
+        if (!TracksPresence)
         {
-            var lifetimeManager = (RespireHubLifetimeManager<THub>)state;
-            RedisLog.Unsubscribe(lifetimeManager._logger, channelName);
-            return lifetimeManager._bus.UnsubscribeAsync(channelName);
-        });
+            return _users.RemoveSubscriptionAsync(userChannel, connection, this, static (state, channelName) =>
+                ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName));
+        }
+
+        return RemoveUserWithPresenceAsync(connection, userChannel);
+    }
+
+    private async Task RemoveUserWithPresenceAsync(HubConnectionContext connection, string userChannel)
+    {
+        string userId = connection.UserIdentifier!;
+        PresenceChange? change = null;
+
+        // Leave inside the subscription lock, so a local reconnect for the same user cannot interleave.
+        // Leave and report even if unsubscribing fails, because no other server would report it.
+        try
+        {
+            await _users.RemoveSubscriptionAsync(userChannel, connection, this, async (state, channelName) =>
+            {
+                try
+                {
+                    await UnsubscribeChannelAsync(channelName).ConfigureAwait(false);
+                }
+                finally
+                {
+                    change = await ChangePresenceAsync(userId, join: false).ConfigureAwait(false);
+                }
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (change is { Transition: true } last)
+            {
+                await RaiseUserPresenceChangedAsync(userId, connected: false, last.Version).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private Task UnsubscribeChannelAsync(string channelName)
+    {
+        RedisLog.Unsubscribe(_logger, channelName);
+        return _bus.UnsubscribeAsync(channelName);
+    }
+
+    // Returns the registry's decision, or null when the registry could not be updated.
+    // The registry script decides atomically across servers.
+    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join)
+    {
+        PresenceChange change;
+
+        try
+        {
+            change = await _presence.ChangeAsync(userId, join, _bus.Stopping).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            // The script may or may not have run. Renewal reconciles the user with this server's connections.
+            _presenceToReconcile.TryAdd(userId, 0);
+            RedisLog.PresenceUpdateFailed(_logger, error);
+            return null;
+        }
+
+        if (change.LeaseLost)
+        {
+            // Other servers may have pruned this server's other users while its lease lapsed. Re-record them now.
+            ReconcileAllPresence();
+        }
+
+        return change;
+    }
+
+    private void ReconcileAllPresence()
+    {
+        foreach (string userId in LocalUserIds())
+        {
+            _presenceToReconcile.TryAdd(userId, 0);
+        }
+
+        _presenceWake.Release();
+    }
+
+    private List<string> LocalUserIds()
+    {
+        int prefixLength = _channels.User("").Length;
+        return [.. _users.Ids.Select(channel => channel[prefixLength..])];
+    }
+
+    // Each wait ends at the renewal interval, or early when a change found this server's lease lapsed.
+    private async Task RenewPresenceAsync()
+    {
+        int renewalsPerRefresh = (int)(UserPresenceRegistry.UserRefreshInterval / UserPresenceRegistry.RenewInterval);
+        int renewalsUntilRefresh = renewalsPerRefresh;
+
+        try
+        {
+            while (true)
+            {
+                bool woken = await _presenceWake.WaitAsync(UserPresenceRegistry.RenewInterval, _bus.Stopping).ConfigureAwait(false);
+
+                if (!TracksPresence)
+                {
+                    continue;
+                }
+
+                if (!woken)
+                {
+                    try
+                    {
+                        if (!await _presence.RenewAsync(_bus.Stopping).ConfigureAwait(false))
+                        {
+                            ReconcileAllPresence();
+                        }
+
+                        if (--renewalsUntilRefresh == 0)
+                        {
+                            renewalsUntilRefresh = renewalsPerRefresh;
+                            await RefreshPresenceAsync().ConfigureAwait(false);
+                        }
+                    }
+                    catch (Exception error) when (!_bus.Stopping.IsCancellationRequested)
+                    {
+                        RedisLog.PresenceRenewFailed(_logger, error);
+                        continue;
+                    }
+                }
+
+                await ReconcilePresenceAsync().ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (_bus.Stopping.IsCancellationRequested)
+        {
+        }
+    }
+
+    // Extends the Redis keys of users this server holds, and re-records any whose key expired.
+    internal async Task RefreshPresenceAsync()
+    {
+        var expired = await _presence.RefreshAsync(LocalUserIds(), _bus.Stopping).ConfigureAwait(false);
+
+        foreach (string userId in expired)
+        {
+            _presenceToReconcile.TryAdd(userId, 0);
+        }
+
+        if (expired.Count != 0)
+        {
+            _presenceWake.Release();
+        }
+    }
+
+    private async Task ReconcilePresenceAsync()
+    {
+        foreach (string userId in _presenceToReconcile.Keys)
+        {
+            _presenceToReconcile.TryRemove(userId, out _);
+            (bool Connected, long Version)? transition = await _users.RunLockedAsync<(bool, long)?>(_channels.User(userId),
+                async localConnections =>
+                {
+                    bool join = localConnections > 0;
+                    return await ChangePresenceAsync(userId, join).ConfigureAwait(false) is { Transition: true } change
+                        ? (join, change.Version) : null;
+                }).ConfigureAwait(false);
+
+            if (transition is { } value)
+            {
+                await RaiseUserPresenceChangedAsync(userId, value.Connected, value.Version).ConfigureAwait(false);
+            }
+        }
+    }
+
+    private async Task LeavePresenceAsync()
+    {
+        Task? renewal;
+
+        lock (_presenceGate)
+        {
+            renewal = _presenceRenewal;
+        }
+
+        if (renewal is null)
+        {
+            return;
+        }
+
+        await renewal.ConfigureAwait(false);
+
+        try
+        {
+            // Connections closed during shutdown do not leave the registry, so release them all at once.
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await _presence.LeaveAsync(LocalUserIds(), timeout.Token).ConfigureAwait(false);
+        }
+        catch (Exception error)
+        {
+            RedisLog.PresenceRenewFailed(_logger, error);
+        }
+    }
+
+    private async Task RaiseUserPresenceChangedAsync(string userId, bool connected, long version)
+    {
+        if (Volatile.Read(ref _userPresenceChanged) is not { } handlers)
+        {
+            return;
+        }
+
+        var transition = new RespireUserPresenceTransition(userId, connected, version);
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                await ((Func<RespireUserPresenceTransition, CancellationToken, ValueTask>)handler)(transition, _bus.Stopping)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                RedisLog.PresenceHandlerFailed(_logger, error);
+            }
+        }
     }
 
     /// <summary>
@@ -462,6 +705,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         _ackHandler.Dispose();
         await _bus.DisposeAsync().ConfigureAwait(false);
         await _heartbeatTask.ConfigureAwait(false);
+        await LeavePresenceAsync().ConfigureAwait(false);
         await _clientResultsManager.CompleteAllAsync().ConfigureAwait(false);
     }
 
@@ -702,30 +946,57 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     {
         var userChannel = _channels.User(connection.UserIdentifier!);
 
-        return _users.AddSubscriptionAsync(userChannel, connection, async (channelName, subscriptions) =>
+        if (!TracksPresence)
         {
-            RedisLog.Subscribing(_logger, channelName);
-            var channel = await _bus.SubscribeAsync(channelName).ConfigureAwait(false);
-            channel.OnMessage(async channelMessage =>
+            return _users.AddSubscriptionAsync(userChannel, connection, SubscribeToUserChannelAsync);
+        }
+
+        return SubscribeToUserWithPresenceAsync(connection, userChannel);
+    }
+
+    private async Task SubscribeToUserWithPresenceAsync(HubConnectionContext connection, string userChannel)
+    {
+        string userId = connection.UserIdentifier!;
+        PresenceChange? change = null;
+
+        // Join inside the subscription lock, so a local disconnect for the same user cannot interleave.
+        await _users.AddSubscriptionAsync(userChannel, connection, async (channelName, subscriptions) =>
+        {
+            await SubscribeToUserChannelAsync(channelName, subscriptions).ConfigureAwait(false);
+
+            // If the registry is unavailable, renewal records the user and reports the transition once it can.
+            change = await ChangePresenceAsync(userId, join: true).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+
+        if (change is { Transition: true } first)
+        {
+            await RaiseUserPresenceChangedAsync(userId, connected: true, first.Version).ConfigureAwait(false);
+        }
+    }
+
+    private async Task SubscribeToUserChannelAsync(string channelName, HubConnectionStore subscriptions)
+    {
+        RedisLog.Subscribing(_logger, channelName);
+        var channel = await _bus.SubscribeAsync(channelName).ConfigureAwait(false);
+        channel.OnMessage(async channelMessage =>
+        {
+            try
             {
-                try
+                var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
+
+                var tasks = new List<Task>(subscriptions.Count);
+
+                foreach (var userConnection in subscriptions)
                 {
-                    var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
-
-                    var tasks = new List<Task>(subscriptions.Count);
-
-                    foreach (var userConnection in subscriptions)
-                    {
-                        tasks.Add(userConnection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
-                    }
-
-                    await Task.WhenAll(tasks).ConfigureAwait(false);
+                    tasks.Add(userConnection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
                 }
-                catch (Exception ex)
-                {
-                    RedisLog.FailedWritingMessage(_logger, ex);
-                }
-            });
+
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                RedisLog.FailedWritingMessage(_logger, ex);
+            }
         });
     }
 

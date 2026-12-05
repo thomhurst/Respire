@@ -1979,6 +1979,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     internal KeyPrefix? EncodedKeyPrefix => _keyPrefix;
 
+    internal KeyPrefix? PubSubPrefix => _pubSubPrefix;
+
     internal ReadOnlySpan<byte> KeyPrefixBytes => _keyPrefix?.Bytes;
 
     /// <summary>Shares routing and encoding, but snapshots prefixed binary keys as batch facets resolve them.</summary>

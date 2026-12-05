@@ -10,6 +10,24 @@ internal sealed class RedisSubscriptionManager
     private readonly ConcurrentDictionary<string, HubConnectionStore> _subscriptions = new ConcurrentDictionary<string, HubConnectionStore>(StringComparer.Ordinal);
     private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
 
+    public ICollection<string> Ids => _subscriptions.Keys;
+
+    // Runs an action ordered with subscription changes, given the id's current local connection count.
+    public async Task<T> RunLockedAsync<T>(string id, Func<int, Task<T>> action)
+    {
+        await _lock.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            return await action(_subscriptions.TryGetValue(id, out var subscription) ? subscription.Count : 0)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _lock.Release();
+        }
+    }
+
     public async Task AddSubscriptionAsync(string id, HubConnectionContext connection, Func<string, HubConnectionStore, Task> subscribeMethod)
     {
         await _lock.WaitAsync().ConfigureAwait(false);

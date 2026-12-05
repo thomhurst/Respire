@@ -104,6 +104,100 @@ Request and reply sizes grow with the number of distinct names in each batch. If
 to bound the size of a Redis command, query smaller batches. Each batch adds a round trip
 to each node it queries.
 
+## React when a user comes online or goes offline
+
+`AddSignalR().AddRespire()` also registers `IRespireHubPresence<THub>`. Its
+`UserPresenceChanged` event reports when a user's first connection to the hub opens on any
+server, and when their last connection closes on every server. Use it to tell a user's
+contacts that they are online or offline, without tracking connection IDs yourself.
+
+<!-- doc-test-tail-declaration: split-before=sealed class ChatHub -->
+```csharp
+using Microsoft.AspNetCore.SignalR;
+using Respire.SignalR;
+
+var app = builder.Build();
+
+// Attach the handler before the app starts accepting connections.
+var presence = app.Services.GetRequiredService<IRespireHubPresence<ChatHub>>();
+presence.UserPresenceChanged += async (transition, cancellationToken) =>
+{
+    // Handlers can finish out of order, so pass the version on. Subscribers apply an update
+    // only when its version is greater than the last one they applied for that user.
+    await PublishPresenceAsync(transition.UserId, transition.Connected, transition.Version,
+        cancellationToken);
+};
+
+sealed class ChatHub : Hub;
+
+// Sends the update to the user's contacts, for example through IHubContext<ChatHub>.
+static Task PublishPresenceAsync(string userId, bool online, long version,
+    CancellationToken cancellationToken) => Task.CompletedTask;
+```
+
+### How transitions are decided
+
+Each server counts how many of a user's connections it holds. When a handler is attached,
+a server records in Redis that it holds the user when their first connection on that server
+opens, and removes that record when their last connection on that server closes. A single
+atomic script makes each change and checks whether another server still holds the user. The
+change that leaves no other server holding the user reports the transition, on the server
+that made it. Because the check and the change cannot be interleaved, two servers that
+change the same user at the same time cannot both miss a transition, including when one
+server's last connection closes while another server's first connection opens.
+
+Each server keeps a lease in Redis and renews it every 10 seconds. A server whose lease has
+expired stops counting, so a crashed server cannot keep its users online. If a server finds
+that its own lease expired, it records all of its users again at once.
+
+### Order transitions with their version
+
+The same script also gives each change a `Version` that increases with every presence change
+for the user, on any server. Handlers can finish out of order: a disconnection handler on one
+server can publish after the handler for a newer connection on another server, and on one
+server a user who reconnects quickly can be reported as connected while the handler for
+their previous disconnection is still running. Keep the version with each user's published
+presence, and ignore a transition whose version is not greater than the stored one. The
+latest version then always reflects the user's latest change. Versions are at least the
+Redis server's clock in milliseconds, so they keep increasing after a user's presence record
+expires, unless that clock moves back.
+
+### Limits
+
+- Attach a handler on every server, before the hub accepts connections. Servers without a
+  handler, including Microsoft's backplane, are not recorded, so their users do not count.
+- The backplane awaits each handler before it finishes opening or closing the connection, so
+  keep handlers short. It logs and ignores handler exceptions. The token is canceled when the
+  backplane stops.
+- A server that stops without closing its connections, for example after a crash, reports
+  nothing for its users. Its records stop counting when its lease expires, within 30
+  seconds; the next connection for one of those users on another server is then reported as
+  connected. A server that shuts down cleanly removes itself from its users' records and
+  releases its lease at once, but also reports nothing for the connections it was holding.
+  Have clients re-read presence after they reconnect.
+- A transition can be reported twice: when a Redis call fails, the server retries on its
+  next lease renewal, and after a lapsed lease it records its users again. A failed call
+  logs warning event 22, and the connection still succeeds. A connection that opens while
+  Redis cannot be reached is reported once the retry succeeds.
+- If Redis loses acknowledged writes, for example in a failover to a replica that had not
+  received them, a transition can be missed.
+
+Apps that attach no handler pay nothing: connections make no presence requests. With a
+handler, a user's first and last connection on each server each run one script, and each
+server renews its lease every 10 seconds. Every 10 minutes, each server also extends the
+Redis record of every user it holds, 256 commands at a time. The server runs the script while
+it holds the lock that orders user subscription changes. That lock is shared by all users on
+the server, so a burst of users connecting or leaving at once takes one extra round trip per
+user.
+
+In Redis, presence uses one hash per user, holding the IDs of the servers that hold the user
+and the user's version, and one lease key per server. A user's hash expires one hour after
+the last change or refresh, so records of users that no server holds are removed. All of a
+hub's presence keys share one Cluster hash tag built from the client's pub/sub prefix,
+`ChannelPrefix` and the hub's type name, the same parts that name the hub's channels, so
+apps that share channels share presence and other apps do not. In Cluster mode the keys are
+stored in one slot. A client key prefix applies to these keys.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

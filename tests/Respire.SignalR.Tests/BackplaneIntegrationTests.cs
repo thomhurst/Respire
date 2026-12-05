@@ -837,7 +837,7 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
 
     internal static async Task<BackplaneHost> StartAsync(string connectionString, string prefix, bool microsoft,
         bool sharded, TimeSpan? ackTimeout = null, bool cluster = false, TimeSpan? remoteResultTimeout = null,
-        RespireCommandHook? commandHook = null, BroadcastTrace? trace = null)
+        RespireCommandHook? commandHook = null, BroadcastTrace? trace = null, string? pubSubPrefix = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -867,6 +867,7 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
             {
                 UseCluster = cluster,
                 CommandHook = commandHook,
+                PubSubPrefix = pubSubPrefix ?? default(RespireKey),
             });
             signalr.AddRespire(options =>
             {

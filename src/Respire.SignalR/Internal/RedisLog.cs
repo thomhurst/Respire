@@ -53,4 +53,13 @@ internal static partial class RedisLog
 
     [LoggerMessage(21, LogLevel.Trace, "Local broadcast writes completed (connection count {ConnectionCount}).")]
     internal static partial void BroadcastWritten(ILogger logger, int connectionCount);
+
+    [LoggerMessage(22, LogLevel.Warning, "Could not update user presence in Redis; this server retries when it renews its presence lease.")]
+    internal static partial void PresenceUpdateFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(23, LogLevel.Warning, "Could not renew or release this server's user presence lease.")]
+    internal static partial void PresenceRenewFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(24, LogLevel.Error, "A user presence handler failed.")]
+    internal static partial void PresenceHandlerFailed(ILogger logger, Exception error);
 }
