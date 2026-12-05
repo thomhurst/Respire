@@ -347,7 +347,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         cancellationToken.ThrowIfCancellationRequested();
         await EnsureRedisServerConnection().WaitAsync(cancellationToken).ConfigureAwait(false);
         RedisLog.PublishToChannel(_logger, channel);
-        return await _bus.PublishAsync(channel, payload, cancellationToken).ConfigureAwait(false);
+        long receiverCount = await _bus.PublishAsync(channel, payload, cancellationToken).ConfigureAwait(false);
+        RedisLog.Published(_logger, channel, receiverCount);
+        return receiverCount;
     }
 
     private async Task AddGroupAsyncCore(HubConnectionContext connection, string groupName)
@@ -586,6 +588,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 }
 
                 await Task.WhenAll(tasks).ConfigureAwait(false);
+                RedisLog.BroadcastWritten(_logger, tasks.Count);
             }
             catch (Exception ex)
             {
