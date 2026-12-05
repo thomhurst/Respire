@@ -147,12 +147,11 @@ implements the full `IRespireSerializer` contract.
 
 | Package | Serializer | Model setup | Adapter copies |
 | --- | --- | --- | --- |
-| `Respire.Serialization.MessagePack` | `RespireMessagePackSerializer` | `[MessagePackObject]` and `[Key]`, or custom resolvers | Direct writer; reads copy the span into one owned array |
+| `Respire.Serialization.MessagePack` | `RespireMessagePackSerializer` | `[MessagePackObject]` and `[Key]`, or custom resolvers | Writes to a buffer writer and reads from a span |
 | `Respire.Serialization.Protobuf` | `RespireProtobufSerializer` | protobuf-net `[ProtoContract]` / `[ProtoMember]`, or a supplied `TypeModel` | Direct writer and span; no adapter payload copy |
 | `Respire.Serialization.MemoryPack` | `RespireMemoryPackSerializer` | `[MemoryPackable]` on a partial type; reference MemoryPack in the model project for its generator | Direct writer and span; no adapter payload copy |
 
-MessagePack defaults to `Standard.WithSecurity(MessagePackSecurity.UntrustedData)`.
-Its read copy is owned rather than pooled, so custom formatters can safely retain memory.
+MessagePack uses `MessagePackSerializerOptions.Default`, which enables untrusted-data protections. To read LZ4-compressed values, install `MessagePack.LZ4` and configure the matching compression options.
 Protobuf has no root null representation: this adapter rejects null writes; an empty
 protobuf message represents a default-valued object. MemoryPack and MessagePack support
 null roots. Configure options and models before sharing a serializer between threads;

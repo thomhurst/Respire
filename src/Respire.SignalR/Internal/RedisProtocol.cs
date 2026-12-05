@@ -10,8 +10,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
     internal byte[] WriteInvocation(string methodName, object?[] args, string? invocationId = null,
         IReadOnlyList<string>? excludedConnectionIds = null, string? returnChannel = null, bool requestHeartbeat = false)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        using var writer = new MessagePackWriter();
         writer.WriteArrayHeader(returnChannel is null ? 2 : requestHeartbeat ? 5 : 4);
         writer.WriteArrayHeader(excludedConnectionIds?.Count ?? 0);
 
@@ -19,7 +18,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         {
             foreach (var id in excludedConnectionIds)
             {
-                writer.Write(id);
+                writer.WriteString(id);
             }
         }
 
@@ -28,84 +27,75 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
         foreach (var message in messages)
         {
-            writer.Write(message.ProtocolName);
-            writer.Write(message.Serialized.Span);
+            writer.WriteString(message.ProtocolName);
+            writer.WriteBinary(message.Serialized.Span);
         }
 
         if (returnChannel is not null)
         {
-            writer.Write(invocationId);
-            writer.Write(returnChannel);
+            writer.WriteString(invocationId);
+            writer.WriteString(returnChannel);
         }
 
         if (returnChannel is not null && requestHeartbeat)
         {
-            writer.Write(true);
+            writer.WriteBoolean(true);
         }
 
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        return writer.ToArray();
     }
 
     internal static byte[] WriteGroupCommand(RedisGroupCommand command)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        using var writer = new MessagePackWriter();
         writer.WriteArrayHeader(5);
-        writer.Write(command.Id);
-        writer.Write(command.ServerName);
-        writer.Write((byte)command.Action);
-        writer.Write(command.GroupName);
-        writer.Write(command.ConnectionId);
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        writer.WriteInt32(command.Id);
+        writer.WriteString(command.ServerName);
+        writer.WriteByte((byte)command.Action);
+        writer.WriteString(command.GroupName);
+        writer.WriteString(command.ConnectionId);
+        return writer.ToArray();
     }
 
     internal static byte[] WriteAck(int id)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        using var writer = new MessagePackWriter();
         writer.WriteArrayHeader(1);
-        writer.Write(id);
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        writer.WriteInt32(id);
+        return writer.ToArray();
     }
 
     internal static byte[] WriteHeartbeat(string invocationId)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        using var writer = new MessagePackWriter();
         writer.WriteArrayHeader(1);
-        writer.Write(invocationId);
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        writer.WriteString(invocationId);
+        return writer.ToArray();
     }
 
     internal static string ReadHeartbeat(ReadOnlyMemory<byte> data)
     {
-        var reader = new MessagePackReader(data);
-        ReadEnvelope(ref reader, 1);
-        return ReadString(ref reader);
+        using var reader = new MessagePackReader(data);
+        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 1);
+        return RequireString(reader.ReadString());
     }
 
     internal static byte[] WriteCompletionMessage(ReadOnlyMemory<byte> message, string protocol)
     {
-        var buffer = new ArrayBufferWriter<byte>();
-        var writer = new MessagePackWriter(buffer);
+        using var writer = new MessagePackWriter();
         writer.WriteArrayHeader(2);
-        writer.Write(protocol);
-        writer.Write(message.Span);
-        writer.Flush();
-        return buffer.WrittenSpan.ToArray();
+        writer.WriteString(protocol);
+        writer.WriteBinary(message.Span);
+        return writer.ToArray();
     }
 
     internal static RedisInvocation ReadInvocation(ReadOnlyMemory<byte> data)
     {
-        var reader = new MessagePackReader(data);
-        var count = ReadEnvelope(ref reader, 2);
+        using var reader = new MessagePackReader(data);
+        var count = ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 2);
         var idsCount = reader.ReadArrayHeader();
 
-        if (idsCount > reader.Sequence.Length - reader.Consumed)
+        if (idsCount > reader.BytesRemaining)
         {
             throw new InvalidDataException("Invalid excluded connection count.");
         }
@@ -114,12 +104,12 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
         for (var i = 0; i < idsCount; i++)
         {
-            ids![i] = ReadString(ref reader);
+            ids![i] = RequireString(reader.ReadString());
         }
 
         var protocolsCount = reader.ReadMapHeader();
 
-        if (protocolsCount > (reader.Sequence.Length - reader.Consumed) / 2)
+        if (protocolsCount > reader.BytesRemaining / 2)
         {
             throw new InvalidDataException("Invalid hub protocol count.");
         }
@@ -128,23 +118,23 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
         for (var i = 0; i < messages.Length; i++)
         {
-            var protocol = ReadString(ref reader);
-            var bytes = reader.ReadBytes() ?? throw new InvalidDataException("Missing hub message.");
-            messages[i] = new(protocol, bytes.ToArray());
+            var protocol = RequireString(reader.ReadString());
+            var bytes = reader.ReadBinary();
+            messages[i] = new(protocol, bytes);
         }
 
-        var invocationId = count > 3 ? ReadString(ref reader) : null;
-        var returnChannel = count > 3 ? ReadString(ref reader) : null;
+        var invocationId = count > 3 ? RequireString(reader.ReadString()) : null;
+        var returnChannel = count > 3 ? RequireString(reader.ReadString()) : null;
         var requestHeartbeat = count > 4 && reader.ReadBoolean();
         return new(new SerializedHubMessage(messages), ids, invocationId, returnChannel, requestHeartbeat);
     }
 
     internal static RedisGroupCommand ReadGroupCommand(ReadOnlyMemory<byte> data)
     {
-        var reader = new MessagePackReader(data);
-        ReadEnvelope(ref reader, 5);
+        using var reader = new MessagePackReader(data);
+        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 5);
         var id = reader.ReadInt32();
-        var server = ReadString(ref reader);
+        var server = RequireString(reader.ReadString());
         var action = (GroupAction)reader.ReadByte();
 
         if (action is not (GroupAction.Add or GroupAction.Remove))
@@ -152,29 +142,34 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
             throw new InvalidDataException("Invalid group action.");
         }
 
-        return new(id, server, action, ReadString(ref reader), ReadString(ref reader));
+        return new(id, server, action, RequireString(reader.ReadString()), RequireString(reader.ReadString()));
     }
 
     internal static int ReadAck(ReadOnlyMemory<byte> data)
     {
-        var reader = new MessagePackReader(data);
-        ReadEnvelope(ref reader, 1);
+        using var reader = new MessagePackReader(data);
+        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 1);
         return reader.ReadInt32();
     }
 
     internal static RedisCompletion ReadCompletion(ReadOnlyMemory<byte> data)
     {
-        var reader = new MessagePackReader(data);
-        ReadEnvelope(ref reader, 2);
-        var protocol = ReadString(ref reader);
-        return new(protocol, reader.ReadBytes() ?? throw new InvalidDataException("Missing client result."));
+        using var reader = new MessagePackReader(data);
+        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 2);
+        var protocol = RequireString(reader.ReadString());
+        var length = reader.ReadBinHeader();
+
+        if (length < 0 || length > reader.BytesRemaining)
+        {
+            throw new InvalidDataException("Invalid client result length.");
+        }
+
+        return new(protocol, new ReadOnlySequence<byte>(data.Slice((int)reader.BytesConsumed, length)));
     }
 
-    private static int ReadEnvelope(ref MessagePackReader reader, int minimum)
+    private static int ReadEnvelope(int count, long remaining, int minimum)
     {
-        var count = reader.ReadArrayHeader();
-
-        if (count < minimum || count > reader.Sequence.Length - reader.Consumed)
+        if (count < minimum || count > remaining)
         {
             throw new InvalidDataException("Invalid backplane envelope.");
         }
@@ -182,6 +177,6 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         return count;
     }
 
-    private static string ReadString(ref MessagePackReader reader)
-        => reader.ReadString() ?? throw new InvalidDataException("Missing backplane string.");
+    private static string RequireString(string? value)
+        => value ?? throw new InvalidDataException("Missing backplane string.");
 }

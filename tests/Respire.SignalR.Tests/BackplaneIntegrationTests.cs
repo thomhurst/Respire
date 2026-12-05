@@ -5,6 +5,7 @@ using System.Collections;
 using System.Reflection;
 using System.Text;
 using System.Threading.Channels;
+using MessagePack.SignalR;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
@@ -849,11 +850,12 @@ internal sealed class BackplaneHost(WebApplication application) : IAsyncDisposab
         if (microsoft)
         {
             var options = RespireOptions.Parse(connectionString);
-            signalr.AddStackExchangeRedis(redis =>
+            var configuration = new ConfigurationOptions
             {
-                redis.Configuration = new ConfigurationOptions { EndPoints = { { options.Endpoints[0].Host, options.Endpoints[0].Port } } };
-                redis.Configuration.ChannelPrefix = RedisChannel.Literal(prefix);
-            });
+                EndPoints = { { options.Endpoints[0].Host, options.Endpoints[0].Port } },
+                ChannelPrefix = RedisChannel.Literal(prefix),
+            };
+            MicrosoftBackplane.Add(signalr, configuration.ToString());
         }
         else
         {

@@ -58,8 +58,7 @@ the client is missing, and the replica cannot publish the result back to the pri
 
 Regular pub/sub is the default and interoperates with
 `Microsoft.AspNetCore.SignalR.StackExchangeRedis` (.NET 10 and .NET 11, in both directions,
-including client results). JSON and MessagePack hub protocols work as usual; MessagePack needs
-`AddMessagePackProtocol` on every server.
+including client results). JSON and MessagePack hub protocols are supported. On Respire servers and .NET clients using MessagePack 4, install `MessagePack.SignalR` and import `MessagePack.SignalR` to call `AddMessagePackProtocol()`. Servers running Microsoft’s Redis backplane can keep their existing protocol package during migration.
 
 During a rolling migration, keep these identical on every server:
 

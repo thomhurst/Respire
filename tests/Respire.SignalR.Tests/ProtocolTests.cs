@@ -1,9 +1,10 @@
 using System.Buffers;
 using System.Reflection;
+using MessagePack;
+using MessagePack.SignalR;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Internal;
 using Microsoft.AspNetCore.SignalR.Protocol;
-using Microsoft.AspNetCore.SignalR.StackExchangeRedis;
 using Microsoft.Extensions.DependencyInjection;
 using Respire.SignalR.Internal;
 using TUnit.Assertions;
@@ -25,7 +26,7 @@ public class ProtocolTests
         var serializer = new DefaultHubMessageSerializer(resolver, null, null);
         var ours = new RedisProtocol(serializer);
         // Test-only reflection checks the published Microsoft implementation, not a second local codec.
-        var assembly = typeof(RedisHubLifetimeManager<>).Assembly;
+        var assembly = MicrosoftBackplane.Assembly;
         var serializerType = assembly.GetType("Microsoft.AspNetCore.SignalR.Internal.DefaultHubMessageSerializer", true)!;
         var microsoftSerializer = Activator.CreateInstance(serializerType, resolver,
             resolver.AllProtocols.Select(protocol => protocol.Name).ToList(), null)!;
@@ -52,7 +53,7 @@ public class ProtocolTests
         var decoded = RedisProtocol.ReadInvocation(bytes);
         await Assert.That(decoded.RequestHeartbeat).IsTrue();
         await Assert.That(decoded.InvocationId).IsEqualTo("id");
-        var protocolType = typeof(RedisHubLifetimeManager<>).Assembly
+        var protocolType = MicrosoftBackplane.Assembly
             .GetType("Microsoft.AspNetCore.SignalR.StackExchangeRedis.Internal.RedisProtocol", true)!;
         var microsoft = protocolType.GetMethod("ReadInvocation")!.Invoke(null, [new ReadOnlyMemory<byte>(bytes)])!;
         await Assert.That(microsoft.GetType().GetProperty("InvocationId")!.GetValue(microsoft)).IsEqualTo("id");
@@ -121,7 +122,7 @@ public class ProtocolTests
 
         if (shape < 2)
         {
-            await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<EndOfStreamException>();
+            await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<MessagePackSerializationException>();
         }
         else
         {
