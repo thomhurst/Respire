@@ -27,6 +27,7 @@ function global:gh {
         return '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
     }
     if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/issues/*/comments*') {
+        if (-not $data.ReviewBody) { return }
         return @(@{ login = 'github-actions[bot]'; createdAt = '2026-01-01T00:00:00Z'; body = $data.ReviewBody } | ConvertTo-Json -Compress)
     }
     if ($args[0] -eq 'pr' -and $args[1] -eq 'merge') {
@@ -68,7 +69,8 @@ exit $LASTEXITCODE
         'draft'                 = @{ IsDraft = $true; MergeState = 'DRAFT' }
         'failed check'          = @{ Checks = @($reviewDone, $ciPending, (New-Check 'Writer invariants (net10.0)' 'COMPLETED' 'FAILURE')) }
         'review still running'  = @{ Checks = @((New-Check 'claude-review' 'IN_PROGRESS' $null), $ciPending) }
-        'review check missing'  = @{ Checks = @($ciPending) }
+        'manual review only'    = @{ Checks = @($ciPending); Arms = $true }
+        'review missing'        = @{ Checks = @($ciPending); Verdict = $null }
         'blocking review'       = @{ Verdict = 'BLOCKING' }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
     }
@@ -80,7 +82,8 @@ exit $LASTEXITCODE
         $dataPath = Join-Path $testRoot "$slug.json"
         @{
             Head = $head; IsDraft = $scenario.IsDraft; Mergeable = $scenario.Mergeable; MergeState = $scenario.MergeState
-            Checks = $scenario.Checks; ReviewBody = (New-Review $scenario.Verdict); Armed = $armed
+            Checks = $scenario.Checks; Armed = $armed
+            ReviewBody = if ($scenario.Verdict) { New-Review $scenario.Verdict }
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
 
         & $pwshPath -NoProfile -File $runner -Scripts $PSScriptRoot -DataPath $dataPath -PwshPath $pwshPath
@@ -105,7 +108,7 @@ exit $LASTEXITCODE
     & $pwshPath -NoProfile -File $runner -Scripts $PSScriptRoot -DataPath $plainData -PwshPath $pwshPath -Gate -ExpectedHead $head 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { throw 'The merge-now gate must deny pending checks.' }
 
-    Write-Host "OK auto-merge arms on pending CI pinned to the head; refuses $(@($scenarios.Keys | Select-Object -Skip 1) -join ', '); merge-now gate denies pending CI."
+    Write-Host "OK all $($scenarios.Count) auto-merge scenarios passed; merge-now gate denies pending CI."
 } finally {
     $root = [IO.Path]::GetFullPath($testRoot)
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar

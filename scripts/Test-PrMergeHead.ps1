@@ -24,7 +24,13 @@ function global:gh {
     if ($args[0] -eq 'api' -and $args[1] -eq 'graphql') {
         return '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
     }
-    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/issues/*/comments*') { return '[]' }
+    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/issues/*/comments*') {
+        return @{
+            login = 'github-actions[bot]'
+            createdAt = '2026-01-01T00:00:00Z'
+            body = "<!-- claude-code-review -->`n<!-- REVIEW_HEAD_SHA: $($data.InitialHead) -->`n<!-- REVIEW_VERDICT: CLEAR -->"
+        } | ConvertTo-Json -Compress
+    }
     if ($args[0] -eq 'pr' -and $args[1] -eq 'merge') {
         $index = [Array]::IndexOf($args, '--match-head-commit')
         $expected = if ($index -ge 0) { $args[$index + 1] } else { '' }
@@ -72,10 +78,12 @@ exit $LASTEXITCODE
         & $pwshPath -NoProfile -File $runner -Scripts $PSScriptRoot -DataPath $dataPath -PwshPath $pwshPath
         if ($scenario -eq 'unchanged') {
             if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $merged)) { throw 'Unchanged reviewed head must merge.' }
-            if ((Get-Content -LiteralPath $attempt -Raw).Trim() -ne $oldHead) { throw 'Merge must carry the reviewed SHA.' }
         } else {
             if ($LASTEXITCODE -eq 0 -or (Test-Path -LiteralPath $merged)) { throw "$scenario merged an unreviewed head." }
             if ($scenario -eq 'changed-before-gate' -and (Test-Path -LiteralPath $attempt)) { throw 'Changed gate head reached merge.' }
+        }
+        if ($scenario -ne 'changed-before-gate' -and (Get-Content -LiteralPath $attempt -Raw).Trim() -ne $oldHead) {
+            throw "$scenario must attempt the merge with the reviewed SHA."
         }
     }
     Write-Host 'OK unchanged head merges; changes before gate and before merge fail closed.'
