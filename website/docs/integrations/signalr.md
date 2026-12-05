@@ -54,6 +54,42 @@ the client is missing, and the replica cannot publish the result back to the pri
 | `RemoteClientResultTimeout` | 30 seconds | How long a receiving server keeps forwarded client-result state (up to 4,294,967,294 ms) |
 | `UseShardedPubSub` | `false` | Use sharded pub/sub (see [Cluster](#cluster-and-sharded-pubsub)) |
 
+## Check group and user subscribers
+
+`AddSignalR().AddRespire()` registers `IRespireHubSubscribers<THub>` for injection. Use
+`GetGroupsWithSubscribersAsync` before sending to many mostly empty groups. Use
+`GetConnectedUsersAsync` to find which of the supplied user IDs currently have a subscriber
+on this hub. Both return matching names once, in input order, using the backplane's prefixes
+and pub/sub mode.
+
+```csharp
+async Task NotifyAsync(IRespireHubSubscribers<ChatHub> subscribers, IHubContext<ChatHub> hub,
+    IReadOnlyList<string> groups, string message, CancellationToken cancellationToken)
+{
+    IReadOnlyList<string> targets = groups;
+    try
+    {
+        targets = await subscribers.GetGroupsWithSubscribersAsync(groups, cancellationToken);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        // If Redis cannot check the audience, attempt delivery to every requested group.
+    }
+
+    await hub.Clients.Groups(targets).SendAsync("message", message, cancellationToken);
+}
+```
+
+Subscriptions can change between the query and delivery. Send directly to every requested
+group when a connection joining during that interval must receive the message. User results
+are a presence hint. They do not establish identity or authorize access.
+
+Standalone sends one batched `PUBSUB NUMSUB` or `PUBSUB SHARDNUMSUB`. In Cluster, classic
+counts are node-local, so the query uses `CLUSTER NODES` and checks every discovered node,
+including replicas. Sharded mode batches channels by their slot primary, where the backplane
+subscribes. During slot migration, a redirected subscription can already be on the new node.
+The query throws if a required node fails.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

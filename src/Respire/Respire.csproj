@@ -17,6 +17,8 @@
     <InternalsVisibleTo Include="Respire.Caching" />
     <InternalsVisibleTo Include="Respire.DependencyInjection" />
     <InternalsVisibleTo Include="Respire.Aspire" />
+    <!-- The SignalR backplane batches sharded subscriber counts by physical slot owner. -->
+    <InternalsVisibleTo Include="Respire.SignalR" />
     <InternalsVisibleTo Include="Respire.Caching.Tests" />
     <!-- Reuse owned binary keys and the managed lock's cancellation-safe renewal lifecycle. -->
     <InternalsVisibleTo Include="Respire.Coordination" />

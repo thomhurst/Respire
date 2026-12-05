@@ -21,6 +21,7 @@ public static class RespireSignalRServiceCollectionExtensions
             && value.SubscriptionBufferSize > 0
             && RespireSignalROptions.IsValidGroupAckTimeout(value.GroupAckTimeout), "Invalid Respire SignalR options.");
         builder.Services.AddSingleton(typeof(HubLifetimeManager<>), typeof(RespireHubLifetimeManager<>));
+        builder.Services.AddSingleton(typeof(IRespireHubSubscribers<>), typeof(RespireHubSubscribers<>));
         return builder;
     }
 }

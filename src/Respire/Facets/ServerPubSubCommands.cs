@@ -67,6 +67,72 @@ internal sealed partial class ServerCommands
     public ValueTask<RespireServerResult<long>[]> PubSubPatternCountOnAllNodesAsync(CancellationToken cancellationToken = default)
         => ExecutePubSubCallOnAllNodesAsync(PatternCountCall, cancellationToken);
 
+    internal async ValueTask<HashSet<RespireChannel>> GetSubscribedChannelsAsync(
+        RespireChannel[] channels, bool sharded, CancellationToken cancellationToken)
+    {
+        var subscribed = new HashSet<RespireChannel>();
+
+        if (client.Core.Cluster is not { } cluster)
+        {
+            AddSubscribers(await PubSubSubscriberCountsAsync(channels, sharded, cancellationToken).ConfigureAwait(false));
+        }
+        else if (!sharded)
+        {
+            var nodes = await PubSubSubscriberCountsOnAllNodesAsync(channels, false, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            foreach (var node in nodes)
+            {
+                AddSubscribers(node.Value);
+            }
+        }
+        else
+        {
+            // Respire opens SSUBSCRIBE on the slot primary. SHARDNUMSUB is node-local
+            // and accepts channels in different slots, so one command covers each owner.
+            await cluster.EnsureConnectedAsync(cancellationToken, discovery: null, observation: default).ConfigureAwait(false);
+            var topology = cluster.RoutingSnapshot;
+
+            foreach (var group in channels.GroupBy(channel => topology[channel.ClusterSlot].Primary))
+            {
+                if (group.Key is null)
+                {
+                    throw new RespireConnectionException("The cluster has no known primary for a requested channel.");
+                }
+
+                var connection = await cluster.GetConnectionAsync(group.First().ClusterSlot, cancellationToken,
+                    discovery: null, observation: default).ConfigureAwait(false);
+
+                if (connection.Multiplexer != group.Key)
+                {
+                    throw new RespireConnectionException("Channel ownership changed during the subscriber query.");
+                }
+
+                var call = CreateCountsCall(group.ToArray(), sharded: true);
+                AddSubscribers(await client.ConvertOnConnectionAsync(call.Operation, connection, call.Command,
+                    cancellationToken, this, call.Convert, admit: true).ConfigureAwait(false));
+            }
+
+            if (!ReferenceEquals(topology, cluster.RoutingSnapshot))
+            {
+                throw new RespireConnectionException("Channel ownership changed during the subscriber query.");
+            }
+        }
+
+        return subscribed;
+
+        void AddSubscribers(RespireChannelSubscriberCount[] counts)
+        {
+            foreach (var count in counts)
+            {
+                if (count.Subscribers > 0)
+                {
+                    subscribed.Add(count.Channel);
+                }
+            }
+        }
+    }
+
     private ValueTask<T> ExecutePubSubCallAsync<T>(PubSubCall<T> call, CancellationToken cancellationToken)
         => ConvertAsync(call.Operation, call.Command, cancellationToken, call.Convert);
 

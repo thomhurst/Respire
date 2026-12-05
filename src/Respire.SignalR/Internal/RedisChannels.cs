@@ -63,7 +63,7 @@ internal sealed class RedisChannels
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string Group(string groupName)
     {
-        return _prefix + ":group:" + groupName;
+        return Group(_prefix, groupName);
     }
 
     /// <summary>
@@ -73,8 +73,12 @@ internal sealed class RedisChannels
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public string User(string userId)
     {
-        return _prefix + ":user:" + userId;
+        return User(_prefix, userId);
     }
+
+    internal static string Group(string prefix, string groupName) => prefix + ":group:" + groupName;
+
+    internal static string User(string prefix, string userId) => prefix + ":user:" + userId;
 
     /// <summary>
     /// Gets the name of the acknowledgement channel for the specified server.
