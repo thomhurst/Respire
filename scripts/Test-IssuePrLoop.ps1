@@ -6,6 +6,7 @@ $ast = [Management.Automation.Language.Parser]::ParseFile(
 if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
 
 # Exercise a PR that changes between the list query and the Redis claim.
+$loopMarker = '<!-- issue-pr-loop -->'
 foreach ($definition in $ast.EndBlock.Statements) {
     if ($definition -is [Management.Automation.Language.FunctionDefinitionAst]) {
         . ([scriptblock]::Create($definition.Extent.Text))
@@ -50,6 +51,15 @@ $pr.statusCheckRollup = @([pscustomobject]@{ name = 'ci'; conclusion = 'SUCCESS'
 if ($review -ne (Get-PrFingerprint $pr -ReviewWait)) { throw 'Passing checks must not wake a review wait.' }
 $pr.statusCheckRollup[0].conclusion = 'FAILURE'
 if ($review -eq (Get-PrFingerprint $pr -ReviewWait)) { throw 'A failed check must wake a review wait.' }
+
+$summary = [pscustomobject]@{ id = 'summary'; body = 'Review pending'; createdAt = '2026-12-01T00:00:00Z' }
+$pr.comments = @($summary)
+$script:item | Add-Member ReviewFingerprint (Get-PrFingerprint $pr -ReviewWait) -Force
+$deferrals = @{ 'pr-7' = "$($script:item.ReviewFingerprint)|wait=review" }
+if (-not (Test-Deferred $script:item $deferrals @{})) { throw 'The unchanged review wait must remain deferred.' }
+$summary.body = 'Review complete'
+$script:item.ReviewFingerprint = Get-PrFingerprint $pr -ReviewWait
+if (Test-Deferred $script:item $deferrals @{}) { throw 'An edited reviewer verdict must wake the waiting PR.' }
 
 $stopFile = New-TemporaryFile
 try {

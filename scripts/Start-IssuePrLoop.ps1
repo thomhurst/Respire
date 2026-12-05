@@ -257,7 +257,9 @@ function Get-PrFingerprint($Pr, [switch]$ReviewWait) {
     # The loop replies to review threads as the PR author, which GitHub records as reviews.
     $review = @($Pr.reviews | Where-Object { $_.author.login -ne $Pr.author.login } |
         ForEach-Object { [string]$_.submittedAt } | Sort-Object) | Select-Object -Last 1
-    $comment = Get-LatestOutsideComment $Pr.comments
+    # Reviewers can edit a verdict in place without changing the comment creation time.
+    $comment = Get-Hash ((@($Pr.comments | Where-Object { $_ -and -not ([string]$_.body).Contains($loopMarker) } |
+                ForEach-Object { "$($_.id)|$($_.createdAt)|$($_.body)" })) -join [char]0)
     # Codex can approve a draft with a reaction on the loop's review request instead of posting.
     # Wake the agent on reaction changes; it verifies the reacting account and the verdict.
     $codexReactions = @($Pr.comments | Where-Object {
