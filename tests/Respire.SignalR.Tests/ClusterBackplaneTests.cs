@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Respire.IntegrationTests;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -34,12 +35,25 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
     public async Task ClusterFindsSubscribersAcrossNodes(bool sharded)
         => await SubscriberQueryTests.AssertSubscribersAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
 
-    // Classic mode keeps the second server's subscriptions on another node, where PUBLISH counts only local receivers.
     [Test]
-    [Arguments(false)]
-    [Arguments(true)]
-    public async Task ClusterUserMembershipChangesWaitForEveryServer(bool sharded)
-        => await UserGroupTests.AssertUserMembershipAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
+    public async Task ShardedClusterUserMembershipChangesWaitForEveryServer()
+        => await UserGroupTests.AssertUserMembershipAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded: true, cluster: true);
+
+    // Regular Cluster PUBLISH counts only node-local receivers, so there is no exact count to wait for.
+    [Test]
+    public async Task RegularClusterRejectsUserMembershipChanges()
+    {
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, Guid.NewGuid().ToString("N") + ":",
+            false, false, cluster: true);
+        await using var alice = await host.ConnectAsync("alice", false);
+        var groups = host.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        await Assert.That(async () => await groups.AddUserToGroupAsync("alice", "{room}")).ThrowsExactly<NotSupportedException>();
+        await Assert.That(async () => await groups.RemoveUserFromGroupAsync("alice", "{room}")).ThrowsExactly<NotSupportedException>();
+        await host.Manager.AddToGroupAsync(alice.Id, "{room}");
+        await groups.SendGroupExceptUsersAsync("{room}", "message", ["skipped"], ["alice"]);
+        await host.Manager.SendGroupAsync("{room}", "message", ["delivered"]);
+        await alice.ExpectAsync("delivered");
+    }
 
     [Test]
     [Arguments(false)]

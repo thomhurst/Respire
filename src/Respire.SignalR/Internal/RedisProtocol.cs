@@ -80,12 +80,20 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         return buffer.WrittenSpan.ToArray();
     }
 
-    internal static byte[] WriteAck(int id)
+    /// <summary>Writes an acknowledgement. <paramref name="sharers"/> is the number of managers that share the
+    /// acknowledging server's Redis subscription; Microsoft's format omits it, meaning one.</summary>
+    internal static byte[] WriteAck(int id, int sharers = 1)
     {
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new MessagePackWriter(buffer);
-        writer.WriteArrayHeader(1);
+        writer.WriteArrayHeader(sharers == 1 ? 1 : 2);
         writer.Write(id);
+
+        if (sharers != 1)
+        {
+            writer.Write(sharers);
+        }
+
         writer.Flush();
         return buffer.WrittenSpan.ToArray();
     }
@@ -198,11 +206,19 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         return new(id, server, action, ReadString(ref reader), ReadString(ref reader));
     }
 
-    internal static int ReadAck(ReadOnlyMemory<byte> data)
+    internal static (int Id, int Sharers) ReadAck(ReadOnlyMemory<byte> data)
     {
         var reader = new MessagePackReader(data);
-        ReadEnvelope(ref reader, 1);
-        return reader.ReadInt32();
+        var count = ReadEnvelope(ref reader, 1);
+        var id = reader.ReadInt32();
+        var sharers = count > 1 ? reader.ReadInt32() : 1;
+
+        if (sharers < 1)
+        {
+            throw new InvalidDataException("Invalid acknowledgement sharer count.");
+        }
+
+        return (id, sharers);
     }
 
     internal static RedisCompletion ReadCompletion(ReadOnlyMemory<byte> data)

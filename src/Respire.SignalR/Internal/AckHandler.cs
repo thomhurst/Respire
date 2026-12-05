@@ -9,9 +9,9 @@ internal sealed class AckHandler : IDisposable
     private bool _disposed;
 
     /// <summary>Creates a wait that completes after <paramref name="expected"/> acknowledgements.</summary>
-    /// <remarks>Pass <see cref="long.MaxValue"/> when the count is known only after publishing, then call
-    /// <see cref="SetExpected"/>. Acknowledgements that arrive first are counted.</remarks>
-    internal Task CreateAck(int id, long expected = 1)
+    /// <remarks>Pass null when the count is known only after publishing, then call <see cref="SetExpected"/>.
+    /// Acknowledgements that arrive first are counted.</remarks>
+    internal Task CreateAck(int id, long? expected = 1)
     {
         lock (_gate)
         {
@@ -35,9 +35,11 @@ internal sealed class AckHandler : IDisposable
         }
     }
 
-    internal void TriggerAck(int id)
+    /// <summary>Records one acknowledgement from a manager whose Redis subscription <paramref name="sharers"/>
+    /// managers share. Redis counts that subscription once, so each such acknowledgement counts 1/sharers.</summary>
+    internal void TriggerAck(int id, int sharers = 1)
     {
-        if (_pending.TryGetValue(id, out var pending) && pending.Receive())
+        if (_pending.TryGetValue(id, out var pending) && pending.Receive(sharers))
         {
             Complete(id, pending);
         }
@@ -72,22 +74,29 @@ internal sealed class AckHandler : IDisposable
         pending.Completion.TrySetResult();
     }
 
-    private sealed class PendingAck(long expected)
+    private sealed class PendingAck(long? expected)
     {
         private readonly Lock _gate = new();
-        private long _expected = expected;
-        private long _received;
+        private long? _expected = expected;
+        // Received acknowledgements as an exact fraction: _numerator / _denominator.
+        private long _numerator;
+        private long _denominator = 1;
 
         internal TaskCompletionSource Completion
         {
             get;
         } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal bool Receive()
+        internal bool Receive(int sharers)
         {
             lock (_gate)
             {
-                return ++_received >= _expected;
+                _numerator = _numerator * sharers + _denominator;
+                _denominator *= sharers;
+                var divisor = GreatestCommonDivisor(_numerator, _denominator);
+                _numerator /= divisor;
+                _denominator /= divisor;
+                return IsComplete();
             }
         }
 
@@ -96,8 +105,20 @@ internal sealed class AckHandler : IDisposable
             lock (_gate)
             {
                 _expected = expected;
-                return _received >= expected;
+                return IsComplete();
             }
+        }
+
+        private bool IsComplete() => _expected is { } expected && _numerator >= expected * _denominator;
+
+        private static long GreatestCommonDivisor(long left, long right)
+        {
+            while (right != 0)
+            {
+                (left, right) = (right, left % right);
+            }
+
+            return left;
         }
     }
 }

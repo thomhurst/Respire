@@ -67,6 +67,49 @@ public class UserGroupTests(RedisTestContainer fixture)
         await aliceSecond.ExpectAsync("marker");
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ManagersSharingOneClientEachApplyBeforeCompleting(bool sharded)
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        var ackTimeout = TimeSpan.FromSeconds(5);
+        using var hold = new HoldSubscriptions();
+        // Redis counts the shared client's subscription once, although both managers must apply the change.
+        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(fixture.ConnectionString) with
+        {
+            CommandHook = hold,
+        });
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, sharded, ackTimeout);
+        await using var idle = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, sharded, ackTimeout,
+            sharedClient: client);
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, sharded, ackTimeout,
+            sharedClient: client);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await idle.Manager.SendAllAsync("message", ["started"]);
+        await alice.ExpectAsync("started");
+        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+
+        // The idle manager acknowledges at once; the owner is held in its first subscription to the group.
+        hold.Armed = true;
+        var adding = groups.AddUserToGroupAsync("alice", "room");
+        await hold.Entered.WaitAsync(TimeSpan.FromSeconds(10));
+
+        try
+        {
+            await Task.WhenAny(adding, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Assert.That(adding.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            hold.Release();
+        }
+
+        await adding;
+        await caller.Manager.SendGroupAsync("room", "message", ["joined"]);
+        await alice.ExpectAsync("joined");
+    }
+
     private sealed class HoldSubscriptions : RespireCommandHook, IDisposable
     {
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -186,14 +229,14 @@ public class UserGroupTests(RedisTestContainer fixture)
     public async Task CountedAcknowledgementsMayArriveBeforeTheCountIsKnown()
     {
         using var acks = new AckHandler();
-        var early = acks.CreateAck(1, expected: long.MaxValue);
+        var early = acks.CreateAck(1, expected: null);
         acks.TriggerAck(1);
         acks.TriggerAck(1);
         await Assert.That(early.IsCompleted).IsFalse();
         acks.SetExpected(1, 2);
         await early.WaitAsync(TimeSpan.FromSeconds(10));
 
-        var late = acks.CreateAck(2, expected: long.MaxValue);
+        var late = acks.CreateAck(2, expected: null);
         acks.TriggerAck(2);
         acks.SetExpected(2, 2);
         await Assert.That(late.IsCompleted).IsFalse();
@@ -203,5 +246,17 @@ public class UserGroupTests(RedisTestContainer fixture)
         var single = acks.CreateAck(3);
         acks.TriggerAck(3);
         await single.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Three managers share one counted subscription; a fourth server has its own.
+        var shared = acks.CreateAck(4, expected: null);
+        acks.SetExpected(4, 2);
+        acks.TriggerAck(4, sharers: 3);
+        acks.TriggerAck(4, sharers: 3);
+        acks.TriggerAck(4);
+        await Assert.That(shared.IsCompleted).IsFalse();
+        acks.TriggerAck(4, sharers: 3);
+        await shared.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(RedisProtocol.ReadAck(RedisProtocol.WriteAck(5, 3))).IsEqualTo((5, 3));
+        await Assert.That(RedisProtocol.ReadAck(RedisProtocol.WriteAck(6))).IsEqualTo((6, 1));
     }
 }

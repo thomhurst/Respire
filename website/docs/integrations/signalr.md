@@ -154,9 +154,11 @@ path, where each new connection joins the group.
 excluded users. With an empty exclusion list it is an ordinary group send.
 
 Each operation takes one broadcast to every server of the hub, and each server acknowledges a
-membership change. In regular Cluster pub/sub, where `PUBLISH` counts only node-local receivers,
-the caller also counts subscribers on every node to learn how many acknowledgements to wait for.
-Sharded pub/sub needs no extra query.
+membership change. The caller waits for as many acknowledgements as the broadcast reached, which
+needs an exact receiver count. Standalone and sharded pub/sub report one. Regular Cluster
+pub/sub counts only node-local receivers, so on Cluster, `AddUserToGroupAsync` and
+`RemoveUserFromGroupAsync` need `UseShardedPubSub` and otherwise throw `NotSupportedException`.
+`SendGroupExceptUsersAsync` works in every mode.
 
 Every server must run a Respire backplane that supports these operations:
 

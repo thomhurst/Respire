@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 
 namespace Respire.SignalR.Internal;
@@ -51,32 +52,35 @@ internal sealed class RespirePubSub : IAsyncDisposable
         return _client.PublishAsync(Channel(channel), payload, token);
     }
 
-    /// <summary>Publishes and returns the number of subscribers across the deployment.</summary>
-    /// <remarks>Where PUBLISH counts only node-local receivers, the count is the sum of every node's
-    /// subscribers after publishing. A subscriber that joins between the two is counted but did not receive.</remarks>
-    internal async ValueTask<long> PublishCountingAllAsync(string channel, byte[] payload, CancellationToken token)
+    // Managers that share a client share its Redis subscription to a channel, which Redis counts once.
+    // Keyed by client, then by the channel's physical identity.
+    private static readonly ConditionalWeakTable<RespireClient, ConcurrentDictionary<string, int>> LocalSubscribers = new();
+
+    /// <summary>Records that this manager subscribes to <paramref name="channel"/> on the shared client.</summary>
+    internal void AddLocalSubscriber(string channel)
+        => LocalSubscribers.GetOrCreateValue(_client).AddOrUpdate(PhysicalName(channel), 1, static (_, count) => count + 1);
+
+    internal void RemoveLocalSubscriber(string channel)
     {
-        long receivers = await PublishAsync(channel, payload, token).ConfigureAwait(false);
+        var counts = LocalSubscribers.GetOrCreateValue(_client);
+        var key = PhysicalName(channel);
 
-        if (ReceiverCountIsGlobal)
+        while (counts.TryGetValue(key, out var count))
         {
-            return receivers;
-        }
-
-        var nodes = await _client.Server.PubSubSubscriberCountsOnAllNodesAsync(
-            [_client.ResolveChannel(_options.ChannelPrefix + channel)], sharded: false, token).ConfigureAwait(false);
-        receivers = 0;
-
-        foreach (var node in nodes)
-        {
-            foreach (var count in node.Value)
+            if (count <= 1 ? counts.TryRemove(KeyValuePair.Create(key, count)) : counts.TryUpdate(key, count - 1, count))
             {
-                receivers += count.Subscribers;
+                return;
             }
         }
-
-        return receivers;
     }
+
+    /// <summary>Returns how many managers share this client's subscription to <paramref name="channel"/>.</summary>
+    internal int CountLocalSubscribers(string channel)
+        => LocalSubscribers.TryGetValue(_client, out var counts) && counts.TryGetValue(PhysicalName(channel), out var count)
+            ? Math.Max(count, 1) : 1;
+
+    private string PhysicalName(string channel)
+        => (_options.UseShardedPubSub ? "sharded:" : "classic:") + _options.ChannelPrefix + channel;
 
     internal async Task<ChannelSubscription> SubscribeAsync(string channel)
     {

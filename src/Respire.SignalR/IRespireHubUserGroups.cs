@@ -5,7 +5,9 @@ namespace Respire.SignalR;
 /// <summary>Manages and messages this hub's groups by user ID across every backplane server.</summary>
 /// <remarks>Every server applies each operation to its own connections, so the caller needs no
 /// connection IDs. Every server must run a Respire backplane that supports these operations;
-/// connections on Microsoft or older Respire servers are not affected.</remarks>
+/// connections on Microsoft or older Respire servers are not affected. On Cluster, the membership
+/// changes need <see cref="RespireSignalROptions.UseShardedPubSub"/> and otherwise throw
+/// <see cref="NotSupportedException"/>.</remarks>
 public interface IRespireHubUserGroups<THub> where THub : Hub
 {
     /// <summary>Adds every current connection of the user, on every server, to the group.</summary>
