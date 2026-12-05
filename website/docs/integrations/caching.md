@@ -410,6 +410,8 @@ EVALSHA EVAL SET UNLINK HSET HMGET PTTL PEXPIRE PERSIST EXISTS
 
 | Feature | Additional commands |
 | --- | --- |
+| Reads with `DisableSlidingExpiration` enabled | `HGET` |
+| RESP3 client-side caching | `HELLO` and `CLIENT TRACKING`. Also allow `CLIENT CACHING` for `OptIn` reads and `OptOut` bypass reads. |
 | Timeout- or cancellation-safe operations | `CLIENT ID`, `CLIENT KILL` |
 | Correct an extended sliding TTL after a delayed read crosses the absolute deadline | `PEXPIRETIME` (Redis 7+) |
 | HybridCache coherence | `HEXISTS`, `CLIENT TRACKING`, `CLIENT CACHING` (OPTIN), plus RESP3 handshake commands |
