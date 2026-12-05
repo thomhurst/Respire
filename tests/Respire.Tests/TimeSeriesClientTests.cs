@@ -276,11 +276,40 @@ public class TimeSeriesClientTests
         await Assert.That(series[0].Key).IsEqualTo("a");
         await Assert.That(series[0].Labels["room"]).IsEqualTo("1");
         await Assert.That(series[0].Samples).IsEquivalentTo([new RespireTimeSeriesSample(7, 1.5)]);
+        await Assert.That(series[1].Labels).IsEmpty();
         await Assert.That(series[1].Samples).IsEmpty();
         await Assert.That(Sent(server)).IsEqualTo(
             "TS.MGET LATEST WITHLABELS FILTER room=1 kind!= | TS.MGET SELECTED_LABELS room kind FILTER room=1");
         await Assert.That(async () => await timeSeries.MultiGetAsync(["room=1"], withLabels: true, selectedLabels: ["room"]))
             .Throws<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments("*1\r\n*3\r\n$1\r\nk\r\n:1\r\n*0\r\n")]
+    [Arguments("*1\r\n*3\r\n+k\r\n*1\r\n*1\r\n+room\r\n*0\r\n")]
+    [Arguments("*1\r\n*3\r\n+k\r\n*1\r\n*2\r\n$-1\r\n+one\r\n*0\r\n")]
+    [Arguments("*1\r\n*3\r\n+k\r\n*1\r\n*2\r\n+room\r\n:1\r\n*0\r\n")]
+    [Arguments("%1\r\n+k\r\n*2\r\n%1\r\n:1\r\n+one\r\n*0\r\n")]
+    [Arguments("%1\r\n+k\r\n*2\r\n%1\r\n+room\r\n*0\r\n*0\r\n")]
+    public async Task MultiGet_RejectsMalformedLabels(string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var exception = await Assert.That(async () => await client.TimeSeries.MultiGetAsync(["room=1"], withLabels: true))
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).IsEqualTo("Unexpected RedisTimeSeries reply shape.");
+    }
+
+    [Test]
+    public async Task MultiGet_PreservesResp2NullLabelValue()
+    {
+        await using var server = new FakeRespServer(Frame("*1\r\n*3\r\n+k\r\n*1\r\n*2\r\n+room\r\n$-1\r\n*0\r\n"));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var series = await client.TimeSeries.MultiGetAsync(["kind=1"], selectedLabels: ["room"]);
+
+        await Assert.That(series.Single().Labels["room"]).IsNull();
     }
 
     [Test]
@@ -332,6 +361,7 @@ public class TimeSeriesClientTests
 
         await Assert.That(aggregated.Single().Samples)
             .IsEquivalentTo([new RespireTimeSeriesSample(0, 2.5), new RespireTimeSeriesSample(10, 5.5)]);
+        await Assert.That(aggregated.Single().Labels).IsEmpty();
         await Assert.That(grouped.Single().Key).IsEqualTo("room=1");
         await Assert.That(grouped.Single().Samples).IsEquivalentTo([new RespireTimeSeriesSample(1, 5.5)]);
         await Assert.That(Sent(server)).IsEqualTo(
@@ -497,6 +527,38 @@ public class TimeSeriesClientTests
         await Assert.That(info.Rules.Select(static rule => (rule.DestinationKey.ToString(), rule.BucketDurationMilliseconds, rule.Aggregation, rule.AlignTimestamp)))
             .IsEquivalentTo([("dest", 60L, "std.p", 0L)]);
         await Assert.That(info.IgnoreMaxValueDifference).IsEqualTo(1.5);
+    }
+
+    [Test]
+    [Arguments("*2\r\n+labels\r\n:1\r\n")]
+    [Arguments("*2\r\n+rules\r\n:1\r\n")]
+    [Arguments("%1\r\n+labels\r\n~0\r\n")]
+    [Arguments("%1\r\n+rules\r\n~0\r\n")]
+    [Arguments("*2\r\n+labels\r\n*1\r\n%1\r\n+room\r\n+1\r\n")]
+    [Arguments("*2\r\n+rules\r\n*1\r\n~3\r\n+dest\r\n:10\r\n+avg\r\n")]
+    [Arguments("%1\r\n+rules\r\n%1\r\n+dest\r\n~2\r\n:10\r\n+avg\r\n")]
+    public async Task Info_RejectsMalformedLabelsAndRules(string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var exception = await Assert.That(async () => await client.TimeSeries.GetInfoAsync("series"))
+            .Throws<InvalidOperationException>();
+        await Assert.That(exception!.Message).IsEqualTo("Unexpected RedisTimeSeries reply shape.");
+    }
+
+    [Test]
+    [Arguments("*4\r\n+labels\r\n*0\r\n+rules\r\n*0\r\n")]
+    [Arguments("%2\r\n+labels\r\n%0\r\n+rules\r\n%0\r\n")]
+    public async Task Info_PreservesEmptyLabelsAndRules(string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var info = await client.TimeSeries.GetInfoAsync("series");
+
+        await Assert.That(info.Labels).IsEmpty();
+        await Assert.That(info.Rules).IsEmpty();
     }
 
     [Test]

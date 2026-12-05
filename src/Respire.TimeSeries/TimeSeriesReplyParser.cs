@@ -217,13 +217,18 @@ internal static class TimeSeriesReplyParser
 
     private static Dictionary<string, string?> ParseLabels(RespireResult labels)
     {
+        if (labels.Type is not (RespireDataType.Array or RespireDataType.Map))
+        {
+            throw UnexpectedReply();
+        }
+
         var result = new Dictionary<string, string?>(StringComparer.Ordinal);
 
         if (labels.Type == RespireDataType.Map)
         {
             for (var index = 0; index + 1 < labels.Count; index += 2)
             {
-                result[labels[index].AsString()] = ReadLabelValue(labels[index + 1]);
+                AddLabel(labels[index], labels[index + 1]);
             }
 
             return result;
@@ -231,18 +236,31 @@ internal static class TimeSeriesReplyParser
 
         foreach (var pair in labels)
         {
-            if (pair.Count != 2)
+            if (pair.Type != RespireDataType.Array || pair.Count != 2)
             {
                 throw UnexpectedReply();
             }
 
-            result[pair[0].AsString()] = ReadLabelValue(pair[1]);
+            AddLabel(pair[0], pair[1]);
         }
 
         return result;
+
+        void AddLabel(RespireResult name, RespireResult value)
+        {
+            result[ReadLabelString(name)] = value.IsNull ? null : ReadLabelString(value);
+        }
     }
 
-    private static string? ReadLabelValue(RespireResult value) => value.IsNull ? null : value.AsString();
+    private static string ReadLabelString(RespireResult value)
+    {
+        if (value.Type is not (RespireDataType.BulkString or RespireDataType.SimpleString or RespireDataType.VerbatimString))
+        {
+            throw UnexpectedReply();
+        }
+
+        return value.AsString();
+    }
 
     private static IReadOnlyList<RespireTimeSeriesSample> ParseSeriesSamples(RespireResult samples, bool latestSample)
         => latestSample ? ParseLatestSample(samples) : ParseSampleList(samples);
@@ -302,6 +320,11 @@ internal static class TimeSeriesReplyParser
         }
 
         // RESP2: [destination, bucketDuration, aggregator, alignment] per rule.
+        if (rules.Type != RespireDataType.Array)
+        {
+            throw UnexpectedReply();
+        }
+
         var parsed = new RespireTimeSeriesRule[rules.Count];
 
         for (var index = 0; index < parsed.Length; index++)
@@ -321,7 +344,7 @@ internal static class TimeSeriesReplyParser
 
     private static RespireTimeSeriesRule ParseRule(RespireResult destination, RespireResult fields, KeyPrefix? prefix, int offset)
     {
-        if (fields.Count < offset + 2)
+        if (fields.Type != RespireDataType.Array || fields.Count < offset + 2)
         {
             throw UnexpectedReply();
         }
