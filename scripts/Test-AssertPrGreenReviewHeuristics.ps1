@@ -1363,7 +1363,7 @@ if ($recoveryReason -notlike '*workflow_dispatch with pr_number*') {
 }
 
 $reviewRequirementCases = @(
-    @{ Name = 'no Claude job'; Checks = @(@{ name = 'build'; conclusion = 'SUCCESS' }); Required = $false },
+    @{ Name = 'missing Claude job requires a manual review'; Checks = @(@{ name = 'build'; conclusion = 'SUCCESS' }); Required = $true },
     @{ Name = 'skipped dependency review'; Checks = @(@{ name = 'claude-review'; conclusion = 'SKIPPED' }); Required = $false },
     @{ Name = 'successful review'; Checks = @(@{ name = 'claude-review'; conclusion = 'SUCCESS' }); Required = $true },
     @{ Name = 'neutral review'; Checks = @(@{ name = 'claude-review'; conclusion = 'NEUTRAL' }); Required = $true },

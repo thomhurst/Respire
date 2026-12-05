@@ -1052,8 +1052,8 @@ jobs:
   ci-passed:
     # The only required status check (the `Main` ruleset requires `CI Passed`), so native
     # auto-merge merges as soon as this passes. It needs every other pull request job here,
-    # and on pull requests it also waits for every other workflow run on the head and fails
-    # if any failed (scripts/workflows/PrWorkflowGate.py).
+    # and on pull requests it also requires the other CI workflows to pass.
+    # Agents check Claude review separately (scripts/workflows/PrWorkflowGate.py).
     # The name is an expression on purpose. A job skipped by `if:` still reports a fixed
     # name as a skipped check, and a skipped check satisfies a required check; with an
     # expression name the skipped draft run reports the expression text instead, so a
@@ -1082,7 +1082,7 @@ jobs:
           sparse-checkout: scripts/workflows
           persist-credentials: false
 
-      - name: Wait for the other pull request workflows on this head
+      - name: Wait for the other pull request CI workflows on this head
         if: github.event_name == 'pull_request'
         env:
           GITHUB_TOKEN: ${{ github.token }}

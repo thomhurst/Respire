@@ -5,14 +5,12 @@
 #
 #   1. captures the PR head
 #   2. runs  Assert-PrGreen.ps1 -ForAutoMerge -ExpectedHead <head>  and stops on any
-#      denial: a draft, conflicts, a failed check, a `claude-review` check that is
-#      missing or still running, an unresolved thread, or a current-head Claude review
-#      that is neither CLEAR nor disposed
+#      denial: a draft, conflicts, a failed check, a running review check, an
+#      unresolved thread, or a missing or unanswered required Claude review
 #   3. arms  gh pr merge --auto --squash --match-head-commit <head>
 #
 # GitHub then merges once the `Main` ruleset's required `CI Passed` check passes. That
-# check is the ci.yml aggregator: it needs every ci.yml job and waits for every other
-# pull_request workflow run on the head, so a failure anywhere keeps the PR open.
+# check aggregates ci.yml jobs and the other applicable pull request CI workflows.
 # A later push to the PR disarms auto-merge (the `disarm-auto-merge` job in
 # claude-code-review.yml), so each new head needs its own review and a new call here.
 #

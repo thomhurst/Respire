@@ -4,7 +4,7 @@ function Test-ClaudeReviewRequired {
     param([AllowNull()]$Checks, [AllowNull()][string]$AuthorLogin)
 
     $reviews = @($Checks | Where-Object { $_.name -eq 'claude-review' })
-    if ($reviews.Count -eq 0) { return $false }
+    if ($reviews.Count -eq 0) { return $true }
 
     # GitHub CLI represents bot authors as app/name; webhook logins use [bot].
     # Branch names are author-controlled and must never grant an exemption.
@@ -16,8 +16,7 @@ function Test-ClaudeReviewSkipped {
     [CmdletBinding()]
     param([AllowNull()]$Checks, [AllowNull()][string]$AuthorLogin)
 
-    return @($Checks | Where-Object { $_.name -eq 'claude-review' }).Count -gt 0 -and
-        -not (Test-ClaudeReviewRequired -Checks $Checks -AuthorLogin $AuthorLogin)
+    return -not (Test-ClaudeReviewRequired -Checks $Checks -AuthorLogin $AuthorLogin)
 }
 
 function ConvertTo-UtcDateTimeOffset {
