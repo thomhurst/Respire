@@ -20,7 +20,7 @@ jobs:
     timeout-minutes: 45
     services:
       redis:
-        image: mirror.gcr.io/library/redis:8.10@sha256:f8d68ef4b8a16e1b165c511f2a638c20108fd62270d23330dc1cf6d98e397bb2
+        image: mirror.gcr.io/library/redis:8.12@sha256:b80ef1faddf9f0770ea4ee3da03b9d826dc3e566d541a5ae6c833acf80307212
         ports:
           - 6379:6379
         options: >-
