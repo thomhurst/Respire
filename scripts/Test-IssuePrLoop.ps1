@@ -1,0 +1,66 @@
+#!/usr/bin/env pwsh
+$ErrorActionPreference = 'Stop'
+$errors = $null
+$ast = [Management.Automation.Language.Parser]::ParseFile(
+    (Join-Path $PSScriptRoot 'Start-IssuePrLoop.ps1'), [ref]$null, [ref]$errors)
+if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
+
+# Exercise a PR that changes between the list query and the Redis claim.
+foreach ($definition in $ast.EndBlock.Statements) {
+    if ($definition -is [Management.Automation.Language.FunctionDefinitionAst]) {
+        . ([scriptblock]::Create($definition.Extent.Text))
+    }
+}
+$surveyStats = @{}
+$runCompleted = @{}
+$script:promoted = [Collections.Generic.HashSet[int]]::new()
+$script:lockCalls = @()
+$script:item = New-Candidate 'pr' 7 2 'open' $false ''
+function Get-Candidates { $script:item }
+function Get-Deferrals { @{} }
+function Get-ReferenceStates { @{} }
+function Get-CurrentFingerprint { $script:fresh }
+function Get-DeferralNote {}
+function Invoke-Locks($Arguments) {
+    $script:lockCalls += $Arguments[0]
+    @{ ExitCode = 0; Output = '' }
+}
+$script:fresh = 'merged'
+if ($null -ne (Select-Item) -or ($script:lockCalls -join ',') -ne 'acquire,release') {
+    throw 'A PR changed under its claim. Release it before dispatch.'
+}
+$script:fresh = 'open'
+if ((Select-Item).Number -ne 7) { throw 'An unchanged PR must still dispatch.' }
+
+$pr = [pscustomobject]@{
+    number = 7; state = 'OPEN'; headRefOid = 'head'; mergeable = 'MERGEABLE'
+    mergeStateStatus = 'CLEAN'; autoMergeRequest = $null; isDraft = $false
+    author = @{ login = 'author' }; statusCheckRollup = @(); labels = @(); comments = @(); reviews = @()
+}
+$open = Get-PrFingerprint $pr
+$pr.state = 'MERGED'
+if ($open -eq (Get-PrFingerprint $pr)) { throw 'Closing the PR must invalidate its assignment.' }
+$pr.state = 'OPEN'
+$pr.autoMergeRequest = @{ enabledAt = '2026-10-01' }
+if ($open -eq (Get-PrFingerprint $pr)) { throw 'Arming auto-merge must invalidate its assignment.' }
+
+$pr.statusCheckRollup = @([pscustomobject]@{ name = 'ci'; status = 'IN_PROGRESS' })
+$review = Get-PrFingerprint $pr -ReviewWait
+$pr.statusCheckRollup = @([pscustomobject]@{ name = 'ci'; conclusion = 'SUCCESS' })
+if ($review -ne (Get-PrFingerprint $pr -ReviewWait)) { throw 'Passing checks must not wake a review wait.' }
+$pr.statusCheckRollup[0].conclusion = 'FAILURE'
+if ($review -eq (Get-PrFingerprint $pr -ReviewWait)) { throw 'A failed check must wake a review wait.' }
+
+$stopFile = New-TemporaryFile
+try {
+    $requestTime = $stopFile.LastWriteTimeUtc
+    if (-not (Test-StopRequested $stopFile $requestTime.AddMinutes(-1))) { throw 'An active worker missed the stop request.' }
+    if (Test-StopRequested $stopFile $requestTime.AddMinutes(1)) { throw 'A new worker consumed an old stop request.' }
+}
+finally { Remove-Item -LiteralPath $stopFile }
+
+if (((Get-ReasonReferences 'blocked by #12; run #45983690868' 7) -join ',') -ne '12') {
+    throw 'Workflow run IDs must not become issue references.'
+}
+
+Write-Host 'Issue/PR loop dispatch tests passed.'

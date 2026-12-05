@@ -88,12 +88,12 @@ $fixtureIssues += @($bot, $assigned, $parent, $blocked, $claimed, $hasPr)
 Assert-QueueCount 'Five eligible issues among excluded issues' 5
 
 $MaxOpenPrs = 1
-$fixturePrs = '[{"number":99,"isDraft":true,"labels":[],"statusCheckRollup":[]}]'
+$fixturePrs = '[{"number":99,"state":"OPEN","isDraft":true,"labels":[],"statusCheckRollup":[]}]'
 Assert-QueueCount 'Open PR limit reached' 5 0
 
 $MaxOpenPrs = 15
 $fixtureIssues = @()
-$fixturePrs = '[{"number":99,"isDraft":true,"labels":[{"name":"on-hold"}],"statusCheckRollup":[]}]'
+$fixturePrs = '[{"number":99,"state":"OPEN","isDraft":true,"labels":[{"name":"on-hold"}],"statusCheckRollup":[]}]'
 
 $script:lastIssues = $null
 if ($null -ne (Get-TriageItem) -or $null -ne (Get-DiscoveryItem)) {

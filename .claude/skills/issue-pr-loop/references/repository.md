@@ -20,7 +20,7 @@ Use the platform's command below for every lock verb in the shared skill. Use th
 - Unix uses `sh "$repo/scripts/Invoke-AgentLocks.sh" <verb> ...`. The launcher creates a private PowerShell startup cache for the command and removes it on exit.
 - Windows uses `pwsh -NoProfile -File "$repo/scripts/AgentLocks.ps1" <verb> ...`.
 
-Lock owner variable: `RESPIRE_AGENT_LOCK_OWNER_ID` (read by `scripts/AgentLocks.ps1` after `-OwnerId`, before `CODEX_THREAD_ID`).
+Lock owner variable: `RESPIRE_AGENT_LOCK_OWNER_ID` (read by `scripts/AgentLocks.ps1` after `-OwnerId`, before `CODEX_THREAD_ID` and `CLAUDE_CODE_SESSION_ID`).
 
 ## Owner-reserved decisions
 
