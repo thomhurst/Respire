@@ -97,9 +97,7 @@ public class ValkeyClusterScanCommandTests
         await Assert.That(Scans(cluster.Second)).IsEmpty();
         await Assert.That(cluster.First.ReceivedCommands.Contains("GET " + tag + "read")).IsTrue();
         await Assert.That(cluster.Replica.ConnectionAccepted.IsCompleted).IsFalse();
-        // Primary-view batches retain their existing conservative invalidation policy.
-        await Assert.That(client.ClientSideCache.Count)
-            .IsEqualTo(includeWrite || policy == RespireReadFrom.Primary ? 0 : 1);
+        await Assert.That(client.ClientSideCache.Count).IsEqualTo(1);
     }
 
     [Test]

@@ -132,12 +132,12 @@ public sealed partial class RespireClient
         ObjectDisposedException.ThrowIf(core.Disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
         var cache = core.ClientCache;
-        var mutationFence = cache is null ? default : cache.BeginUnknownMutation();
+        var wireKey = Key(in key);
+        var mutationFence = cache is null ? default : cache.BeginKeyMutation(wireKey.AsKey().Snapshot());
         var responseOwnsFence = false;
 
         try
         {
-            var wireKey = Key(in key);
             int? slot = wireKey.TryGetClusterSlot(out var keySlot) ? keySlot : null;
             RespireConnection connection;
 

@@ -62,8 +62,7 @@ public sealed class RespireScript
         get;
     }
 
-    // Audited to touch only KEYS, so the client-side cache fences those keys instead of
-    // flushing every entry. User scripts can reach any key and never set this.
+    // The caller promises that mutations are bounded by KEYS.
     internal bool AccessesOnlyDeclaredKeys
     {
         get;
@@ -113,6 +112,14 @@ public sealed class RespireScript
     /// <summary>Creates a reusable script. Read-only execution requires Redis 7 or later.</summary>
     public static RespireScript Create(string source, bool readOnly)
         => Create(source, readOnly, cacheReadOnly: readOnly);
+
+    /// <summary>Creates a reusable script with an explicit key-access contract.</summary>
+    /// <param name="source">Lua script source.</param>
+    /// <param name="readOnly">Run with Redis read-only script commands (Redis 7 or later).</param>
+    /// <param name="accessesOnlyDeclaredKeys">True when all keys the script can affect, including indirect
+    /// writes, appear in KEYS. An incorrect declaration can leave stale entries in the client-side cache.</param>
+    public static RespireScript Create(string source, bool readOnly, bool accessesOnlyDeclaredKeys)
+        => Create(source, readOnly, cacheReadOnly: readOnly, accessesOnlyDeclaredKeys);
 
     internal static RespireScript CreateWithEffectsReplication(string source, bool accessesOnlyDeclaredKeys = false)
         => Create(EffectsReplicationPrelude + source, readOnly: false, cacheReadOnly: false, accessesOnlyDeclaredKeys);

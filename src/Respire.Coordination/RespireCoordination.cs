@@ -64,14 +64,14 @@ public sealed class RespireCoordination
         if redis.call('EXISTS', KEYS[1]) == 1 then return redis.error_reply('ERR latch already exists; use reset') end
         redis.call('HSET', KEYS[1], 'generation', ARGV[1], 'remaining', ARGV[2], 'channel', ARGV[3])
         return 1
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript ResetCountdownLatch = RespireScript.Create("""
         local oldChannel = redis.call('HGET', KEYS[1], 'channel')
         if oldChannel then redis.call('PUBLISH', oldChannel, ARGV[1]) end
         redis.call('HSET', KEYS[1], 'generation', ARGV[1], 'remaining', ARGV[2], 'channel', ARGV[3])
         return 1
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript CountDownLatch = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], 'generation') ~= ARGV[1] then return '-1' end
@@ -87,7 +87,7 @@ public sealed class RespireCoordination
         if remaining == '1' then redis.call('PUBLISH', ARGV[2], ARGV[1]) end
         redis.call('HINCRBY', KEYS[1], 'remaining', -1)
         return redis.call('HGET', KEYS[1], 'remaining')
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     private const string ReadCountdownLatchSource = """
         if redis.call('EXISTS', KEYS[1]) == 0 then return {'0', '', '', ''} end
@@ -143,15 +143,9 @@ public sealed class RespireCoordination
             : _client.Scripts.ExecuteLeaseAsync(script, [key], args, cancellationToken);
 
     internal ValueTask<RespireResult> ExecuteRateLimitAcquisitionAsync(
-        RespireScript script, RespireKey key, RespireValue[] args, bool composite, CancellationToken cancellationToken)
+        RespireScript script, RespireKey key, RespireValue[] args, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-
-        if (composite)
-        {
-            var submission = cancellationToken.CanBeCanceled ? new ScriptSubmission(cancellationToken) : null;
-            return ExecuteCompositeRateLimitAsync(script, key, args, submission);
-        }
 
         if (cancellationToken.CanBeCanceled && _client is RespireClient concrete)
         {
@@ -164,9 +158,8 @@ public sealed class RespireCoordination
         return ExecuteRateLimitScriptAsync(script, key, args, CancellationToken.None);
     }
 
-    // Send EVAL directly even on a cold server, preserving the batch command's prefix,
-    // Cluster routing and mutation metadata without admitting an internal pipeline.
-    internal async ValueTask<RespireResult> ExecuteCompositeRateLimitAsync(
+    // A settings migration needs the acceptance boundary of its mutating command.
+    internal async ValueTask<RespireResult> ExecuteRateLimitMigrationAsync(
         RespireScript script, RespireKey key, RespireValue[] args, ScriptSubmission? submission)
     {
         if (_client is RespireClient concrete
@@ -175,7 +168,7 @@ public sealed class RespireCoordination
         {
             var tail = concrete.BuildScriptTail([key], args);
             return await concrete.ConvertResponseUnhookedAsync(script.EvalOperation,
-                new BatchScriptCommand(script.EvalVerb, script.Source, tail, 1, script.RetryCategory, submission),
+                new BatchScriptCommand(script.EvalVerb, script.Source, tail, 1, script.RetryCategory, submission, script),
                 submission?.CancellationToken ?? CancellationToken.None, concrete,
                 static (RespireClient client, in Respire.Protocol.RespValue value) =>
                     RespireResult.CreateOwned(in value, client.Core.Options.Serializer)).ConfigureAwait(false);
@@ -305,7 +298,7 @@ public sealed class RespireCoordination
         local fence = redis.call('GET', KEYS[2])
         redis.call('SET', KEYS[1], ARGV[1], 'NX', 'PX', ARGV[2])
         return fence
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     internal const string ReaderRole = "R:";
     internal const string WriterRole = "W:";
@@ -347,7 +340,7 @@ public sealed class RespireCoordination
             return redis.error_reply(refreshError)
         end
         return added
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript RenewReadWriteLock = RespireScript.CreateWithEffectsReplication(ReadWritePrelude + """
         local member = ARGV[2] .. ARGV[1]
@@ -355,18 +348,18 @@ public sealed class RespireCoordination
         redis.call('ZADD', KEYS[1], 'XX', deadlineNow + tonumber(ARGV[3]), member)
         refreshExpiry()
         return 1
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript ReleaseReadWriteLock = RespireScript.CreateWithEffectsReplication(ReadWritePrelude + """
         local removed = redis.call('ZREM', KEYS[1], ARGV[2] .. ARGV[1])
         refreshExpiry()
         return removed
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     internal static readonly RespireScript VerifyReadWriteLock = RespireScript.CreateWithEffectsReplication(ReadWritePrelude + """
         if redis.call('ZSCORE', KEYS[1], ARGV[2] .. ARGV[1]) then return 1 end
         return 0
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript AcquireHashFieldLease = RespireScript.Create("""
         local capability = redis.pcall('HPTTL', KEYS[1], 'FIELDS', 1, ARGV[1])
@@ -393,7 +386,7 @@ public sealed class RespireCoordination
             return redis.error_reply('ERR coordination lease expiry could not be applied')
         end
         return 1
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript RenewHashFieldLease = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
@@ -402,7 +395,7 @@ public sealed class RespireCoordination
             return redis.error_reply(expiry.err)
         end
         return expiry[1] == 1 and 1 or 0
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript VerifyHashFieldLease = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
@@ -419,7 +412,7 @@ public sealed class RespireCoordination
     private static readonly RespireScript ReleaseHashFieldLease = RespireScript.Create("""
         if redis.call('HGET', KEYS[1], ARGV[1]) ~= ARGV[2] then return 0 end
         return redis.call('HDEL', KEYS[1], ARGV[1])
-        """);
+        """, readOnly: false, accessesOnlyDeclaredKeys: true);
 
     /// <summary>Immediately tries to acquire a lease with a new fencing token; contention returns an unacquired attempt.</summary>
     /// <param name="key">The lease key, before the client's prefix.</param>

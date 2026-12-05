@@ -147,7 +147,7 @@ internal sealed partial class RedisRateLimiter
                 submission = cancellationToken.CanBeCanceled
                     ? new ScriptSubmission(cancellationToken, completeAfterAcceptance: true) : null;
                 migrationStarted = true;
-                using var result = await _coordination.ExecuteCompositeRateLimitAsync(
+                using var result = await _coordination.ExecuteRateLimitMigrationAsync(
                     UpdateScript, _key, args, submission).ConfigureAwait(false);
 
                 if (result.AsInteger() != 1)
@@ -350,5 +350,5 @@ internal sealed partial class RedisRateLimiter
         end
         redis.call('PEXPIRE', KEYS[1], string.format('%.0f', expiry))
         return 1
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 }

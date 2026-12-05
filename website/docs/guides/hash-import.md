@@ -71,7 +71,7 @@ Console.WriteLine(imported.Result);
 
 ## Ownership, routing, and failures
 
-Names, fields, keys, and values accept binary arguments. The session copies their bytes before sending or queuing, so you can reuse buffers after the call. Key prefixes apply only to imported keys, not to fieldset names or fields. With [client-side caching](../fundamentals/client-side-caching.md), imports invalidate the affected key, and batch or transaction execution flushes the local cache.
+Names, fields, keys, and values accept binary arguments. The session copies their bytes before sending or queuing, so you can reuse buffers after the call. Key prefixes apply only to imported keys, not to fieldset names or fields. With [client-side caching](../fundamentals/client-side-caching.md), imports invalidate the affected key, including when queued in a batch or transaction. Commands with unknown affected keys clear the local cache.
 
 For Redis Cluster, pass a routing key when opening the session:
 

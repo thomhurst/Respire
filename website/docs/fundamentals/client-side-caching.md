@@ -77,9 +77,14 @@ While caching is enabled, `HELLO`, `RESET`, `SELECT`, `CLIENT CACHING`, and `CLI
 throw `NotSupportedException`, because they would break coherence.
 
 Writes evict the keys they change before they are sent, and reads that overlap a write are not
-cached. When Respire cannot name the affected keys, it flushes the whole local cache. This applies
-to unknown raw commands, scripts, cluster-wide mutations, blocking commands, batches, transactions,
-and time-series writes that can update compaction destinations.
+cached. Batches and transactions evict the union of their commands' mutation keys. A read-only
+queue preserves cached entries. Native locks evict their lock key. The same rules apply to writes
+through a `WithoutClientCache()` view.
+
+When Respire cannot name every affected key, it flushes the whole local cache. Examples include
+unknown raw commands, cluster-wide mutations, and time-series writes that can update compaction
+destinations. Scripts use this fallback unless they are read-only or declare that every key they
+can affect appears in `KEYS`. See [scripting](../guides/scripting.md).
 
 ## Options
 

@@ -29,6 +29,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     private readonly RespireConnection? _watchConnection;
     private readonly WriteBuffer _buffer = new(1024);
     private readonly List<TxOp> _ops = [];
+    private ClientSideCacheCoordinator.QueuedMutations _mutations;
     private int _clusterSlot;
     private bool _hasClusterSlot;
     // A queued cursor continuation is server-local, so a retired generation cannot replay it elsewhere.
@@ -400,10 +401,9 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 return true;
             }
 
-            // MULTI/EXEC bypasses the regular send path and can contain arbitrary mutations.
             if (_ops.Count != 0 && core.ClientCache is { } cache)
             {
-                mutationFence = cache.BeginUnknownMutation();
+                mutationFence = _mutations.Begin(cache, requireAdmission: true);
             }
 
             RespValue result;
@@ -1276,9 +1276,12 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 ValidateClusterSlot(slot);
             }
 
+            var mutation = _client.Core.ClientCache is null ? default
+                : ClientSideCacheCoordinator.ClassifyMutation(operation, in command);
             var writer = new RespWriter(_buffer, command.GetWriteSizeHint());
             command.Write(ref writer);
             writer.Complete();
+            _mutations.Add(mutation);
         }
         catch
         {

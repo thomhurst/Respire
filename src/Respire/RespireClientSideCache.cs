@@ -948,6 +948,10 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
     internal MutationFence BeforeCommand<TCommand>(string operation, in TCommand command, bool blocking = false)
         where TCommand : struct, IRespCommand
+        => ClassifyMutation(operation, in command, blocking).Begin(this);
+
+    internal static MutationScope ClassifyMutation<TCommand>(string operation, in TCommand command, bool blocking = false)
+        where TCommand : struct, IRespCommand
     {
         var metadata = command.GetClientCacheMetadata(operation);
 
@@ -964,7 +968,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         if (mutationKind == RawCommandKeyLayouts.MutationKind.IndirectKeys)
         {
-            return BeginUnknownMutation();
+            return MutationScope.All;
         }
 
         var mutation = command.GetCacheMutation(operation);
@@ -974,11 +978,16 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             return default;
         }
 
+        if (command is BatchScriptCommand { AccessesOnlyDeclaredKeys: true } script)
+        {
+            return MutationScope.FromScriptKeys(script.MutatedKeys);
+        }
+
         // An indefinite consumer-group wait must not suppress unrelated reads for its
         // lifetime. Preserve the conservative admission/completion flushes instead.
         if (blocking && operation == "XREADGROUP")
         {
-            return BeginMutation(MutationFenceKind.FlushOnly, default, null);
+            return new(MutationFenceKind.FlushOnly);
         }
 
         if (mutation == RespireCacheMutation.SingleKey
@@ -987,13 +996,13 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             && singleKeyLayout.Count == 1 && singleKeyLayout.Extra < 0)
         {
             var key = singleKeyArguments.GetArgument(singleKeyLayout.Start).AsKey().Snapshot();
-            return BeginKeyMutation(key);
+            return new(MutationFenceKind.Key, key);
         }
 
         if (mutation == RespireCacheMutation.SingleKey && command.TryGetPrimaryKey(out var primaryKey))
         {
             var key = primaryKey.AsKey().Snapshot();
-            return BeginKeyMutation(key);
+            return new(MutationFenceKind.Key, key);
         }
 
         if (mutation == RespireCacheMutation.Mutation
@@ -1001,7 +1010,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             && command.TryGetPrimaryKey(out primaryKey))
         {
             var key = primaryKey.AsKey().Snapshot();
-            return BeginKeyMutation(key);
+            return new(MutationFenceKind.Key, key);
         }
 
         if (mutation == RespireCacheMutation.Mutation
@@ -1010,7 +1019,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             && destinationLayout.Extra >= 0)
         {
             var destination = destinationArguments.GetArgument(destinationLayout.Extra).AsKey().Snapshot();
-            return BeginKeyMutation(destination);
+            return new(MutationFenceKind.Key, destination);
         }
 
         if (mutation is RespireCacheMutation.MultiKey or RespireCacheMutation.Mutation
@@ -1020,14 +1029,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             if (mutation == RespireCacheMutation.MultiKey || layout.Count != 1 || layout.Extra >= 0)
             {
-                return BeginMultiKeyMutation(in arguments, layout);
+                return ClassifyMultiKeyMutation(in arguments, layout);
             }
 
             var key = arguments.GetArgument(layout.Start).AsKey().Snapshot();
-            return BeginKeyMutation(key);
+            return new(MutationFenceKind.Key, key);
         }
 
-        return BeginUnknownMutation();
+        return MutationScope.All;
     }
 
     internal MutationFence BeginUnknownMutation()
@@ -1074,20 +1083,20 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     // Below this many keys a linear scan beats hashing; above it a set keeps fencing linear.
     private const int LinearDeduplicationLimit = 8;
 
-    private MutationFence BeginMultiKeyMutation(
+    private static MutationScope ClassifyMultiKeyMutation(
         in ClientCacheCommandKey arguments, RawCommandKeyLayouts.KeyLayout layout)
     {
         var keyCapacity = layout.Count + (layout.Extra >= 0 ? 1 : 0);
 
         if (keyCapacity == 0)
         {
-            return BeginUnknownMutation();
+            return MutationScope.All;
         }
 
         if (keyCapacity == 1)
         {
             var key = arguments.GetArgument(layout.Extra >= 0 ? layout.Extra : layout.Start).AsKey().Snapshot();
-            return BeginKeyMutation(key);
+            return new(MutationFenceKind.Key, key);
         }
 
         // Duplicate keys (DEL a a) are skipped so each key is invalidated, published and counted once.
@@ -1119,7 +1128,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         if (keyCount == 1)
         {
-            return BeginKeyMutation(keys[0]);
+            return new(MutationFenceKind.Key, keys[0]);
         }
 
         if (keyCount != keys.Length)
@@ -1127,7 +1136,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             Array.Resize(ref keys, keyCount);
         }
 
-        return BeginKeysMutation(keys);
+        return new(MutationFenceKind.Keys, Keys: keys);
 
         static bool ContainsKey(RespireKey[] keys, int count, in RespireKey key)
         {

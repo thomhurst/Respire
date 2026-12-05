@@ -917,8 +917,8 @@ if (!lease.IsAcquired && lease.TryGetMetadata(MetadataName.RetryAfter, out TimeS
 }
 ```
 
-Each attempt sends one `EVAL` command, including the first call on a server with an empty script
-cache. Connection setup and Cluster redirects can require additional network exchanges. The script
+Each attempt sends `EVALSHA` with the script digest. When the server replies `NOSCRIPT`, Respire
+sends the source once with `EVAL`. Connection setup and Cluster redirects can require additional network exchanges. The script
 uses one Redis server timestamp, evaluates **every** component, and consumes the requested permits
 from every component only if all allow it. A rejection or `AcquireAsync(0)` probe writes no state.
 Disposing an acquired lease does not return permits. `RetryAfter` is the maximum delay across all

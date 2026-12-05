@@ -58,7 +58,7 @@ internal sealed class BatchScriptCommands(IPendingSink sink) : IRespireBatchScri
     {
         ArgumentNullException.ThrowIfNull(script);
         var tail = sink.Client.BuildScriptTail(keys, args);
-        var command = new BatchScriptCommand(script.EvalVerb, script.Source, tail, keys?.Length ?? 0, script.RetryCategory);
+        var command = new BatchScriptCommand(script.EvalVerb, script.Source, tail, keys?.Length ?? 0, script.RetryCategory, script: script);
         return sink.Add<BatchScriptCommand, RespireResult>(
             script.EvalOperation,
             command,
@@ -70,8 +70,12 @@ internal sealed class BatchScriptCommands(IPendingSink sink) : IRespireBatchScri
 internal readonly struct BatchScriptCommand(
     Verb verb, RespireValue source, RespireValue[] tail, int keyCount,
     RespireCommandRetryCategory retryCategory = RespireCommandRetryCategory.Never,
-    ScriptSubmission? submission = null) : IRespCommand
+    ScriptSubmission? submission = null, RespireScript? script = null) : IRespCommand
 {
+    internal bool AccessesOnlyDeclaredKeys => script?.AccessesOnlyDeclaredKeys == true;
+
+    internal ReadOnlySpan<RespireValue> MutatedKeys => tail.AsSpan(1, keyCount);
+
     public RespireCommandRetryCategory RetryCategory => retryCategory;
 
     public void ValidateAdmission()
@@ -122,7 +126,7 @@ internal readonly struct BatchScriptCommand(
 
     public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => verb.CacheMetadata;
 
-    public RespireCacheMutation GetCacheMutation(string operation) => verb.CacheMetadata.Policy;
+    public RespireCacheMutation GetCacheMutation(string operation) => script?.IsCacheReadOnly == true ? RespireCacheMutation.ReadOnly : verb.CacheMetadata.Policy;
 
     public bool TryGetClusterSlot(out int slot)
     {

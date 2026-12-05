@@ -147,7 +147,7 @@ public class ClusterTests
     [Arguments(RespireReadFrom.Replica, true)]
     [Arguments(RespireReadFrom.Nearest, false)]
     [Arguments(RespireReadFrom.Nearest, true)]
-    public async Task ReadFrom_BatchPreservesPrimaryCacheUnlessItContainsWrite(RespireReadFrom policy, bool includeWrite)
+    public async Task ReadFrom_BatchEvictsOnlyWrittenKeysFromPrimaryCache(RespireReadFrom policy, bool includeWrite)
     {
         await using var replica = new FakeRespServer(8, FakeRespServer.OkReply)
         {
@@ -169,7 +169,8 @@ public class ClusterTests
         });
 #pragma warning restore RESP010
         await client.GetStringAsync("cached");
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
+        await client.GetStringAsync("key");
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(2);
 
         if (policy == RespireReadFrom.Nearest)
         {
@@ -187,7 +188,7 @@ public class ClusterTests
 
         await batch.ExecuteAsync();
         await Assert.That(read.Result).IsEqualTo("value");
-        await Assert.That(client.ClientSideCache.Count).IsEqualTo(includeWrite ? 0 : 1);
+        await Assert.That(client.ClientSideCache.Count).IsEqualTo(includeWrite ? 1 : 2);
         await Assert.That(replica.ReceivedCommands.Contains("GET key")).IsEqualTo(!includeWrite);
     }
 

@@ -151,15 +151,9 @@ public class OptOutClientCacheIntegrationTests(RedisTestContainer fixture)
             await Assert.That(await bypass.GetStringAsync(freshKey)).IsEqualTo("fresh");
             await Assert.That(await bypass.GetStringAsync(trackedKey)).IsEqualTo("tracked");
         }
-        // Deferred units conservatively fence the whole cache, including read-only units.
-        var fenced = surface == "batch" || surface.Contains("transaction", StringComparison.Ordinal);
-        await Assert.That(reader.ClientSideCache.Count).IsEqualTo(fenced ? 0 : 1);
-        await Assert.That(reader.ClientSideCache.GetStatistics().Hits).IsEqualTo(hits);
 
-        if (fenced)
-        {
-            await Assert.That(await reader.GetStringAsync(trackedKey)).IsEqualTo("tracked");
-        }
+        await Assert.That(reader.ClientSideCache.Count).IsEqualTo(1);
+        await Assert.That(reader.ClientSideCache.GetStatistics().Hits).IsEqualTo(hits);
 
         var invalidations = reader.ClientSideCache.GetStatistics().Invalidations;
         await writer.SetAsync(freshKey, "changed fresh");

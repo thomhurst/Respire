@@ -156,7 +156,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
         -- Lua's default number-to-string conversion can round large integer timestamps.
         redis.call('SET', KEYS[1], string.format('%.0f', tat), 'PX', string.format('%.0f', tat - now))
         return {1, 0, available - requested}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript FixedWindowScript = RespireScript.CreateWithEffectsReplication("""
         local width = tonumber(ARGV[1])
@@ -197,7 +197,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
             return {1, 0, limit - value, unsupported}
         end
         return {0, math.max(1, ttl), limit - value, unsupported}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript SlidingWindowScript = RespireScript.CreateWithEffectsReplication("""
         local time = redis.call('TIME')
@@ -247,7 +247,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
             end
         end
         return {0, math.max(1, retry), limit - count}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     private static readonly RespireScript TokenBucketScript = RespireScript.CreateWithEffectsReplication("""
         local time = redis.call('TIME')
@@ -273,7 +273,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
         redis.call('HSET', KEYS[1], 'tokens', tokens, 'time', last)
         redis.call('PEXPIRE', KEYS[1], ARGV[5])
         return {0, math.max(1, retry), tokens}
-        """);
+        """, accessesOnlyDeclaredKeys: true);
 
     private readonly RespireCoordination _coordination;
     private readonly RespireKey _key;
@@ -553,7 +553,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
             _ => [_permitLimit, _periodMs, _tokensPerPeriod, permitCount, _tokenBucketExpiryMs],
         };
         using var result = await _coordination.ExecuteRateLimitAcquisitionAsync(
-            _script, _key, args, _kind == RedisRateLimiterKind.Composite, cancellationToken)
+            _script, _key, args, cancellationToken)
             .ConfigureAwait(false);
         var expectedCount = _kind == RedisRateLimiterKind.FixedWindow ? 4 : 3;
 

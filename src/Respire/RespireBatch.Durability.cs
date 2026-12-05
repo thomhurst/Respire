@@ -123,13 +123,15 @@ public sealed partial class RespireBatch
         RespireConnection? connection = null;
         Exception? operationError = null;
         var cache = core.ClientCache;
-        var mutationFence = cache is null ? default : cache.BeginUnknownMutation();
+        ClientSideCacheCoordinator.MutationFence mutationFence = default;
         // Pool selection and rental record the attempted node on the first queued owner;
         // ShareEndpoint copies it to the others before their failures are published.
         var observation = _ops.Count == 0 ? default : _ops[0].Observation;
 
         try
         {
+            mutationFence = BeginQueuedMutation(cache, requireAdmission: true);
+
             foreach (var op in _ops)
             {
                 op.MutationFence = mutationFence;

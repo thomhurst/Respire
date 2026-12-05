@@ -21,6 +21,20 @@ var value = await client.Scripts.ExecuteStringAsync(read, keys: ["key"]);
 - Keys go to `KEYS[...]` and get the client's key prefix. Arguments go to `ARGV[...]` unchanged.
 - In Cluster, every key a script touches must map to one hash slot. Use a shared hash tag such as `{order:42}`.
 
+A script that writes can opt into key-level invalidation when client-side caching is enabled.
+
+```csharp
+await using var client = await RespireClient.ConnectAsync("redis://localhost:6379");
+var remove = RespireScript.Create("return redis.call('DEL', KEYS[1])",
+    readOnly: false, accessesOnlyDeclaredKeys: true);
+await client.Scripts.ExecuteIntegerAsync(remove, "session:123");
+```
+
+Set `accessesOnlyDeclaredKeys` only when every key the script can affect, including indirect writes,
+appears in `KEYS`. Respire then evicts those keys on the current view, including its prefix.
+An incorrect declaration can leave stale cached values. Leave the option at its default when a
+script computes key names or calls commands that can change other keys.
+
 ### Execution methods
 
 | Method | Result |
@@ -99,7 +113,7 @@ var value = result.AsString();
 - Disposing a deferred result invalidates its nested views.
 - A queued `Load`, `Exists`, or `Flush` runs only on the execution node. In a Cluster batch, keyless cache commands can run on a different node from a keyed script. Use the immediate methods to reach every primary.
 - Batches and transactions never resend an individual script. An unwatched standalone or Sentinel transaction can replay as a whole when every member's retry category permits it.
-- Queued commands always invalidate the client cache conservatively, even when read-only.
+- Read-only scripts and script cache management preserve cached data. A queued writable script evicts its declared keys when it opts into key-level invalidation. Other writable scripts clear the local cache.
 
 ## Call a Redis Function
 
@@ -182,7 +196,7 @@ Function libraries are server-wide: key prefixes and database selection do not i
 
 ### Client-side cache
 
-Immediate `FCALL_RO` and library administration keep cached data. Writable `FCALL` and all deferred calls invalidate conservatively, because Respire cannot tell which keys changed.
+`FCALL_RO` and library administration keep cached data, including when queued. Writable `FCALL` clears the local cache because Respire cannot tell which keys changed.
 
 ## Valkey scripting engines
 
