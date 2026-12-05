@@ -214,7 +214,7 @@ internal static class TimeSeriesReplyParser
         {
             for (var index = 0; index + 1 < labels.Count; index += 2)
             {
-                result[labels[index].AsString()] = ReadLabelValue(labels[index + 1]);
+                AddLabel(labels[index], labels[index + 1]);
             }
 
             return result;
@@ -227,13 +227,26 @@ internal static class TimeSeriesReplyParser
                 throw UnexpectedReply();
             }
 
-            result[pair[0].AsString()] = ReadLabelValue(pair[1]);
+            AddLabel(pair[0], pair[1]);
         }
 
         return result;
+
+        void AddLabel(RespireResult name, RespireResult value)
+        {
+            result[ReadLabelString(name)] = value.IsNull ? null : ReadLabelString(value);
+        }
     }
 
-    private static string? ReadLabelValue(RespireResult value) => value.IsNull ? null : value.AsString();
+    private static string ReadLabelString(RespireResult value)
+    {
+        if (value.Type is not (RespireDataType.BulkString or RespireDataType.SimpleString or RespireDataType.VerbatimString))
+        {
+            throw UnexpectedReply();
+        }
+
+        return value.AsString();
+    }
 
     private static IReadOnlyList<RespireTimeSeriesSample> ParseSeriesSamples(RespireResult samples, bool latestSample)
         => latestSample ? ParseLatestSample(samples) : ParseSampleList(samples);
