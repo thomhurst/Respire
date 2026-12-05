@@ -12,9 +12,9 @@ the pinned NuGet packages: no provider implementation is copied or replaced.
 
 The project updates all three central provider `PackageVersion` items to **10.2.2**
 and pins `Microsoft.Orleans.Server` to **10.2.2**, including its runtime, SDK and grain code generator.
-Repository defaults are **10.4.0**, but those defaults do not change this
-assessment's provider or runtime versions. Renovate excludes these project pins;
-changing them requires a new source inventory and compatibility assessment.
+Repository-wide package updates do not change this assessment's pinned provider
+or runtime versions. Renovate excludes these project pins. Changing them
+requires a new source inventory and compatibility assessment.
 
 | Local scenario | Upstream scenario/source under the pinned commit |
 | --- | --- |
@@ -89,8 +89,9 @@ the existing `RespireContainerFixture` with Redis 7.0.15:
 
 Every deployment is owned by Testcontainers and disposed even on failure. The
 administrative fault/fence connection does not execute any provider operations.
-The suite now has **28 cases per framework/protocol combination**: 18 provider
-cases and ten real-host cases. CI runs all cases on net10.0/net11.0 and RESP2/RESP3.
+The suite has **29 cases per framework/protocol combination**, covering 18 provider
+cases, ten real-host scenarios and one check that both advertised ports listen
+before silo startup. CI runs all cases on net10.0/net11.0 and RESP2/RESP3.
 
 Recovery hosts run in a child process while the parent owns Redis. Each host stop
 and disposal has an enforced 30-second wait; logs identify the operation and role.

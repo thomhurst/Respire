@@ -54,6 +54,56 @@ the client is missing, and the replica cannot publish the result back to the pri
 | `RemoteClientResultTimeout` | 30 seconds | How long a receiving server keeps forwarded client-result state (up to 4,294,967,294 ms) |
 | `UseShardedPubSub` | `false` | Use sharded pub/sub (see [Cluster](#cluster-and-sharded-pubsub)) |
 
+## Check group and user subscribers
+
+`AddSignalR().AddRespire()` registers `IRespireHubSubscribers<THub>` for injection. Use
+`GetGroupsWithSubscribersAsync` before sending to many mostly empty groups. Use
+`GetConnectedUsersAsync` to find which of the supplied user IDs currently have a subscriber
+on this hub. Both return matching names once, in input order, using the backplane's prefixes
+and pub/sub mode.
+
+```csharp
+using Microsoft.AspNetCore.SignalR;
+using Respire.SignalR;
+
+async Task NotifyAsync<THub>(IRespireHubSubscribers<THub> subscribers, IHubContext<THub> hub,
+    IReadOnlyList<string> groups, string message, CancellationToken cancellationToken)
+    where THub : Hub
+{
+    IReadOnlyList<string> targets = groups;
+    try
+    {
+        targets = await subscribers.GetGroupsWithSubscribersAsync(groups, cancellationToken);
+    }
+    catch (Exception) when (!cancellationToken.IsCancellationRequested)
+    {
+        // If Redis cannot check the audience, attempt delivery to every requested group.
+    }
+
+    await hub.Clients.Groups(targets).SendAsync("message", message, cancellationToken);
+}
+```
+
+Subscriptions can change between the query and delivery. Send directly to every requested
+group when a connection joining during that interval must receive the message. User results
+are a presence hint. They do not establish identity or authorize access.
+
+Standalone sends one batched `PUBSUB NUMSUB` or `PUBSUB SHARDNUMSUB`. Counts are local to
+that node. Point every server's queries and subscriptions at the same writable endpoint.
+If some servers subscribe on a read replica, the primary can report zero for active groups
+or users. Send to the full audience when servers use different endpoints.
+
+In classic Cluster mode, the query uses `CLUSTER NODES` and checks every discovered node,
+including replicas. In sharded mode, it batches channels by slot primary. The query throws
+if a required node fails or the client detects an ownership change during a sharded query.
+During slot migration, a subscription can reach the new primary while the client still queries
+the old one. A zero count then omits that group or user without triggering the example's fallback.
+Send to the full audience when delivery must include subscribers that have moved.
+
+Request and reply sizes grow with the number of distinct names in each batch. If you need
+to bound the size of a Redis command, query smaller batches. Each batch adds a round trip
+to each node it queries.
+
 ## Migrate from Microsoft's Redis backplane
 
 Regular pub/sub is the default and interoperates with

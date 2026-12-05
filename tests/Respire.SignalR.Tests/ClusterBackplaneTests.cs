@@ -12,6 +12,8 @@ public sealed class SignalRClusterFixture : IAsyncInitializer, IAsyncDisposable
 
     public string ConnectionString => $"redis://{_cluster!.Host}:{_cluster.Port(0)}?protocol=3";
 
+    internal string PeerConnectionString => $"redis://{_cluster!.Host}:{_cluster.Port(1)}?protocol=3";
+
     public async Task InitializeAsync() => _cluster = await RedisClusterTestContainer.StartAsync();
 
     public async ValueTask DisposeAsync()
@@ -26,6 +28,12 @@ public sealed class SignalRClusterFixture : IAsyncInitializer, IAsyncDisposable
 [ClassDataSource<SignalRClusterFixture>(Shared = SharedType.PerTestSession)]
 public class ClusterBackplaneTests(SignalRClusterFixture fixture)
 {
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClusterFindsSubscribersAcrossNodes(bool sharded)
+        => await SubscriberQueryTests.AssertSubscribersAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded, cluster: true);
+
     [Test]
     [Arguments(false)]
     [Arguments(true)]

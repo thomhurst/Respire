@@ -3,7 +3,7 @@
 Every caller-visible failure is counted in `redis.client.errors` exactly once, by one final
 owner per logical caller. When you add or change a public route, declare its owner in the
 source-adjacent `<source-file>.cs.ownership.json` file in the same change, and run
-`CommandRouteOwnershipTests` on net8.0 and net10.0.
+`CommandRouteOwnershipTests` on net10.0 and net11.0.
 
 For the user-facing metrics, see [Observability](../website/docs/integrations/observability.md).
 
