@@ -347,9 +347,7 @@ internal sealed partial class RedisRateLimiter : RateLimiter
         _queueLimit = queueLimit;
         _queueOrder = queueOrder;
         _kind = kind;
-        _periodMs = kind is RedisRateLimiterKind.Gcra or RedisRateLimiterKind.TokenBucket
-            ? RespireRateLimit.RoundPeriodUpToMilliseconds(period)
-            : checked((long)period.TotalMilliseconds);
+        _periodMs = RespireRateLimit.RoundPeriodUpToMilliseconds(period);
         _segments = segments;
         _tokensPerPeriod = tokensPerPeriod;
         _script = kind switch

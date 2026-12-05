@@ -14,6 +14,38 @@ public class RateLimiterUpdateWireTests
     private static readonly byte[] Accepted = "*3\r\n:1\r\n:0\r\n:1\r\n"u8.ToArray();
 
     [Test]
+    [Arguments(false, 15_000, "2")]
+    [Arguments(true, 15_000, "2")]
+    [Arguments(false, 30_000, "3")]
+    [Arguments(true, 30_000, "3")]
+    public async Task IdenticalWindowUpdateSkipsMigrationAndPreservesWindow(bool sliding, int ticks, string expectedMilliseconds)
+    {
+        var accepted = sliding ? Accepted : "*4\r\n:1\r\n:0\r\n:1\r\n:0\r\n"u8.ToArray();
+        await using var server = new FakeRespServer(accepted)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("EVAL ", StringComparison.Ordinal)
+                ? ":1\r\n"u8.ToArray() : accepted,
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var factory = client.Coordination.RateLimiters;
+        var window = TimeSpan.FromTicks(ticks);
+        await using var limiter = sliding
+            ? factory.SlidingWindow("key", 10, window, 2)
+            : factory.FixedWindow("key", 10, window);
+        var settings = sliding
+            ? RespireRateLimit.SlidingWindow(10, window, 2)
+            : RespireRateLimit.FixedWindow(10, window);
+
+        await factory.UpdateAsync(limiter, settings);
+        await Assert.That(server.ReceivedCommands.Count).IsEqualTo(0);
+
+        using var lease = await limiter.AcquireAsync();
+        await Assert.That(lease.IsAcquired).IsTrue();
+        // Both acquisition scripts take the effective window as their first argument after the key.
+        await Assert.That(Encoding.ASCII.GetString(server.ReceivedArguments.Single()[4])).IsEqualTo(expectedMilliseconds);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task AcquisitionCanceledWhileConnectingDoesNotSendScript(bool composite)

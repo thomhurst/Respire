@@ -720,6 +720,8 @@ if (!lease.IsAcquired
 
 - Keys accept binary values and use the client prefix. Each limiter uses one key, so it works in
   Cluster.
+- Fixed and sliding windows must be at least 1 ms. Creation and updates round fractional
+  windows up to the next whole millisecond, so a 1.5 ms window uses 2 ms.
 - Leases are consumptive: disposing one does not return permits.
 - Requesting more permits than the limit returns an unacquired lease without `RetryAfter` (no
   exception). Negative counts throw `ArgumentOutOfRangeException`.
