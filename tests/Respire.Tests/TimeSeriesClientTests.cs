@@ -168,6 +168,56 @@ public class TimeSeriesClientTests
     }
 
     [Test]
+    [Arguments("TS.GET", ":1\r\n")]
+    [Arguments("TS.RANGE", ":1\r\n")]
+    [Arguments("TS.REVRANGE", ":1\r\n")]
+    [Arguments("TS.READ", ":1\r\n")]
+    [Arguments("TS.MGET", ":1\r\n")]
+    [Arguments("TS.MRANGE", ":1\r\n")]
+    [Arguments("TS.MREVRANGE", ":1\r\n")]
+    [Arguments("TS.MGET", "*1\r\n*3\r\n+a\r\n*0\r\n:1\r\n")]
+    [Arguments("TS.MRANGE", "%1\r\n+a\r\n*2\r\n%0\r\n:1\r\n")]
+    [Arguments("TS.MGET", "%1\r\n+a\r\n%1\r\n%0\r\n*0\r\n")]
+    [Arguments("TS.MGET", "*1\r\n~3\r\n+a\r\n*0\r\n*0\r\n")]
+    [Arguments("TS.RANGE", "*1\r\n%1\r\n:10\r\n,2.5\r\n")]
+    public async Task SampleReads_RejectUnexpectedReplyShapes(string command, string reply)
+    {
+        await using var server = new FakeRespServer(Frame(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var timeSeries = client.TimeSeries;
+        var options = new RespireTimeSeriesRangeOptions { Filters = ["room=1"] };
+        Func<Task> read = command switch
+        {
+            "TS.GET" => async () => await timeSeries.GetAsync("series"),
+            "TS.RANGE" => async () => await timeSeries.RangeAsync("series", new(0, 100)),
+            "TS.REVRANGE" => async () => await timeSeries.ReverseRangeAsync("series", new(0, 100)),
+            "TS.READ" => async () => await timeSeries.ReadAsync("series", 0),
+            "TS.MGET" => async () => await timeSeries.MultiGetAsync(["room=1"]),
+            "TS.MRANGE" => async () => await timeSeries.MultiRangeAsync(new(0, 100), options),
+            "TS.MREVRANGE" => async () => await timeSeries.MultiReverseRangeAsync(new(0, 100), options),
+            _ => throw new ArgumentOutOfRangeException(nameof(command)),
+        };
+
+        var exception = await Assert.That(read).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(exception!.Message).IsEqualTo("Unexpected RedisTimeSeries reply shape.");
+    }
+
+    [Test]
+    public async Task SampleReads_PreserveNullGetAndEmptyCollections()
+    {
+        await using var server = new FakeRespServer(Frame("$-1\r\n"), Frame("_\r\n"), Frame("*0\r\n"),
+            Frame("*0\r\n"), Frame("%0\r\n"));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var timeSeries = client.TimeSeries;
+
+        await Assert.That(await timeSeries.GetAsync("series")).IsNull();
+        await Assert.That(await timeSeries.GetAsync("series")).IsNull();
+        await Assert.That((await timeSeries.RangeAsync("series", new(0, 100))).Samples).IsEmpty();
+        await Assert.That(await timeSeries.MultiGetAsync(["room=1"])).IsEmpty();
+        await Assert.That(await timeSeries.MultiRangeAsync(new(0, 100), new() { Filters = ["room=1"] })).IsEmpty();
+    }
+
+    [Test]
     public async Task SingleSeriesRange_SendsGrammarOrderAndRejectsMultiSeriesOptions()
     {
         await using var server = new FakeRespServer(Frame("*2\r\n*2\r\n:1\r\n$3\r\n1.5\r\n*2\r\n:2\r\n$3\r\n2.5\r\n"));
