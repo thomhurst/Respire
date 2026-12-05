@@ -441,6 +441,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 "Group membership changes by user need UseShardedPubSub on Cluster, where regular PUBLISH counts only node-local receivers.");
         }
 
+        // Start this manager's subscriptions first, so the check sees whether it shares them.
+        await EnsureRedisServerConnection().WaitAsync(cancellationToken).ConfigureAwait(false);
+
         if (_bus.IsSubscriptionShared(_channels.UserGroupManagement))
         {
             throw new NotSupportedException(SharedSubscriptionMessage);
@@ -511,10 +514,19 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         }
 
         _ackHandler.Dispose();
-        await _bus.DisposeAsync().ConfigureAwait(false);
-        // Only now can no group message reach this manager's connections, so another manager
-        // sharing the subscription may acknowledge on its own again.
-        RemoveLocalUserGroupSubscriber();
+
+        try
+        {
+            await _bus.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            // The bus stops every consumer even when an unsubscribe fails, so no group message can
+            // reach this manager's connections now. Another manager sharing the subscription may
+            // acknowledge on its own again.
+            RemoveLocalUserGroupSubscriber();
+        }
+
         await _heartbeatTask.ConfigureAwait(false);
         await _clientResultsManager.CompleteAllAsync().ConfigureAwait(false);
     }

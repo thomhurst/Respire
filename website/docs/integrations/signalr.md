@@ -163,7 +163,7 @@ pub/sub counts only node-local receivers, so on Cluster, `AddUserToGroupAsync` a
 Redis also counts one receiver for each client connection, so each hub lifetime manager needs its
 own `RespireClient` for these membership changes. When several hosts in one process share a client,
 or views of it such as `WithKeyPrefix`, their managers for the same hub share one subscription. They
-then do not acknowledge membership changes and log warning `SharedUserGroupSubscription` (22), so
+then do not acknowledge membership changes and log warning `SharedUserGroupSubscription` (25), so
 callers on other servers time out. A call from one of them throws `NotSupportedException`.
 
 Every server must run a Respire backplane that supports these operations:

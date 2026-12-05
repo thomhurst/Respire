@@ -106,6 +106,73 @@ public class UserGroupTests(RedisTestContainer fixture)
         await alice.ExpectAsync("joined");
     }
 
+    [Test]
+    public async Task ManagerThatHasNotStartedRejectsSharedSubscriptionAtOnce()
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var client = await RespireClient.ConnectAsync(fixture.ConnectionString);
+        await using var idle = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false, sharedClient: client);
+        await idle.Manager.SendAllAsync("message", ["started"]);
+        // This manager has no connections yet, so its subscriptions start with its first call.
+        await using var fresh = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            TimeSpan.FromSeconds(1), sharedClient: client);
+        var groups = fresh.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+
+        await Assert.That(async () => await groups.AddUserToGroupAsync("alice", "room"))
+            .ThrowsExactly<NotSupportedException>();
+    }
+
+    [Test]
+    public async Task ManagerStoppingWithRejectedUnsubscribeStillReleasesSharedSubscription()
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        var reject = new RejectUnsubscribes();
+        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(fixture.ConnectionString) with
+        {
+            CommandHook = reject,
+        });
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var idle = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false, sharedClient: client);
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            sharedClient: client);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await idle.Manager.SendAllAsync("message", ["started"]);
+        await alice.ExpectAsync("started");
+
+        reject.Armed = true;
+        var stopping = (RespireHubLifetimeManager<BackplaneTestHub>)idle.Manager;
+        await Assert.That(async () => await stopping.DisposeAsync()).Throws<InvalidOperationException>();
+        reject.Armed = false;
+        await idle.DisposeAsync();
+
+        // The stopped manager can no longer receive, so the owner acknowledges on its own.
+        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        await groups.AddUserToGroupAsync("alice", "room");
+        await caller.Manager.SendGroupAsync("room", "message", ["joined"]);
+        await alice.ExpectAsync("joined");
+    }
+
+    private sealed class RejectUnsubscribes : RespireCommandHook
+    {
+        private volatile bool _armed;
+
+        internal bool Armed
+        {
+            get => _armed;
+            set => _armed = value;
+        }
+
+        public override object? OnExecuting(RespireCommandContext context)
+            => _armed && context.Command == "UNSUBSCRIBE"
+                ? throw new InvalidOperationException("Reject subscription teardown.")
+                : null;
+
+        public override void OnCompleted(RespireCommandContext context, object? state, RespireCommandOutcome outcome,
+            Exception? error)
+        {
+        }
+    }
+
     private sealed class HoldSubscriptions : RespireCommandHook, IDisposable
     {
         private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
