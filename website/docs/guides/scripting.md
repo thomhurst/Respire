@@ -24,6 +24,7 @@ var value = await client.Scripts.ExecuteStringAsync(read, keys: ["key"]);
 A script that writes can opt into key-level invalidation when client-side caching is enabled.
 
 ```csharp
+await using var client = await RespireClient.ConnectAsync("redis://localhost:6379");
 var remove = RespireScript.Create("return redis.call('DEL', KEYS[1])",
     readOnly: false, accessesOnlyDeclaredKeys: true);
 await client.Scripts.ExecuteIntegerAsync(remove, "session:123");
