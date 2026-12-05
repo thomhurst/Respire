@@ -2,7 +2,6 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Buffers;
 using System.Threading.Tasks.Sources;
-using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Networking;
 using Respire.Protocol;
@@ -16,85 +15,9 @@ public sealed class GatheredSetTests
 {
     [Test]
     [NotInParallel]
-    public async Task ConcurrentResponseBarriersAllocateNothingAfterInitialization()
+    public Task ConcurrentResponseBarriersAllocateNothingAfterInitialization()
     {
-        const int count = 128;
-        var responses = Enumerable.Range(0, count).Select(_ => new BarrierResponse()).ToArray();
-        var leases = new GatheredSetWriteLease[count];
-        var completions = new ValueTask<bool>[count];
-
-        for (var control = 0; control < 2; control++)
-        {
-            RentLeases();
-            RegisterResponses(responses, leases, completions, control != 0);
-            DrainResponses();
-        }
-
-        RentLeases();
-        var allocated = AllocationMeasurement.WithoutConcurrentGc(
-            () => RegisterResponses(responses, leases, completions, false));
-        DrainResponses();
-        RentLeases();
-        var positiveControl = AllocationMeasurement.WithoutConcurrentGc(
-            () => RegisterResponses(responses, leases, completions, true));
-        DrainResponses();
-        await Assert.That(allocated).IsEqualTo(0);
-        await Assert.That(positiveControl).IsGreaterThanOrEqualTo(count * 37L);
-
-        void RentLeases()
-        {
-            for (var index = 0; index < count; index++)
-            {
-                leases[index] = GatheredSetWriteLease.Rent();
-            }
-        }
-
-        void DrainResponses()
-        {
-            for (var index = 0; index < count; index++)
-            {
-                responses[index].Complete();
-                completions[index].AsTask().GetAwaiter().GetResult();
-                responses[index].Reset();
-            }
-        }
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long RegisterResponses(BarrierResponse[] responses, GatheredSetWriteLease[] leases,
-        ValueTask<bool>[] completions, bool allocateControl)
-    {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-
-        for (var index = 0; index < responses.Length; index++)
-        {
-            completions[index] = leases[index].CompleteResponseAsync(responses[index].Task);
-
-            if (allocateControl)
-            {
-                GC.KeepAlive(new byte[37]);
-            }
-        }
-
-        return GC.GetAllocatedBytesForCurrentThread() - before;
-    }
-
-    private sealed class BarrierResponse : IValueTaskSource<bool>
-    {
-        private ManualResetValueTaskSourceCore<bool> _core;
-
-        internal ValueTask<bool> Task => new(this, _core.Version);
-
-        internal void Complete() => _core.SetResult(true);
-
-        internal void Reset() => _core.Reset();
-
-        bool IValueTaskSource<bool>.GetResult(short token) => _core.GetResult(token);
-
-        ValueTaskSourceStatus IValueTaskSource<bool>.GetStatus(short token) => _core.GetStatus(token);
-
-        void IValueTaskSource<bool>.OnCompleted(Action<object?> continuation, object? state, short token,
-            ValueTaskSourceOnCompletedFlags flags) => _core.OnCompleted(continuation, state, token, flags);
+        return GatheredSetAllocationProbe.RunAsync();
     }
 
     [Test]
