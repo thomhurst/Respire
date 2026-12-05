@@ -119,9 +119,8 @@ Pack all target frameworks together; overriding `TargetFrameworks` would hide di
 between the net10.0 and net11.0 assets. Tests, samples, benchmarks, and the bundled analyzer
 project are not independently packable.
 
-Before the first supported major release, validation checks compatible assets within each
-package. It does **not** yet compare against a published package. Once all shipping packages
-are available on NuGet at 2.0.0, add this property to the package-validation property group in
+Validation checks compatible assets within each package. To also compare against the
+first stable release, set the baseline in the package-validation property group in
 `Directory.Build.props`:
 
 ```xml

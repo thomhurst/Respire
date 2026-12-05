@@ -2,13 +2,10 @@
 
 Standalone .NET 11 project templates using Respire and Redis.
 
-Choose the exact template version from its
-[GitHub release](https://github.com/thomhurst/Respire/releases), including the
-`-rc.N` suffix for a release candidate. Replace `<exact-version>` below before running
-the command. Generated Respire package references match the template version.
+Install the latest stable templates. Generated Respire package references match the template version.
 
 ```sh
-dotnet new install Respire.Templates@<exact-version>
+dotnet new install Respire.Templates
 dotnet new respire-api -n MyCacheApi
 cd MyCacheApi
 docker compose up -d

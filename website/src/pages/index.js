@@ -171,7 +171,7 @@ function WireTrace() {
 }
 
 function InstallCommand({className}) {
-  const command = 'dotnet add package Respire --prerelease';
+  const command = 'dotnet add package Respire';
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {

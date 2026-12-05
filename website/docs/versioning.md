@@ -7,10 +7,8 @@ description: Release versions, release candidates, experimental APIs, and the in
 
 ## Release versions
 
-The first supported major release is **2.0.0**. The version skips 1.x because NuGet already
-holds an unlisted `Respire 1.0.116` package. Until 2.0.0 ships, the public API can still
-change between releases. From 2.0.0 on, Respire follows semantic versioning: breaking changes
-only in major releases.
+**2.0.0** is Respire's first stable release. Respire follows semantic versioning.
+Breaking changes to supported APIs require a major release.
 
 Use the same version for every Respire package in an application. Several add-on packages
 pin the exact core version they were built against. See
@@ -18,13 +16,13 @@ pin the exact core version they were built against. See
 
 ## Release candidates
 
-Release candidates are published as `2.0.0-rc.N`. To opt in:
+NuGet selects stable releases by default. To include release candidates:
 
 ```bash
 dotnet add package Respire --prerelease
 ```
 
-Without `--prerelease`, NuGet keeps selecting stable packages. To pin a specific candidate,
+To pin a specific candidate,
 use the exact `--version` command from its
 [GitHub release](https://github.com/thomhurst/Respire/releases).
 

@@ -24,7 +24,7 @@ cd RespireQuickstart
 dotnet add package Respire.DependencyInjection
 ```
 
-`Respire.DependencyInjection` brings in the core `Respire` package, so nothing else is needed. See [choose packages](./packages) for optional add-ons, and [versioning](./versioning) for release candidates.
+`Respire.DependencyInjection` brings in the core `Respire` package, so nothing else is needed. See [choose packages](./packages) for optional add-ons.
 
 If you do not already have a local server, start one:
 
@@ -153,11 +153,10 @@ Prefer a working project to copy from? `Respire.Templates` includes three starte
 
 ### Cache-aside API
 
-Install the templates with the **.NET 11 SDK**. Replace `<exact-version>` with the version
-from the [latest GitHub release](https://github.com/thomhurst/Respire/releases):
+Install the latest stable templates with the **.NET 11 SDK**.
 
 ```bash
-dotnet new install Respire.Templates@<exact-version>
+dotnet new install Respire.Templates
 dotnet new respire-api -n MyCacheApi
 cd MyCacheApi
 docker compose up -d --wait

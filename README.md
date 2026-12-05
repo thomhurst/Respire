@@ -186,7 +186,7 @@ see [choose packages](https://respire.tomlonghurst.dev/docs/packages).
 
 ## Versioning
 
-The first supported major release is **2.0.0**. Until it ships, the public API can still change.
+**2.0.0** is Respire's first stable release. Breaking changes to supported APIs require a major release.
 See [versioning and compatibility](https://respire.tomlonghurst.dev/docs/versioning).
 
 ## Contributing
