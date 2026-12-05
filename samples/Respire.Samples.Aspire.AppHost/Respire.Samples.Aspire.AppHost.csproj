@@ -12,6 +12,7 @@
     <PackageReference Include="Aspire.Hosting.Redis" />
     <PackageReference Include="Aspire.Hosting.Valkey" />
     <!-- Select the centrally managed security patch instead of Aspire's transitive minimum. -->
+    <PackageVersion Update="MessagePack" Version="$(LegacyMessagePackVersion)" />
     <PackageReference Include="MessagePack" />
   </ItemGroup>
 </Project>

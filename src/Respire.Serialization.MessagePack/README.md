@@ -8,7 +8,7 @@ Set `RespireOptions.Serializer = new RespireMessagePackSerializer()`, or registe
 Registration alone does not change existing clients. Options/models must be configured before concurrent use.
 
 Both generic and runtime-Type calls write directly to `IBufferWriter<byte>`.
-Reads make one owned payload-sized array copy because MessagePack accepts memory rather than spans. The array is not pooled: custom formatters may retain its memory. Defaults use Standard options with UntrustedData security. Supply explicit options to select resolvers, compression, or security.
+Reads accept spans. The adapter uses MessagePack 4 default options with untrusted-data protections. Supply explicit options to select formatters or compression.
 
 Generated formatters are required for trimming/AOT. Reflection-based fallback and runtime-Type dispatch are not guaranteed AOT-safe. The adapter retains IRespireSerializer's trimming/dynamic-code warnings; validate your concrete model graph in a published application.
 

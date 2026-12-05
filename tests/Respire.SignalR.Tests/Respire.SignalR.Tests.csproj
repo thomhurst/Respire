@@ -10,7 +10,11 @@
     <PackageReference Include="Testcontainers.Redis" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" />
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" />
-    <PackageReference Include="Microsoft.AspNetCore.SignalR.Protocols.MessagePack" />
+    <PackageReference Include="MessagePack.SignalR" />
+    <!-- Microsoft's reference backplane still calls the pre-v4 reader and writer APIs. -->
+    <PackageDownload Include="MessagePack" Version="[$(LegacyMessagePackVersion)]" />
+    <None Include="$(NuGetPackageRoot)/messagepack/$(LegacyMessagePackVersion)/lib/net9.0/MessagePack.dll"
+          Link="MicrosoftBackplane/MessagePack.dll" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
     <ProjectReference Include="../../src/Respire.SignalR/Respire.SignalR.csproj" />
     <ProjectReference Include="../../src/Respire.DependencyInjection/Respire.DependencyInjection.csproj" />

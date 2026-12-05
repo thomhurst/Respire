@@ -1,6 +1,8 @@
 <Project>
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- The Microsoft Redis reference backplane and Aspire's StreamJsonRpc still use pre-v4 APIs. -->
+    <LegacyMessagePackVersion>3.1.12</LegacyMessagePackVersion>
     <CentralPackageVersionOverrideEnabled>false</CentralPackageVersionOverrideEnabled>
   </PropertyGroup>
 
@@ -28,8 +30,8 @@
     <PackageVersion Include="protobuf-net" Version="3.4.51" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageVersion Include="Microsoft.AspNetCore.SignalR.Client" Version="11.0.0" Condition="'$(TargetFramework)' != 'net10.0'" />
-    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Protocols.MessagePack" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
-    <PackageVersion Include="Microsoft.AspNetCore.SignalR.Protocols.MessagePack" Version="11.0.0" Condition="'$(TargetFramework)' != 'net10.0'" />
+    <PackageVersion Include="MessagePack.SignalR" Version="4.0.0" />
+    <PackageVersion Include="MessagePack.LZ4" Version="4.0.0" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />
     <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" Condition="'$(TargetFramework)' != 'net10.0'" />
     <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" Condition="'$(TargetFramework)' == 'net10.0'" />

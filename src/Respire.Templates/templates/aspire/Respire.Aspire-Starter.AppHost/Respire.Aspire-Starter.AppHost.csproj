@@ -12,8 +12,8 @@
     <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
     <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
     <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.1" />
-    <!-- Override Aspire.Hosting's transitive 2.5.302 with the patched version used by this repository.
+    <!-- Aspire's StreamJsonRpc dependency uses pre-v4 MessagePack formatter APIs.
          Verify-Templates.ps1 builds and runs the generated AppHost to check compatibility. -->
-    <PackageReference Include="MessagePack" Version="4.0.0" />
+    <PackageReference Include="MessagePack" Version="3.1.12" />
   </ItemGroup>
 </Project>
