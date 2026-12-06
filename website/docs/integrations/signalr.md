@@ -183,8 +183,9 @@ the clock, so let records expire instead.
 - A transition can be reported twice: when a Redis call fails, the server retries within 10
   seconds, and after a lapsed lease it records its users again. A failed call logs warning
   event 22, and the connection still succeeds. A connection that opens while Redis cannot be
-  reached is reported once the retry succeeds, even if Redis applied the first attempt and
-  only its reply was lost.
+  reached is reported once the retry succeeds. The retry reports it even if Redis applied the
+  first attempt and only its reply was lost, and even if another server has since connected
+  the user, so it may repeat that server's report.
 - If Redis loses acknowledged writes, for example in a failover to a replica that had not
   received them, a transition can be missed.
 

@@ -353,16 +353,44 @@ public class UserPresenceTests(RedisTestContainer fixture)
         await ExpectAsync(transitions, "bob", connected: true);
         string server = (await ServersAsync(client, tag, "bob")).Single();
 
-        // Redis applied the join, but the reply was lost, so the server saw the script fail.
+        // Redis applied the join, but the reply was lost, so the server saw the script fail. Retries fail too until the
+        // test allows them, so no report can arrive before the assertion.
         await client.Hashes.SetAsync(tag + "user:alice", server, "1");
-        hook.RejectNextScript();
+        hook.RejectScripts = true;
         await host.Manager.OnConnectedAsync(NewConnection("alice"));
         await AssertNoTransitionsAsync(transitions);
 
         // The retry finds the server already recorded, yet nothing has reported alice yet, so it must.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var transition = await transitions.Reader.ReadAsync(deadline.Token);
-        await Assert.That((transition.UserId, transition.Connected)).IsEqualTo(("alice", true));
+        hook.RejectScripts = false;
+        await ExpectNextAsync(transitions, "alice", connected: true);
+    }
+
+    [Test]
+    public async Task LostJoinReplyIsReportedWhenAnotherServerJoinsBeforeTheRetry()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        var hook = new PresenceHook();
+        await using var lost = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook, configure: static options => options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100));
+        await using var other = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var client = lost.Application.Services.GetRequiredService<RespireClient>();
+        var lostTransitions = Observe(lost);
+        var otherTransitions = Observe(other);
+        await lost.Manager.OnConnectedAsync(NewConnection("bob"));
+        await ExpectAsync(lostTransitions, "bob", connected: true);
+        string server = (await ServersAsync(client, tag, "bob")).Single();
+
+        // The first join is applied but its reply is lost. The other server then joins and, seeing the first server,
+        // reports nothing, so only the retry can report alice.
+        await client.Hashes.SetAsync(tag + "user:alice", server, "1");
+        hook.RejectScripts = true;
+        await lost.Manager.OnConnectedAsync(NewConnection("alice"));
+        await other.Manager.OnConnectedAsync(NewConnection("alice"));
+        await AssertNoTransitionsAsync(lostTransitions, otherTransitions);
+
+        hook.RejectScripts = false;
+        await ExpectNextAsync(lostTransitions, "alice", connected: true);
     }
 
     [Test]
@@ -529,6 +557,15 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     // Without a pub/sub prefix, the namespace is the hex of the UTF-8 channel prefix and hub name.
+    // Waits for a transition that background reconciliation reports.
+    private static async Task ExpectNextAsync(Channel<RespireUserPresenceTransition> transitions, string userId,
+        bool connected)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var transition = await transitions.Reader.ReadAsync(deadline.Token);
+        await Assert.That((transition.UserId, transition.Connected)).IsEqualTo((userId, connected));
+    }
+
     private static readonly RespireScript RedisTime = RespireScript.Create("""
         local time = redis.call('TIME')
         return tonumber(time[1]) * 1000000 + tonumber(time[2])
@@ -560,7 +597,7 @@ public class UserPresenceTests(RedisTestContainer fixture)
         private int _scripts;
         private int _hold;
         private int _holdRefresh;
-        private int _rejectScript;
+        private int _rejectScripts;
         private int _renewalsWanted = int.MaxValue;
         private int _renewalsWhileHeld;
         private int _rejected;
@@ -585,7 +622,12 @@ public class UserPresenceTests(RedisTestContainer fixture)
 
         internal void Release() => _release.Set();
 
-        internal void RejectNextScript() => Volatile.Write(ref _rejectScript, 1);
+        // Fails every script before it is sent, as if each reply were lost, until cleared.
+        internal bool RejectScripts
+        {
+            get => Volatile.Read(ref _rejectScripts) == 1;
+            set => Volatile.Write(ref _rejectScripts, value ? 1 : 0);
+        }
 
         // Blocks every user key refresh until released. Lease renewals use SET, so they pass.
         internal void HoldRefresh() => Volatile.Write(ref _holdRefresh, 1);
@@ -632,7 +674,7 @@ public class UserPresenceTests(RedisTestContainer fixture)
             {
                 Interlocked.Increment(ref _scripts);
 
-                if (Interlocked.Exchange(ref _rejectScript, 0) == 1)
+                if (RejectScripts)
                 {
                     throw new IOException("The reply was lost.");
                 }

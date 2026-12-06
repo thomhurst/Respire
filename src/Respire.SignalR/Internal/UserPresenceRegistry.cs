@@ -16,7 +16,8 @@ internal sealed class UserPresenceRegistry
     // KEYS[1]: the user's hash of server IDs, plus the 'v' version field. Server IDs end with a GUID, so none is 'v'.
     // KEYS[2]: this server's lease key, ending with ARGV[1].
     // ARGV[1]: this server. ARGV[2]: 1 to join, 0 to leave. ARGV[3]: lease and ARGV[4]: user TTL, in milliseconds.
-    // ARGV[5]: 1 to report a join even if this server is already recorded, because an earlier join's reply was lost.
+    // ARGV[5]: 1 when an earlier join's reply was lost, so nothing may have reported the user: report this join as a
+    // transition whatever the user's record holds. Another server that joined meanwhile saw this server and stayed silent.
     // Returns { transition, version, leaseLost }. A join is a transition when this server was not yet recorded and no
     // other live server holds the user; a leave is one when no other live server holds the user. The version is the
     // Redis clock in microseconds, or the previous version plus one when greater. It runs ahead of the clock only with
@@ -48,7 +49,7 @@ internal sealed class UserPresenceRegistry
         local leaseLost = 1 - redis.call('EXISTS', KEYS[2])
         redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
         local transition = 0
-        if others == 0 and (changed == 1 or ARGV[5] == '1') then
+        if ARGV[5] == '1' or (others == 0 and changed == 1) then
             transition = 1
         end
         return { transition, version, leaseLost }
@@ -95,11 +96,11 @@ internal sealed class UserPresenceRegistry
         return Convert.ToHexString(physical);
     }
 
-    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, bool reportRecordedJoin,
+    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, bool reportJoin,
         CancellationToken cancellationToken)
     {
         using var result = await _client.Scripts.ExecuteAsync(ChangeScript, [UserKey(userId), _leaseKey],
-            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds, reportRecordedJoin ? 1L : 0L],
+            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds, reportJoin ? 1L : 0L],
             cancellationToken).ConfigureAwait(false);
         bool leaseLost = Interlocked.Exchange(ref _leased, 1) == 1 && result[2].AsInteger() == 1;
         return new PresenceChange(result[0].AsInteger() == 1, result[1].AsInteger(), leaseLost);

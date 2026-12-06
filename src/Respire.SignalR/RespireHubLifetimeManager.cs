@@ -563,19 +563,19 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     // Returns the registry's decision, or null when the registry could not be updated.
     // The registry script decides atomically across servers.
-    // reportRecordedJoin: an earlier join's reply was lost, so report the join even if it was recorded.
-    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join, bool reportRecordedJoin = false)
+    // reportJoin: an earlier join's reply was lost, so report this join whatever Redis holds.
+    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join, bool reportJoin = false)
     {
         PresenceChange change;
 
         try
         {
-            change = await _presence.ChangeAsync(userId, join, reportRecordedJoin, _bus.Stopping).ConfigureAwait(false);
+            change = await _presence.ChangeAsync(userId, join, reportJoin, _bus.Stopping).ConfigureAwait(false);
         }
         catch (Exception error)
         {
             // The script may or may not have run. Reconciliation brings the user in line with this server's connections;
-            // after a failed join it reports the join even if Redis recorded it, because nothing reported it yet.
+            // after a failed join it reports the join whatever Redis holds, because nothing may have reported it.
             byte uncertainJoin = join ? (byte)1 : (byte)0;
             _presenceToReconcile.AddOrUpdate(userId, uncertainJoin, (_, queued) => (byte)(queued | uncertainJoin));
             RedisLog.PresenceUpdateFailed(_logger, error);
@@ -702,7 +702,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 async localConnections =>
                 {
                     bool join = localConnections > 0;
-                    return await ChangePresenceAsync(userId, join, reportRecordedJoin: uncertainJoin == 1)
+                    return await ChangePresenceAsync(userId, join, reportJoin: uncertainJoin == 1)
                         .ConfigureAwait(false) is { Transition: true } change
                         ? (join, change.Version) : null;
                 }).ConfigureAwait(false);
