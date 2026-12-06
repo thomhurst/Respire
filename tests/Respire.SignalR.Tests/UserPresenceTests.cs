@@ -1,3 +1,4 @@
+using System.Text;
 using System.Threading.Channels;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.SignalR;
@@ -210,14 +211,41 @@ public class UserPresenceTests(RedisTestContainer fixture)
         long disconnected = await ExpectAsync(firstTransitions, "alice", connected: false);
 
         // A consumer that applies the greatest version ends with the latest state, even when the record expired between.
+        // A recreated record starts from the Redis clock, which can trail a version that ran ahead of it, so wait for
+        // the clock to pass the last version before recreating the record.
         await Assert.That(await client.Keys.DeleteAsync(Tag(prefix) + "user:alice", CancellationToken.None)).IsEqualTo(1);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        long clock = await RedisMicrosecondsAsync(client);
+
+        while (clock <= disconnected)
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+            clock = await RedisMicrosecondsAsync(client);
+        }
+
         await second.Manager.OnConnectedAsync(NewConnection("alice"));
         long reconnected = await ExpectAsync(secondTransitions, "alice", connected: true);
 
         await Assert.That(connected).IsGreaterThan(0);
         await Assert.That(disconnected).IsGreaterThan(connected);
+        await Assert.That(reconnected).IsGreaterThanOrEqualTo(clock);
         await Assert.That(reconnected).IsGreaterThan(disconnected);
         await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
+    }
+
+    [Test]
+    public async Task VersionExceedsAStoredVersionThatLeadsTheClock()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var transitions = Observe(host);
+        var client = host.Application.Services.GetRequiredService<RespireClient>();
+
+        // Many changes within one microsecond leave the stored version ahead of the Redis clock.
+        long ahead = await RedisMicrosecondsAsync(client) + 1_000_000_000;
+        await client.Hashes.SetAsync(Tag(prefix) + "user:alice", "v", ahead);
+        await host.Manager.OnConnectedAsync(NewConnection("alice"));
+        await Assert.That(await ExpectAsync(transitions, "alice", connected: true)).IsGreaterThan(ahead);
     }
 
     [Test]
@@ -267,13 +295,40 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task TextAndBinaryFormsOfOnePubSubPrefixSharePresence()
+    {
+        // Both servers publish on the same physical channels, so they must count each other's connections.
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var text = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            pubSubPrefix: "app:");
+        await using var binary = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            pubSubPrefix: Encoding.UTF8.GetBytes("app:"));
+        var textTransitions = Observe(text);
+        var binaryTransitions = Observe(binary);
+
+        var textAlice = NewConnection("alice");
+        var binaryAlice = NewConnection("alice");
+        await text.Manager.OnConnectedAsync(textAlice);
+        await binary.Manager.OnConnectedAsync(binaryAlice);
+        await ExpectAsync(textTransitions, "alice", connected: true);
+        await AssertNoTransitionsAsync(textTransitions, binaryTransitions);
+
+        await text.Manager.OnDisconnectedAsync(textAlice);
+        await AssertNoTransitionsAsync(textTransitions, binaryTransitions);
+        await binary.Manager.OnDisconnectedAsync(binaryAlice);
+        await ExpectAsync(binaryTransitions, "alice", connected: false);
+        await AssertNoTransitionsAsync(textTransitions, binaryTransitions);
+    }
+
+    [Test]
     public async Task AppsWithDifferentPubSubPrefixesTrackPresenceSeparately()
     {
+        // The text prefix spells the hex of the binary prefix's bytes, but the physical channels differ.
         string prefix = Guid.NewGuid().ToString("N") + ":";
         await using var first = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
-            pubSubPrefix: "first:");
+            pubSubPrefix: "0x" + Convert.ToHexString(Encoding.UTF8.GetBytes("app:")));
         await using var second = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
-            pubSubPrefix: "second:");
+            pubSubPrefix: Encoding.UTF8.GetBytes("app:"));
         var firstTransitions = Observe(first);
         var secondTransitions = Observe(second);
 
@@ -282,6 +337,68 @@ public class UserPresenceTests(RedisTestContainer fixture)
         await ExpectAsync(firstTransitions, "alice", connected: true);
         await ExpectAsync(secondTransitions, "alice", connected: true);
         await AssertNoTransitionsAsync(firstTransitions, secondTransitions);
+    }
+
+    [Test]
+    public async Task JoinWhoseReplyWasLostIsReportedWhenRetried()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        var hook = new PresenceHook();
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook, configure: static options => options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100));
+        var client = host.Application.Services.GetRequiredService<RespireClient>();
+        var transitions = Observe(host);
+        await host.Manager.OnConnectedAsync(NewConnection("bob"));
+        await ExpectAsync(transitions, "bob", connected: true);
+        string server = (await ServersAsync(client, tag, "bob")).Single();
+
+        // Redis applied the join, but the reply was lost, so the server saw the script fail.
+        await client.Hashes.SetAsync(tag + "user:alice", server, "1");
+        hook.RejectNextScript();
+        await host.Manager.OnConnectedAsync(NewConnection("alice"));
+        await AssertNoTransitionsAsync(transitions);
+
+        // The retry finds the server already recorded, yet nothing has reported alice yet, so it must.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var transition = await transitions.Reader.ReadAsync(deadline.Token);
+        await Assert.That((transition.UserId, transition.Connected)).IsEqualTo(("alice", true));
+    }
+
+    [Test]
+    public async Task SlowUserRefreshDoesNotDelayLeaseRenewal()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        var hook = new PresenceHook();
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook, configure: static options =>
+            {
+                options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100);
+                options.PresenceRefreshInterval = TimeSpan.FromMilliseconds(100);
+            });
+        var client = host.Application.Services.GetRequiredService<RespireClient>();
+        var transitions = Observe(host);
+        await host.Manager.OnConnectedAsync(NewConnection("alice"));
+        await ExpectAsync(transitions, "alice", connected: true);
+        string server = (await ServersAsync(client, tag, "alice")).Single();
+
+        try
+        {
+            // Hold the refresh, then wait for more lease renewals than fit in one lease (three intervals).
+            hook.HoldRefresh();
+            await hook.RefreshHeld;
+            int scripts = hook.Scripts;
+            await hook.RenewedWhileRefreshHeld(4);
+            await Assert.That(await client.Keys.ExistsAsync(tag + "server:" + server)).IsTrue();
+
+            // A lapsed lease would have made the server record its users again.
+            await Assert.That(hook.Scripts).IsEqualTo(scripts);
+        }
+        finally
+        {
+            hook.Release();
+        }
     }
 
     [Test]
@@ -411,7 +528,17 @@ public class UserPresenceTests(RedisTestContainer fixture)
         return transition.Version;
     }
 
-    private static string Tag(string prefix) => "{" + prefix + typeof(BackplaneTestHub).FullName + "}:presence:";
+    // Without a pub/sub prefix, the namespace is the hex of the UTF-8 channel prefix and hub name.
+    private static readonly RespireScript RedisTime = RespireScript.Create("""
+        local time = redis.call('TIME')
+        return tonumber(time[1]) * 1000000 + tonumber(time[2])
+        """);
+
+    private static ValueTask<long> RedisMicrosecondsAsync(RespireClient client)
+        => client.Scripts.ExecuteIntegerAsync(RedisTime, (RespireKey[]?)null);
+
+    private static string Tag(string prefix)
+        => "{" + Convert.ToHexString(Encoding.UTF8.GetBytes(prefix + typeof(BackplaneTestHub).FullName)) + "}:presence:";
 
     // The servers recorded as holding the user, without the version field.
     private static async Task<string[]> ServersAsync(RespireClient client, string tag, string userId)
@@ -428,8 +555,14 @@ public class UserPresenceTests(RedisTestContainer fixture)
     {
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly ManualResetEventSlim _release = new();
+        private readonly TaskCompletionSource _refreshHeld = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _renewed = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _scripts;
         private int _hold;
+        private int _holdRefresh;
+        private int _rejectScript;
+        private int _renewalsWanted = int.MaxValue;
+        private int _renewalsWhileHeld;
         private int _rejected;
 
         internal int Rejected => Volatile.Read(ref _rejected);
@@ -452,6 +585,25 @@ public class UserPresenceTests(RedisTestContainer fixture)
 
         internal void Release() => _release.Set();
 
+        internal void RejectNextScript() => Volatile.Write(ref _rejectScript, 1);
+
+        // Blocks every user key refresh until released. Lease renewals use SET, so they pass.
+        internal void HoldRefresh() => Volatile.Write(ref _holdRefresh, 1);
+
+        internal Task RefreshHeld => _refreshHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        internal Task RenewedWhileRefreshHeld(int renewals)
+        {
+            Volatile.Write(ref _renewalsWanted, renewals);
+
+            if (Volatile.Read(ref _renewalsWhileHeld) >= renewals)
+            {
+                _renewed.TrySetResult();
+            }
+
+            return _renewed.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
         public override object? OnExecuting(RespireCommandContext context)
         {
             if (RejectAll)
@@ -460,9 +612,30 @@ public class UserPresenceTests(RedisTestContainer fixture)
                 throw new IOException("Server crashed: " + context.Command);
             }
 
+            if (context.Command == "PEXPIRE" && Volatile.Read(ref _holdRefresh) == 1)
+            {
+                _refreshHeld.TrySetResult();
+
+                if (!_release.Wait(TimeSpan.FromSeconds(10)))
+                {
+                    throw new TimeoutException("The held refresh was not released.");
+                }
+            }
+
+            if (context.Command == "SET" && _refreshHeld.Task.IsCompleted
+                && Interlocked.Increment(ref _renewalsWhileHeld) >= Volatile.Read(ref _renewalsWanted))
+            {
+                _renewed.TrySetResult();
+            }
+
             if (context.Command.StartsWith("EVAL", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _scripts);
+
+                if (Interlocked.Exchange(ref _rejectScript, 0) == 1)
+                {
+                    throw new IOException("The reply was lost.");
+                }
 
                 if (Interlocked.Exchange(ref _hold, 0) == 1)
                 {

@@ -28,8 +28,9 @@ public interface IRespireHubPresence<THub> where THub : Hub
 /// <param name="Connected"><see langword="true"/> when the user's first connection opened; <see langword="false"/> when their last connection closed.</param>
 /// <param name="Version">
 /// The user's presence version, which increases with every presence change for the user on this hub, on any server.
-/// A transition with a greater version supersedes one with a smaller version. Versions are at least the Redis server's
-/// clock in milliseconds, so they keep increasing after the user's presence record expires unless that clock moves back.
+/// A transition with a greater version supersedes one with a smaller version. A version is the Redis server's clock in
+/// microseconds, or one more than the user's previous version when that is greater, so versions keep increasing after
+/// the user's presence record expires unless that clock moves back.
 /// </param>
 public readonly record struct RespireUserPresenceTransition(string UserId, bool Connected, long Version);
 

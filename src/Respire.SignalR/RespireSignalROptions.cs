@@ -34,6 +34,17 @@ public sealed class RespireSignalROptions
         get; set;
     } = TimeSpan.FromSeconds(30);
 
+    // Presence timing; only tests change these. The lease lasts three renewal intervals.
+    internal TimeSpan PresenceRenewInterval
+    {
+        get; set;
+    } = TimeSpan.FromSeconds(10);
+
+    internal TimeSpan PresenceRefreshInterval
+    {
+        get; set;
+    } = TimeSpan.FromMinutes(10);
+
     internal static bool IsValidGroupAckTimeout(TimeSpan timeout)
     {
         return timeout > TimeSpan.Zero && timeout <= TimeSpan.FromMilliseconds(uint.MaxValue - 1);
