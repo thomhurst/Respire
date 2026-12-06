@@ -62,4 +62,7 @@ internal static partial class RedisLog
 
     [LoggerMessage(24, LogLevel.Error, "A user presence handler failed.")]
     internal static partial void PresenceHandlerFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(25, LogLevel.Warning, "Did not acknowledge a group membership change by user: another hub lifetime manager in this process shares this Redis subscription, so one acknowledgement cannot stand for both.", EventName = "SharedUserGroupSubscription")]
+    internal static partial void SharedUserGroupSubscription(ILogger logger);
 }

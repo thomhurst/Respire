@@ -38,19 +38,19 @@ internal readonly struct RedisGroupCommand
     }
 
     /// <summary>
-    /// Gets the ID of the connection to be added or removed from the group.
+    /// Gets the connection ID on the group management channel, or the user ID on the user group channel.
     /// </summary>
-    public string ConnectionId
+    public string Target
     {
         get;
     }
 
-    public RedisGroupCommand(int id, string serverName, GroupAction action, string groupName, string connectionId)
+    public RedisGroupCommand(int id, string serverName, GroupAction action, string groupName, string target)
     {
         Id = id;
         ServerName = serverName;
         Action = action;
         GroupName = groupName;
-        ConnectionId = connectionId;
+        Target = target;
     }
 }

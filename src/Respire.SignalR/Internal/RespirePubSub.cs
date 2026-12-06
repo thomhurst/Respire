@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 
 namespace Respire.SignalR.Internal;
@@ -50,6 +51,37 @@ internal sealed class RespirePubSub : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         return _client.PublishAsync(Channel(channel), payload, token);
     }
+
+    // Managers whose clients share one core (the same client, or views such as WithKeyPrefix) share
+    // its Redis subscription to a channel, and Redis counts that subscription once. Keyed by core,
+    // then by the resolved physical channel.
+    private static readonly ConditionalWeakTable<object, ConcurrentDictionary<string, int>> LocalSubscribers = new();
+
+    /// <summary>Records that this manager subscribes to <paramref name="channel"/>.</summary>
+    internal void AddLocalSubscriber(string channel)
+        => LocalSubscribers.GetOrCreateValue(_client.Core).AddOrUpdate(PhysicalName(channel), 1, static (_, count) => count + 1);
+
+    internal void RemoveLocalSubscriber(string channel)
+    {
+        var counts = LocalSubscribers.GetOrCreateValue(_client.Core);
+        var key = PhysicalName(channel);
+
+        while (counts.TryGetValue(key, out var count))
+        {
+            if (count <= 1 ? counts.TryRemove(KeyValuePair.Create(key, count)) : counts.TryUpdate(key, count - 1, count))
+            {
+                return;
+            }
+        }
+    }
+
+    /// <summary>Whether another manager in this process shares this manager's Redis subscription to <paramref name="channel"/>.</summary>
+    internal bool IsSubscriptionShared(string channel)
+        => LocalSubscribers.TryGetValue(_client.Core, out var counts)
+            && counts.TryGetValue(PhysicalName(channel), out var count) && count > 1;
+
+    private string PhysicalName(string channel)
+        => (_options.UseShardedPubSub ? "sharded:" : "classic:") + _client.ResolveChannel(_options.ChannelPrefix + channel);
 
     internal async Task<ChannelSubscription> SubscribeAsync(string channel)
     {

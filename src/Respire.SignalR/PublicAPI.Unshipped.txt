@@ -21,3 +21,7 @@ static Respire.SignalR.RespireUserPresenceTransition.operator !=(Respire.SignalR
 static Respire.SignalR.RespireUserPresenceTransition.operator ==(Respire.SignalR.RespireUserPresenceTransition left, Respire.SignalR.RespireUserPresenceTransition right) -> bool
 ~override Respire.SignalR.RespireUserPresenceTransition.Equals(object obj) -> bool
 ~override Respire.SignalR.RespireUserPresenceTransition.ToString() -> string
+Respire.SignalR.IRespireHubUserGroups<THub>
+Respire.SignalR.IRespireHubUserGroups<THub>.AddUserToGroupAsync(string! userId, string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Respire.SignalR.IRespireHubUserGroups<THub>.RemoveUserFromGroupAsync(string! userId, string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Respire.SignalR.IRespireHubUserGroups<THub>.SendGroupExceptUsersAsync(string! groupName, string! methodName, object?[]! args, System.Collections.Generic.IReadOnlyList<string!>! excludedUserIds, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
