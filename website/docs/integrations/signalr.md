@@ -185,7 +185,9 @@ the clock, so let records expire instead.
   event 22, and the connection still succeeds. A connection that opens while Redis cannot be
   reached is reported once the retry succeeds. The retry reports it even if Redis applied the
   first attempt and only its reply was lost, and even if another server has since connected
-  the user, so it may repeat that server's report.
+  the user, so it may repeat that server's report. If the connection has closed by the time
+  of the retry, the retry reports the user connected when another server still holds them,
+  and disconnected otherwise.
 - If Redis loses acknowledged writes, for example in a failover to a replica that had not
   received them, a transition can be missed.
 

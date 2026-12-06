@@ -550,7 +550,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         {
             if (change is { Transition: true } last)
             {
-                await RaiseUserPresenceChangedAsync(userId, connected: false, last.Version).ConfigureAwait(false);
+                await RaiseUserPresenceChangedAsync(userId, last.Connected, last.Version).ConfigureAwait(false);
             }
         }
     }
@@ -563,21 +563,21 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     // Returns the registry's decision, or null when the registry could not be updated.
     // The registry script decides atomically across servers.
-    // reportJoin: an earlier join's reply was lost, so report this join whatever Redis holds.
-    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join, bool reportJoin = false)
+    // uncertainJoin: an earlier join's reply was lost, so the user may never have been reported connected.
+    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join, bool uncertainJoin = false)
     {
         PresenceChange change;
 
         try
         {
-            change = await _presence.ChangeAsync(userId, join, reportJoin, _bus.Stopping).ConfigureAwait(false);
+            change = await _presence.ChangeAsync(userId, join, uncertainJoin, _bus.Stopping).ConfigureAwait(false);
         }
         catch (Exception error)
         {
             // The script may or may not have run. Reconciliation brings the user in line with this server's connections;
-            // after a failed join it reports the join whatever Redis holds, because nothing may have reported it.
-            byte uncertainJoin = join ? (byte)1 : (byte)0;
-            _presenceToReconcile.AddOrUpdate(userId, uncertainJoin, (_, queued) => (byte)(queued | uncertainJoin));
+            // a failed join stays uncertain until then, because nothing may have reported the user connected.
+            byte uncertain = join || uncertainJoin ? (byte)1 : (byte)0;
+            _presenceToReconcile.AddOrUpdate(userId, uncertain, (_, queued) => (byte)(queued | uncertain));
             RedisLog.PresenceUpdateFailed(_logger, error);
             return null;
         }
@@ -698,18 +698,13 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         foreach (string userId in _presenceToReconcile.Keys)
         {
             _presenceToReconcile.TryRemove(userId, out byte uncertainJoin);
-            (bool Connected, long Version)? transition = await _users.RunLockedAsync<(bool, long)?>(_channels.User(userId),
-                async localConnections =>
-                {
-                    bool join = localConnections > 0;
-                    return await ChangePresenceAsync(userId, join, reportJoin: uncertainJoin == 1)
-                        .ConfigureAwait(false) is { Transition: true } change
-                        ? (join, change.Version) : null;
-                }).ConfigureAwait(false);
+            PresenceChange? change = await _users.RunLockedAsync(_channels.User(userId),
+                localConnections => ChangePresenceAsync(userId, join: localConnections > 0, uncertainJoin == 1))
+                .ConfigureAwait(false);
 
-            if (transition is { } value)
+            if (change is { Transition: true } transition)
             {
-                await RaiseUserPresenceChangedAsync(userId, value.Connected, value.Version).ConfigureAwait(false);
+                await RaiseUserPresenceChangedAsync(userId, transition.Connected, transition.Version).ConfigureAwait(false);
             }
         }
     }
@@ -1120,7 +1115,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
         if (change is { Transition: true } first)
         {
-            await RaiseUserPresenceChangedAsync(userId, connected: true, first.Version).ConfigureAwait(false);
+            await RaiseUserPresenceChangedAsync(userId, first.Connected, first.Version).ConfigureAwait(false);
         }
     }
 

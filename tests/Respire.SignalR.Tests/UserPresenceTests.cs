@@ -394,6 +394,67 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task UncertainJoinThatResolvesAsALeaveReportsConnectedWhileAnotherServerHoldsTheUser()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        var hook = new PresenceHook();
+        await using var lost = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook, configure: static options => options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100));
+        await using var other = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var client = lost.Application.Services.GetRequiredService<RespireClient>();
+        var lostTransitions = Observe(lost);
+        var otherTransitions = Observe(other);
+        await lost.Manager.OnConnectedAsync(NewConnection("bob"));
+        await ExpectAsync(lostTransitions, "bob", connected: true);
+        string server = (await ServersAsync(client, tag, "bob")).Single();
+
+        // A's join is applied but its reply is lost. B joins and stays silent because A holds alice. A's only alice
+        // connection then closes before A reconciles, so reconciliation resolves the uncertain join as a leave.
+        await client.Hashes.SetAsync(tag + "user:alice", server, "1");
+        hook.RejectScripts = true;
+        var aliceOnLost = NewConnection("alice");
+        await lost.Manager.OnConnectedAsync(aliceOnLost);
+        await other.Manager.OnConnectedAsync(NewConnection("alice"));
+        await lost.Manager.OnDisconnectedAsync(aliceOnLost);
+        await AssertNoTransitionsAsync(lostTransitions, otherTransitions);
+
+        // Alice is still connected on B and nothing reported her, so the reconciliation reports her connected.
+        hook.RejectScripts = false;
+        await ExpectNextAsync(lostTransitions, "alice", connected: true);
+        await Assert.That(await ServersAsync(client, tag, "alice")).DoesNotContain(server);
+        await AssertNoTransitionsAsync(lostTransitions, otherTransitions);
+    }
+
+    [Test]
+    public async Task UncertainJoinThatResolvesAsALeaveWithNoOtherServerReportsDisconnected()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        string tag = Tag(prefix);
+        var hook = new PresenceHook();
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook, configure: static options => options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100));
+        var client = host.Application.Services.GetRequiredService<RespireClient>();
+        var transitions = Observe(host);
+        await host.Manager.OnConnectedAsync(NewConnection("bob"));
+        await ExpectAsync(transitions, "bob", connected: true);
+        string server = (await ServersAsync(client, tag, "bob")).Single();
+
+        await client.Hashes.SetAsync(tag + "user:alice", server, "1");
+        hook.RejectScripts = true;
+        var alice = NewConnection("alice");
+        await host.Manager.OnConnectedAsync(alice);
+        await host.Manager.OnDisconnectedAsync(alice);
+        await AssertNoTransitionsAsync(transitions);
+
+        // Nobody holds alice, so the last report must leave her offline.
+        hook.RejectScripts = false;
+        await ExpectNextAsync(transitions, "alice", connected: false);
+        await Assert.That(await ServersAsync(client, tag, "alice")).IsEmpty();
+        await AssertNoTransitionsAsync(transitions);
+    }
+
+    [Test]
     public async Task SlowUserRefreshDoesNotDelayLeaseRenewal()
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";

@@ -16,10 +16,12 @@ internal sealed class UserPresenceRegistry
     // KEYS[1]: the user's hash of server IDs, plus the 'v' version field. Server IDs end with a GUID, so none is 'v'.
     // KEYS[2]: this server's lease key, ending with ARGV[1].
     // ARGV[1]: this server. ARGV[2]: 1 to join, 0 to leave. ARGV[3]: lease and ARGV[4]: user TTL, in milliseconds.
-    // ARGV[5]: 1 when an earlier join's reply was lost, so nothing may have reported the user: report this join as a
-    // transition whatever the user's record holds. Another server that joined meanwhile saw this server and stayed silent.
-    // Returns { transition, version, leaseLost }. A join is a transition when this server was not yet recorded and no
-    // other live server holds the user; a leave is one when no other live server holds the user. The version is the
+    // ARGV[5]: 1 when an earlier join's reply was lost, so the user may never have been reported connected. Another
+    // server that joined meanwhile saw this server and stayed silent.
+    // Returns { report, version, leaseLost }, where report is 1 for connected, -1 for disconnected and 0 for none.
+    // A join reports connected when this server was not yet recorded and no other live server holds the user, or when
+    // the join is uncertain. A leave reports disconnected when no other live server holds the user; after an uncertain
+    // join, it reports connected when another live server still holds the user. The version is the
     // Redis clock in microseconds, or the previous version plus one when greater. It runs ahead of the clock only with
     // more than one change per microsecond for the user, so it keeps increasing after an abandoned key expires.
     private static readonly RespireScript ChangeScript = RespireScript.Create("""
@@ -48,11 +50,17 @@ internal sealed class UserPresenceRegistry
         redis.call('PEXPIRE', KEYS[1], ARGV[4])
         local leaseLost = 1 - redis.call('EXISTS', KEYS[2])
         redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
-        local transition = 0
-        if ARGV[5] == '1' or (others == 0 and changed == 1) then
-            transition = 1
+        local report = 0
+        if ARGV[2] == '1' then
+            if ARGV[5] == '1' or (others == 0 and changed == 1) then
+                report = 1
+            end
+        elseif others == 0 then
+            report = -1
+        elseif ARGV[5] == '1' then
+            report = 1
         end
-        return { transition, version, leaseLost }
+        return { report, version, leaseLost }
         """);
 
     private readonly RespireClient _client;
@@ -96,14 +104,15 @@ internal sealed class UserPresenceRegistry
         return Convert.ToHexString(physical);
     }
 
-    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, bool reportJoin,
+    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, bool uncertainJoin,
         CancellationToken cancellationToken)
     {
         using var result = await _client.Scripts.ExecuteAsync(ChangeScript, [UserKey(userId), _leaseKey],
-            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds, reportJoin ? 1L : 0L],
+            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds, uncertainJoin ? 1L : 0L],
             cancellationToken).ConfigureAwait(false);
         bool leaseLost = Interlocked.Exchange(ref _leased, 1) == 1 && result[2].AsInteger() == 1;
-        return new PresenceChange(result[0].AsInteger() == 1, result[1].AsInteger(), leaseLost);
+        long report = result[0].AsInteger();
+        return new PresenceChange(report != 0, report > 0, result[1].AsInteger(), leaseLost);
     }
 
     // Returns false when the lease had lapsed, so other servers may have pruned this server's entries.
@@ -175,4 +184,4 @@ internal sealed class UserPresenceRegistry
 
 // Transition: whether the change is a presence transition. Version: the user's presence version after the change.
 // LeaseLost: this server's lease had expired, so other servers may have pruned its other users.
-internal readonly record struct PresenceChange(bool Transition, long Version, bool LeaseLost);
+internal readonly record struct PresenceChange(bool Transition, bool Connected, long Version, bool LeaseLost);
