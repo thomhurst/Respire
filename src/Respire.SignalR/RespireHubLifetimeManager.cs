@@ -61,7 +61,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
                 if (_presenceRenewal is null && Volatile.Read(ref _disposed) == 0)
                 {
-                    _presenceRenewal = RenewPresenceAsync();
+                    _presenceRenewal = Task.WhenAll(RenewPresenceLeaseAsync(), MaintainPresenceAsync());
                 }
             }
         }
@@ -138,10 +138,13 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             UseShardedPubSub = configured.UseShardedPubSub,
             GroupAckTimeout = groupAckTimeout,
             RemoteClientResultTimeout = configured.RemoteClientResultTimeout,
+            PresenceRenewInterval = configured.PresenceRenewInterval,
+            PresenceRefreshInterval = configured.PresenceRefreshInterval,
         };
         _bus = new RespirePubSub(client, _options, logger, typeof(THub).FullName!);
         _clientResultHeartbeats = new(_bus, _clientResultsManager, logger);
-        _presence = new UserPresenceRegistry(client, configured.ChannelPrefix, typeof(THub).FullName!, _serverName);
+        _presence = new UserPresenceRegistry(client, configured.ChannelPrefix, typeof(THub).FullName!, _serverName,
+            configured.PresenceRenewInterval);
         _ackHandler = new AckHandler();
         _channels = new RedisChannels(typeof(THub).FullName!, _serverName);
 
@@ -547,7 +550,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         {
             if (change is { Transition: true } last)
             {
-                await RaiseUserPresenceChangedAsync(userId, connected: false, last.Version).ConfigureAwait(false);
+                await RaiseUserPresenceChangedAsync(userId, last.Connected, last.Version).ConfigureAwait(false);
             }
         }
     }
@@ -560,18 +563,21 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     // Returns the registry's decision, or null when the registry could not be updated.
     // The registry script decides atomically across servers.
-    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join)
+    // uncertainJoin: an earlier join's reply was lost, so the user may never have been reported connected.
+    private async Task<PresenceChange?> ChangePresenceAsync(string userId, bool join, bool uncertainJoin = false)
     {
         PresenceChange change;
 
         try
         {
-            change = await _presence.ChangeAsync(userId, join, _bus.Stopping).ConfigureAwait(false);
+            change = await _presence.ChangeAsync(userId, join, uncertainJoin, _bus.Stopping).ConfigureAwait(false);
         }
         catch (Exception error)
         {
-            // The script may or may not have run. Renewal reconciles the user with this server's connections.
-            _presenceToReconcile.TryAdd(userId, 0);
+            // The script may or may not have run. Reconciliation brings the user in line with this server's connections;
+            // a failed join stays uncertain until then, because nothing may have reported the user connected.
+            byte uncertain = join || uncertainJoin ? (byte)1 : (byte)0;
+            _presenceToReconcile.AddOrUpdate(userId, uncertain, (_, queued) => (byte)(queued | uncertain));
             RedisLog.PresenceUpdateFailed(_logger, error);
             return null;
         }
@@ -601,42 +607,65 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         return [.. _users.Ids.Select(channel => channel[prefixLength..])];
     }
 
-    // Each wait ends at the renewal interval, or early when a change found this server's lease lapsed.
-    private async Task RenewPresenceAsync()
+    // Renews this server's lease on its own timer, so reconciliation and refresh can never delay it.
+    private async Task RenewPresenceLeaseAsync()
     {
-        int renewalsPerRefresh = (int)(UserPresenceRegistry.UserRefreshInterval / UserPresenceRegistry.RenewInterval);
-        int renewalsUntilRefresh = renewalsPerRefresh;
+        using var timer = new PeriodicTimer(_options.PresenceRenewInterval);
+
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_bus.Stopping).ConfigureAwait(false))
+            {
+                if (!TracksPresence)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    if (!await _presence.RenewAsync(_bus.Stopping).ConfigureAwait(false))
+                    {
+                        ReconcileAllPresence();
+                    }
+                }
+                catch (Exception error) when (!_bus.Stopping.IsCancellationRequested)
+                {
+                    RedisLog.PresenceRenewFailed(_logger, error);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (_bus.Stopping.IsCancellationRequested)
+        {
+        }
+    }
+
+    // Retries queued users every renewal interval, or at once when woken, and refreshes user keys when due.
+    private async Task MaintainPresenceAsync()
+    {
+        long refreshDue = Stopwatch.GetTimestamp();
 
         try
         {
             while (true)
             {
-                bool woken = await _presenceWake.WaitAsync(UserPresenceRegistry.RenewInterval, _bus.Stopping).ConfigureAwait(false);
+                await _presenceWake.WaitAsync(_options.PresenceRenewInterval, _bus.Stopping).ConfigureAwait(false);
 
                 if (!TracksPresence)
                 {
                     continue;
                 }
 
-                if (!woken)
+                if (Stopwatch.GetElapsedTime(refreshDue) >= _options.PresenceRefreshInterval)
                 {
+                    refreshDue = Stopwatch.GetTimestamp();
+
                     try
                     {
-                        if (!await _presence.RenewAsync(_bus.Stopping).ConfigureAwait(false))
-                        {
-                            ReconcileAllPresence();
-                        }
-
-                        if (--renewalsUntilRefresh == 0)
-                        {
-                            renewalsUntilRefresh = renewalsPerRefresh;
-                            await RefreshPresenceAsync().ConfigureAwait(false);
-                        }
+                        await RefreshPresenceAsync().ConfigureAwait(false);
                     }
                     catch (Exception error) when (!_bus.Stopping.IsCancellationRequested)
                     {
                         RedisLog.PresenceRenewFailed(_logger, error);
-                        continue;
                     }
                 }
 
@@ -668,18 +697,14 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     {
         foreach (string userId in _presenceToReconcile.Keys)
         {
-            _presenceToReconcile.TryRemove(userId, out _);
-            (bool Connected, long Version)? transition = await _users.RunLockedAsync<(bool, long)?>(_channels.User(userId),
-                async localConnections =>
-                {
-                    bool join = localConnections > 0;
-                    return await ChangePresenceAsync(userId, join).ConfigureAwait(false) is { Transition: true } change
-                        ? (join, change.Version) : null;
-                }).ConfigureAwait(false);
+            _presenceToReconcile.TryRemove(userId, out byte uncertainJoin);
+            PresenceChange? change = await _users.RunLockedAsync(_channels.User(userId),
+                localConnections => ChangePresenceAsync(userId, join: localConnections > 0, uncertainJoin == 1))
+                .ConfigureAwait(false);
 
-            if (transition is { } value)
+            if (change is { Transition: true } transition)
             {
-                await RaiseUserPresenceChangedAsync(userId, value.Connected, value.Version).ConfigureAwait(false);
+                await RaiseUserPresenceChangedAsync(userId, transition.Connected, transition.Version).ConfigureAwait(false);
             }
         }
     }
@@ -1090,7 +1115,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
         if (change is { Transition: true } first)
         {
-            await RaiseUserPresenceChangedAsync(userId, connected: true, first.Version).ConfigureAwait(false);
+            await RaiseUserPresenceChangedAsync(userId, first.Connected, first.Version).ConfigureAwait(false);
         }
     }
 

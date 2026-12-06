@@ -158,9 +158,14 @@ server can publish after the handler for a newer connection on another server, a
 server a user who reconnects quickly can be reported as connected while the handler for
 their previous disconnection is still running. Keep the version with each user's published
 presence, and ignore a transition whose version is not greater than the stored one. The
-latest version then always reflects the user's latest change. Versions are at least the
-Redis server's clock in milliseconds, so they keep increasing after a user's presence record
-expires, unless that clock moves back.
+latest version then always reflects the user's latest change. A version is the Redis
+server's clock in microseconds, or one more than the user's previous version when that is
+greater. A version leads the clock only when the user changes more than once in one
+microsecond, and then by one microsecond per extra change. A record expires only after an
+hour without changes, by which time the clock has passed every earlier version. Versions
+therefore keep increasing after a user's presence record expires, unless the Redis clock
+moves back. Deleting a record by hand can break this order for a version that still leads
+the clock, so let records expire instead.
 
 ### Limits
 
@@ -175,17 +180,22 @@ expires, unless that clock moves back.
   connected. A server that shuts down cleanly removes itself from its users' records and
   releases its lease at once, but also reports nothing for the connections it was holding.
   Have clients re-read presence after they reconnect.
-- A transition can be reported twice: when a Redis call fails, the server retries on its
-  next lease renewal, and after a lapsed lease it records its users again. A failed call
-  logs warning event 22, and the connection still succeeds. A connection that opens while
-  Redis cannot be reached is reported once the retry succeeds.
+- A transition can be reported twice: when a Redis call fails, the server retries within 10
+  seconds, and after a lapsed lease it records its users again. A failed call logs warning
+  event 22, and the connection still succeeds. A connection that opens while Redis cannot be
+  reached is reported once the retry succeeds. The retry reports it even if Redis applied the
+  first attempt and only its reply was lost, and even if another server has since connected
+  the user, so it may repeat that server's report. If the connection has closed by the time
+  of the retry, the retry reports the user connected when another server still holds them,
+  and disconnected otherwise.
 - If Redis loses acknowledged writes, for example in a failover to a replica that had not
   received them, a transition can be missed.
 
 Apps that attach no handler pay nothing: connections make no presence requests. With a
 handler, a user's first and last connection on each server each run one script, and each
 server renews its lease every 10 seconds. Every 10 minutes, each server also extends the
-Redis record of every user it holds, 256 commands at a time. The server runs the script while
+Redis record of every user it holds, 256 commands at a time. Lease renewal runs on its own
+timer, so retries and these refreshes never delay it. The server runs the script while
 it holds the lock that orders user subscription changes. That lock is shared by all users on
 the server, so a burst of users connecting or leaving at once takes one extra round trip per
 user.
@@ -193,10 +203,11 @@ user.
 In Redis, presence uses one hash per user, holding the IDs of the servers that hold the user
 and the user's version, and one lease key per server. A user's hash expires one hour after
 the last change or refresh, so records of users that no server holds are removed. All of a
-hub's presence keys share one Cluster hash tag built from the client's pub/sub prefix,
-`ChannelPrefix` and the hub's type name, the same parts that name the hub's channels, so
-apps that share channels share presence and other apps do not. In Cluster mode the keys are
-stored in one slot. A client key prefix applies to these keys.
+hub's presence keys share one Cluster hash tag: the hex encoding of the hub's physical
+channel prefix, which is the client's pub/sub prefix bytes followed by `ChannelPrefix` and the
+hub's type name in UTF-8. Apps that share channels share presence, however their prefixes
+are configured, and other apps do not. In Cluster mode the keys are stored in one slot. A
+client key prefix applies to these keys.
 
 ## Manage groups by user
 

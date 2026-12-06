@@ -1,26 +1,29 @@
+using System.Text;
+
 namespace Respire.SignalR.Internal;
 
 // Records which servers hold each user's connections, so every presence decision is one atomic
 // Redis script. A server's entries count only while its lease key exists; a server that stops
 // renewing its lease is pruned by the next change for that user. Each user key also holds a version
 // that increases with every change, so consumers can order transitions reported by different servers.
-// Keys share one hash tag per physical hub channel namespace, so a script stays in one Cluster slot.
+// Keys share one hash tag per physical hub channel prefix, so a script stays in one Cluster slot.
 internal sealed class UserPresenceRegistry
 {
-    internal static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
-    internal static readonly TimeSpan RenewInterval = TimeSpan.FromSeconds(10);
-
     // Abandoned user keys expire after this; servers refresh the keys of users they hold well before it.
     internal static readonly TimeSpan UserTtl = TimeSpan.FromHours(1);
-    internal static readonly TimeSpan UserRefreshInterval = TimeSpan.FromMinutes(10);
     private const int BatchSize = 256;
 
     // KEYS[1]: the user's hash of server IDs, plus the 'v' version field. Server IDs end with a GUID, so none is 'v'.
     // KEYS[2]: this server's lease key, ending with ARGV[1].
     // ARGV[1]: this server. ARGV[2]: 1 to join, 0 to leave. ARGV[3]: lease and ARGV[4]: user TTL, in milliseconds.
-    // Returns { transition, version, leaseLost }. A join is a transition when this server was not yet recorded and no
-    // other live server holds the user; a leave is one when no other live server holds the user. The version is at
-    // least the Redis clock in milliseconds, so it keeps increasing after an abandoned key expires.
+    // ARGV[5]: 1 when an earlier join's reply was lost, so the user may never have been reported connected. Another
+    // server that joined meanwhile saw this server and stayed silent.
+    // Returns { report, version, leaseLost }, where report is 1 for connected, -1 for disconnected and 0 for none.
+    // A join reports connected when this server was not yet recorded and no other live server holds the user, or when
+    // the join is uncertain. A leave reports disconnected when no other live server holds the user; after an uncertain
+    // join, it reports connected when another live server still holds the user. The version is the
+    // Redis clock in microseconds, or the previous version plus one when greater. It runs ahead of the clock only with
+    // more than one change per microsecond for the user, so it keeps increasing after an abandoned key expires.
     private static readonly RespireScript ChangeScript = RespireScript.Create("""
         local leasePrefix = string.sub(KEYS[2], 1, #KEYS[2] - #ARGV[1])
         local others = 0
@@ -42,56 +45,81 @@ internal sealed class UserPresenceRegistry
         end
         local time = redis.call('TIME')
         local version = math.max((tonumber(redis.call('HGET', KEYS[1], 'v')) or 0) + 1,
-            tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000))
+            tonumber(time[1]) * 1000000 + tonumber(time[2]))
         redis.call('HSET', KEYS[1], 'v', string.format('%.0f', version))
         redis.call('PEXPIRE', KEYS[1], ARGV[4])
         local leaseLost = 1 - redis.call('EXISTS', KEYS[2])
         redis.call('SET', KEYS[2], '1', 'PX', ARGV[3])
-        local transition = 0
-        if others == 0 and changed == 1 then
-            transition = 1
+        local report = 0
+        if ARGV[2] == '1' then
+            if ARGV[5] == '1' or (others == 0 and changed == 1) then
+                report = 1
+            end
+        elseif others == 0 then
+            report = -1
+        elseif ARGV[5] == '1' then
+            report = 1
         end
-        return { transition, version, leaseLost }
+        return { report, version, leaseLost }
         """);
 
     private readonly RespireClient _client;
     private readonly string _serverName;
     private readonly string _userKeyPrefix;
     private readonly RespireKey _leaseKey;
-    private readonly RespireValue _leaseMilliseconds = (long)Lease.TotalMilliseconds;
+    private readonly RespireValue _leaseMilliseconds;
     private readonly RespireValue _userTtlMilliseconds = (long)UserTtl.TotalMilliseconds;
 
     // Set once this server has created its lease. Before then, a missing lease is expected, not lost.
     private int _leased;
 
-    // The namespace matches the backplane's physical channels: the client's pub/sub prefix, then the channel prefix and hub.
-    // Apps that share those channels share presence; apps that differ in any part do not.
-    internal UserPresenceRegistry(RespireClient client, string channelPrefix, string hub, string serverName)
+    // The namespace is the backplane's physical channel prefix: the client's pub/sub prefix bytes, then the UTF-8
+    // channel prefix and hub name. It is written as hex of those bytes, so apps that share channels share presence
+    // however their prefixes were configured, and apps whose channels differ never collide.
+    // The lease lasts three renewal intervals, so one slow or failed renewal does not expire it.
+    internal UserPresenceRegistry(RespireClient client, string channelPrefix, string hub, string serverName,
+        TimeSpan renewInterval)
     {
         _client = client;
         _serverName = serverName;
-        string pubSubPrefix = client.PubSubPrefix is not { } prefix ? ""
-            : prefix.Text ?? "0x" + Convert.ToHexString(prefix.Bytes);
-        string tag = "{" + pubSubPrefix + channelPrefix + hub + "}:presence:";
+        Lease = renewInterval * 3;
+        _leaseMilliseconds = (long)Lease.TotalMilliseconds;
+        string tag = "{" + Namespace(client.PubSubPrefix?.Bytes, channelPrefix + hub) + "}:presence:";
         _userKeyPrefix = tag + "user:";
         _leaseKey = tag + "server:" + serverName;
     }
 
+    internal TimeSpan Lease
+    {
+        get;
+    }
+
     internal string UserKey(string userId) => _userKeyPrefix + userId;
 
-    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, CancellationToken cancellationToken)
+    internal static string Namespace(ReadOnlySpan<byte> pubSubPrefix, string channelPrefix)
+    {
+        byte[] physical = new byte[pubSubPrefix.Length + Encoding.UTF8.GetByteCount(channelPrefix)];
+        pubSubPrefix.CopyTo(physical);
+        Encoding.UTF8.GetBytes(channelPrefix, physical.AsSpan(pubSubPrefix.Length));
+        return Convert.ToHexString(physical);
+    }
+
+    internal async ValueTask<PresenceChange> ChangeAsync(string userId, bool join, bool uncertainJoin,
+        CancellationToken cancellationToken)
     {
         using var result = await _client.Scripts.ExecuteAsync(ChangeScript, [UserKey(userId), _leaseKey],
-            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds], cancellationToken).ConfigureAwait(false);
+            [_serverName, join ? 1L : 0L, _leaseMilliseconds, _userTtlMilliseconds, uncertainJoin ? 1L : 0L],
+            cancellationToken).ConfigureAwait(false);
         bool leaseLost = Interlocked.Exchange(ref _leased, 1) == 1 && result[2].AsInteger() == 1;
-        return new PresenceChange(result[0].AsInteger() == 1, result[1].AsInteger(), leaseLost);
+        long report = result[0].AsInteger();
+        return new PresenceChange(report != 0, report > 0, result[1].AsInteger(), leaseLost);
     }
 
     // Returns false when the lease had lapsed, so other servers may have pruned this server's entries.
     internal async ValueTask<bool> RenewAsync(CancellationToken cancellationToken)
     {
-        if (await _client.Keys.ExpireAsync(_leaseKey, RespireExpiry.In(Lease), cancellationToken: cancellationToken)
-            .ConfigureAwait(false))
+        if (await _client.Strings.SetAsync(_leaseKey, (RespireValue)1L, RespireExpiry.In(Lease), RespireSetWhen.Exists,
+            cancellationToken).ConfigureAwait(false))
         {
             return true;
         }
@@ -156,4 +184,4 @@ internal sealed class UserPresenceRegistry
 
 // Transition: whether the change is a presence transition. Version: the user's presence version after the change.
 // LeaseLost: this server's lease had expired, so other servers may have pruned its other users.
-internal readonly record struct PresenceChange(bool Transition, long Version, bool LeaseLost);
+internal readonly record struct PresenceChange(bool Transition, bool Connected, long Version, bool LeaseLost);
