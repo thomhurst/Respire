@@ -1,5 +1,6 @@
 // Adapted from dotnet/aspnetcore v8.0.31 under the MIT license; see LICENSE-Microsoft.txt.
 using System.Buffers;
+using System.Diagnostics;
 using MessagePack;
 
 namespace Respire.SignalR.Internal;
@@ -8,11 +9,14 @@ namespace Respire.SignalR.Internal;
 internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 {
     internal byte[] WriteInvocation(string methodName, object?[] args, string? invocationId = null,
-        IReadOnlyList<string>? excludedConnectionIds = null, string? returnChannel = null, bool requestHeartbeat = false)
+        IReadOnlyList<string>? excludedConnectionIds = null, string? returnChannel = null, bool requestHeartbeat = false,
+        IReadOnlyList<string>? excludedUserIds = null)
     {
+        bool excludesUsers = excludedUserIds is { Count: > 0 };
+        Debug.Assert(!excludesUsers || returnChannel is null, "Client results cannot exclude users.");
         var buffer = new ArrayBufferWriter<byte>();
         var writer = new MessagePackWriter(buffer);
-        writer.WriteArrayHeader(returnChannel is null ? 2 : requestHeartbeat ? 5 : 4);
+        writer.WriteArrayHeader(excludesUsers ? 4 : returnChannel is null ? 2 : requestHeartbeat ? 5 : 4);
         writer.WriteArrayHeader(excludedConnectionIds?.Count ?? 0);
 
         if (excludedConnectionIds is not null)
@@ -30,6 +34,21 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         {
             writer.Write(message.ProtocolName);
             writer.Write(message.Serialized.Span);
+        }
+
+        if (excludesUsers)
+        {
+            // Respire extension in the invocation ID position. Microsoft's reader and older Respire readers
+            // expect a string there and reject the array, so they drop the message rather than deliver it
+            // to excluded users.
+            writer.WriteArrayHeader(excludedUserIds!.Count);
+
+            foreach (var id in excludedUserIds)
+            {
+                writer.Write(id);
+            }
+
+            writer.WriteNil();
         }
 
         if (returnChannel is not null)
@@ -56,7 +75,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         writer.Write(command.ServerName);
         writer.Write((byte)command.Action);
         writer.Write(command.GroupName);
-        writer.Write(command.ConnectionId);
+        writer.Write(command.Target);
         writer.Flush();
         return buffer.WrittenSpan.ToArray();
     }
@@ -133,10 +152,34 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
             messages[i] = new(protocol, bytes.ToArray());
         }
 
+        if (count > 3 && reader.NextMessagePackType == MessagePackType.Array)
+        {
+            return new(new SerializedHubMessage(messages), ids, excludedUserIds: ReadUserIds(ref reader));
+        }
+
         var invocationId = count > 3 ? ReadString(ref reader) : null;
         var returnChannel = count > 3 ? ReadString(ref reader) : null;
         var requestHeartbeat = count > 4 && reader.ReadBoolean();
         return new(new SerializedHubMessage(messages), ids, invocationId, returnChannel, requestHeartbeat);
+    }
+
+    private static HashSet<string> ReadUserIds(ref MessagePackReader reader)
+    {
+        var count = reader.ReadArrayHeader();
+
+        if (count > reader.Sequence.Length - reader.Consumed)
+        {
+            throw new InvalidDataException("Invalid excluded user count.");
+        }
+
+        var ids = new HashSet<string>(count, StringComparer.Ordinal);
+
+        for (var i = 0; i < count; i++)
+        {
+            ids.Add(ReadString(ref reader));
+        }
+
+        return ids;
     }
 
     internal static RedisGroupCommand ReadGroupCommand(ReadOnlyMemory<byte> data)

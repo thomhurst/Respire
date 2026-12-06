@@ -23,6 +23,7 @@ public static class RespireSignalRServiceCollectionExtensions
         builder.Services.AddSingleton(typeof(HubLifetimeManager<>), typeof(RespireHubLifetimeManager<>));
         builder.Services.AddSingleton(typeof(IRespireHubSubscribers<>), typeof(RespireHubSubscribers<>));
         builder.Services.AddSingleton(typeof(IRespireHubPresence<>), typeof(RespireHubPresence<>));
+        builder.Services.AddSingleton(typeof(IRespireHubUserGroups<>), typeof(RespireHubUserGroups<>));
         return builder;
     }
 }

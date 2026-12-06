@@ -28,6 +28,22 @@ internal sealed class RedisSubscriptionManager
         }
     }
 
+    /// <summary>Returns a snapshot of the local connections subscribed to <paramref name="id"/>.</summary>
+    public List<HubConnectionContext> GetConnections(string id)
+    {
+        var connections = new List<HubConnectionContext>();
+
+        if (_subscriptions.TryGetValue(id, out var subscription))
+        {
+            foreach (var connection in subscription)
+            {
+                connections.Add(connection);
+            }
+        }
+
+        return connections;
+    }
+
     public async Task AddSubscriptionAsync(string id, HubConnectionContext connection, Func<string, HubConnectionStore, Task> subscribeMethod)
     {
         await _lock.WaitAsync().ConfigureAwait(false);
