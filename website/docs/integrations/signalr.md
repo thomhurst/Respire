@@ -67,6 +67,9 @@ discards them and closes the connection. SignalR tells the client that it may re
 with automatic reconnect enabled opens a new connection. Messages it missed are not replayed, so
 reload state and rejoin groups after reconnecting.
 
+A client that is still not reading cannot receive the close message. It is sent no more broadcast,
+group or user messages, and its connection ends when SignalR's own timeouts expire.
+
 The limit counts messages, not bytes. Raise it if you send bursts that healthy clients need time to
 receive, and lower it to use less memory for stalled clients. Clients on the same server share the
 memory of a message sent to all of them.

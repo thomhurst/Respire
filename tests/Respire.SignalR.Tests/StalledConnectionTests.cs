@@ -387,9 +387,11 @@ public class StalledConnectionTests(RedisTestContainer fixture)
             var frame = message.GetSerializedMessage(Json);
             // JSON messages end with a record separator.
             using var document = JsonDocument.Parse(frame[..^1]);
+            // Decide first: a test that reads the message may resume or fail the write at once.
+            ValueTask write = _resumed.Task.IsCompleted ? default : new(_resumed.Task.WaitAsync(cancellationToken));
             Received.Writer.TryWrite(document.RootElement.GetProperty("arguments")[0].GetString()!);
 
-            return _resumed.Task.IsCompleted ? default : new(_resumed.Task.WaitAsync(cancellationToken));
+            return write;
         }
 
         private static DefaultConnectionContext CreateContext(string id)
