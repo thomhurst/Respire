@@ -50,9 +50,40 @@ the client is missing, and the replica cannot publish the result back to the pri
 | --- | --- | --- |
 | `ChannelPrefix` | `""` | Literal channel prefix; no separator is added |
 | `SubscriptionBufferSize` | 1024 | Messages buffered per channel; overflow drops the oldest. Group changes between servers buffer at least 65,536 |
+| `MaxPendingMessagesPerConnection` | 1024 | Broadcast, group and user messages that can wait for one slow client (see [Slow clients](#slow-clients)) |
+| `AbortSlowConnections` | `true` | Close a connection that exceeds that limit, instead of making its channels wait |
 | `GroupAckTimeout` | 30 seconds | How long a remote group change waits for acknowledgement |
 | `RemoteClientResultTimeout` | 30 seconds | How long a receiving server keeps forwarded client-result state (up to 4,294,967,294 ms) |
 | `UseShardedPubSub` | `false` | Use sharded pub/sub (see [Cluster](#cluster-and-sharded-pubsub)) |
+
+## Slow clients
+
+A client that stops reading, such as a phone that loses signal, does not delay broadcast, group or
+user messages to other clients. Its messages wait on the server, in order for each channel, and are
+sent if it starts reading again.
+
+When `MaxPendingMessagesPerConnection` messages are already waiting and another arrives, the server
+discards them and closes the connection. SignalR tells the client that it may reconnect, so a client
+with automatic reconnect enabled opens a new connection. Messages it missed are not replayed, so
+reload state and rejoin groups after reconnecting.
+
+A client that is still not reading cannot receive the close message. It is sent no more broadcast,
+group or user messages, and its connection ends when SignalR's own timeouts expire.
+
+The limit counts messages, not bytes. Raise it if you send bursts that healthy clients need time to
+receive, and lower it to use less memory for stalled clients. Clients on the same server share the
+memory of a message sent to all of them.
+
+Each closed connection logs warning `SlowConnectionAborted` (26) and adds to the
+`respire.signalr.connections.aborted` counter.
+
+Set `AbortSlowConnections` to `false` to keep the connection open. Once its limit is reached, each
+channel that has a message for the client waits until there is room. Other recipients on that server
+wait too, and when the channel's `SubscriptionBufferSize` overflows, the oldest messages are lost for
+all of them.
+
+Messages sent to one connection ID from another server do not count towards the limit. They wait in
+that connection's own channel buffer, which drops the oldest when it overflows.
 
 ## Check group and user subscribers
 
@@ -360,8 +391,10 @@ ended. The `Respire.SignalR` meter (register with `AddMeter`) exposes:
 | --- | --- |
 | `respire.signalr.delivery.gaps` | Observed gaps |
 | `respire.signalr.messages.dropped` | Known local buffer discards |
+| `respire.signalr.connections.aborted` | Connections closed because their [client was too slow](#slow-clients) |
 
-Both have `signalr.hub` and `reason` tags, and no channel, group, user, or connection IDs.
+All have a `signalr.hub` tag, and the first two also have `reason`. None has channel, group, user, or
+connection IDs.
 
 Pending operations:
 

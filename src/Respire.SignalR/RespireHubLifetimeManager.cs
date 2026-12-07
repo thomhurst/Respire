@@ -33,6 +33,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private const int MaxConcurrentReconciliations = 64;
 
     private readonly HubConnectionStore _connections = new HubConnectionStore();
+    private readonly ConcurrentDictionary<HubConnectionContext, ConnectionWriter> _writers = new();
     private readonly RedisSubscriptionManager _groups = new RedisSubscriptionManager();
     private readonly RedisSubscriptionManager _users = new RedisSubscriptionManager();
     private readonly RespirePubSub _bus;
@@ -143,11 +144,18 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             throw new ArgumentOutOfRangeException(nameof(options), "Remote client result timeout must be positive and within the timer limit.");
         }
 
+        if (configured.MaxPendingMessagesPerConnection <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Maximum pending messages per connection must be positive.");
+        }
+
         _options = new RespireSignalROptions
         {
             ChannelPrefix = configured.ChannelPrefix,
             SubscriptionBufferSize = configured.SubscriptionBufferSize,
             UseShardedPubSub = configured.UseShardedPubSub,
+            MaxPendingMessagesPerConnection = configured.MaxPendingMessagesPerConnection,
+            AbortSlowConnections = configured.AbortSlowConnections,
             GroupAckTimeout = groupAckTimeout,
             RemoteClientResultTimeout = configured.RemoteClientResultTimeout,
             PresenceRenewInterval = configured.PresenceRenewInterval,
@@ -186,6 +194,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
         var userTask = Task.CompletedTask;
 
+        _writers[connection] = new ConnectionWriter(connection, _options, _bus);
         _connections.Add(connection);
 
         var connectionTask = SubscribeToConnection(connection);
@@ -206,6 +215,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     public override async Task OnDisconnectedAsync(HubConnectionContext connection)
     {
         _connections.Remove(connection);
+        _writers.TryRemove(connection, out _);
 
         // Failed initialization may not have attached this manager's connection state.
         if (connection.Features.Get<IRedisFeature>() is null || Volatile.Read(ref _disposed) != 0)
@@ -803,6 +813,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         }
         finally
         {
+            // Stopping the bus cancels the writes that consumers left pending. Drains do not fault.
+            await Task.WhenAll(_writers.Values.Select(static writer => writer.Drain)).ConfigureAwait(false);
+
             // The bus stops every consumer even when an unsubscribe fails, so no group message can
             // reach this manager's connections now. Another manager sharing the subscription may
             // acknowledge on its own again.
@@ -914,6 +927,30 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         return _clientResultsManager.TryGetType(invocationId, out type);
     }
 
+    // Hands the message to each recipient's writer, so a client that stops reading does not delay the others.
+    private Task WriteAsync(List<HubConnectionContext> recipients, SerializedHubMessage message, CancellationToken stopping)
+    {
+        List<Task>? waiting = null;
+
+        foreach (var recipient in recipients)
+        {
+            // A connection without a writer has disconnected.
+            if (!_writers.TryGetValue(recipient, out var writer))
+            {
+                continue;
+            }
+
+            var write = writer.WriteAsync(message, stopping);
+
+            if (!write.IsCompletedSuccessfully)
+            {
+                (waiting ??= []).Add(write.AsTask());
+            }
+        }
+
+        return waiting is null ? Task.CompletedTask : Task.WhenAll(waiting);
+    }
+
     private async Task SubscribeToAll()
     {
         RedisLog.Subscribing(_logger, _channels.All);
@@ -926,18 +963,18 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
                 var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
 
-                var tasks = new List<Task>(_connections.Count);
+                var recipients = new List<HubConnectionContext>(_connections.Count);
 
                 foreach (var connection in _connections)
                 {
                     if (invocation.ExcludedConnectionIds == null || !invocation.ExcludedConnectionIds.Contains(connection.ConnectionId))
                     {
-                        tasks.Add(connection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
+                        recipients.Add(connection);
                     }
                 }
 
-                await Task.WhenAll(tasks).ConfigureAwait(false);
-                RedisLog.BroadcastWritten(_logger, tasks.Count);
+                await WriteAsync(recipients, invocation.Message, channelMessage.Stopping).ConfigureAwait(false);
+                RedisLog.BroadcastWritten(_logger, recipients.Count);
             }
             catch (Exception ex)
             {
@@ -1150,14 +1187,14 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             {
                 var invocation = RedisProtocol.ReadInvocation(channelMessage.Message);
 
-                var tasks = new List<Task>(subscriptions.Count);
+                var recipients = new List<HubConnectionContext>(subscriptions.Count);
 
                 foreach (var userConnection in subscriptions)
                 {
-                    tasks.Add(userConnection.WriteAsync(invocation.Message, channelMessage.Stopping).AsTask());
+                    recipients.Add(userConnection);
                 }
 
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                await WriteAsync(recipients, invocation.Message, channelMessage.Stopping).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1195,14 +1232,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                     recipients.Add(groupConnection);
                 }
 
-                var tasks = new Task[recipients.Count];
-
-                for (int i = 0; i < tasks.Length; i++)
-                {
-                    tasks[i] = recipients[i].WriteAsync(invocation.Message, channelMessage.Stopping).AsTask();
-                }
-
-                await Task.WhenAll(tasks).ConfigureAwait(false);
+                await WriteAsync(recipients, invocation.Message, channelMessage.Stopping).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
