@@ -1,7 +1,6 @@
 // Adapted from dotnet/aspnetcore v8.0.31 under the MIT license; see LICENSE-Microsoft.txt.
 using System.Buffers;
 using System.Diagnostics;
-using MessagePack;
 
 namespace Respire.SignalR.Internal;
 
@@ -14,7 +13,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
     {
         bool excludesUsers = excludedUserIds is { Count: > 0 };
         Debug.Assert(!excludesUsers || returnChannel is null, "Client results cannot exclude users.");
-        using var writer = new MessagePackWriter();
+        using var writer = new EnvelopeWriter();
         writer.WriteArrayHeader(excludesUsers ? 4 : returnChannel is null ? 2 : requestHeartbeat ? 5 : 4);
         writer.WriteArrayHeader(excludedConnectionIds?.Count ?? 0);
 
@@ -66,11 +65,11 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static byte[] WriteGroupCommand(RedisGroupCommand command)
     {
-        using var writer = new MessagePackWriter();
+        using var writer = new EnvelopeWriter();
         writer.WriteArrayHeader(5);
         writer.WriteInt32(command.Id);
         writer.WriteString(command.ServerName);
-        writer.WriteByte((byte)command.Action);
+        writer.WriteInt32((byte)command.Action);
         writer.WriteString(command.GroupName);
         writer.WriteString(command.Target);
         return writer.ToArray();
@@ -78,7 +77,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static byte[] WriteAck(int id)
     {
-        using var writer = new MessagePackWriter();
+        using var writer = new EnvelopeWriter();
         writer.WriteArrayHeader(1);
         writer.WriteInt32(id);
         return writer.ToArray();
@@ -86,7 +85,7 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static byte[] WriteHeartbeat(string invocationId)
     {
-        using var writer = new MessagePackWriter();
+        using var writer = new EnvelopeWriter();
         writer.WriteArrayHeader(1);
         writer.WriteString(invocationId);
         return writer.ToArray();
@@ -94,14 +93,14 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static string ReadHeartbeat(ReadOnlyMemory<byte> data)
     {
-        using var reader = new MessagePackReader(data);
-        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 1);
-        return RequireString(reader.ReadString());
+        var reader = new EnvelopeReader(data);
+        ReadEnvelope(ref reader, 1);
+        return reader.ReadString();
     }
 
     internal static byte[] WriteCompletionMessage(ReadOnlyMemory<byte> message, string protocol)
     {
-        using var writer = new MessagePackWriter();
+        using var writer = new EnvelopeWriter();
         writer.WriteArrayHeader(2);
         writer.WriteString(protocol);
         writer.WriteBinary(message.Span);
@@ -110,111 +109,88 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static RedisInvocation ReadInvocation(ReadOnlyMemory<byte> data)
     {
-        using var reader = new MessagePackReader(data);
-        var count = ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 2);
+        var reader = new EnvelopeReader(data);
+        var count = ReadEnvelope(ref reader, 2);
         var idsCount = reader.ReadArrayHeader();
-
-        if (idsCount > reader.BytesRemaining)
-        {
-            throw new InvalidDataException("Invalid excluded connection count.");
-        }
-
         string[]? ids = idsCount == 0 ? null : new string[idsCount];
 
         for (var i = 0; i < idsCount; i++)
         {
-            ids![i] = RequireString(reader.ReadString());
+            ids![i] = reader.ReadString();
         }
 
-        var protocolsCount = reader.ReadMapHeader();
-
-        if (protocolsCount > reader.BytesRemaining / 2)
-        {
-            throw new InvalidDataException("Invalid hub protocol count.");
-        }
-
-        var messages = new SerializedMessage[protocolsCount];
+        var messages = new SerializedMessage[reader.ReadMapHeader()];
 
         for (var i = 0; i < messages.Length; i++)
         {
-            var protocol = RequireString(reader.ReadString());
-            var bytes = reader.ReadBinary();
-            messages[i] = new(protocol, bytes);
+            var protocol = reader.ReadString();
+            messages[i] = new(protocol, reader.ReadBinary().ToArray());
         }
 
-        if (count > 3 && reader.NextMessagePackType == MessagePackType.Array)
+        if (count > 3 && reader.NextIsArray)
         {
-            var userIdsCount = reader.ReadArrayHeader();
-
-            if (userIdsCount > reader.BytesRemaining)
-            {
-                throw new InvalidDataException("Invalid excluded user count.");
-            }
-
-            var userIds = new HashSet<string>(userIdsCount, StringComparer.Ordinal);
-
-            for (var i = 0; i < userIdsCount; i++)
-            {
-                userIds.Add(RequireString(reader.ReadString()));
-            }
-
-            return new(new SerializedHubMessage(messages), ids, excludedUserIds: userIds);
+            return new(new SerializedHubMessage(messages), ids, excludedUserIds: ReadUserIds(ref reader));
         }
 
-        var invocationId = count > 3 ? RequireString(reader.ReadString()) : null;
-        var returnChannel = count > 3 ? RequireString(reader.ReadString()) : null;
+        var invocationId = count > 3 ? reader.ReadString() : null;
+        var returnChannel = count > 3 ? reader.ReadString() : null;
         var requestHeartbeat = count > 4 && reader.ReadBoolean();
         return new(new SerializedHubMessage(messages), ids, invocationId, returnChannel, requestHeartbeat);
     }
 
+    private static HashSet<string> ReadUserIds(ref EnvelopeReader reader)
+    {
+        var count = reader.ReadArrayHeader();
+        var ids = new HashSet<string>(count, StringComparer.Ordinal);
+
+        for (var i = 0; i < count; i++)
+        {
+            ids.Add(reader.ReadString());
+        }
+
+        return ids;
+    }
+
     internal static RedisGroupCommand ReadGroupCommand(ReadOnlyMemory<byte> data)
     {
-        using var reader = new MessagePackReader(data);
-        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 5);
+        var reader = new EnvelopeReader(data);
+        ReadEnvelope(ref reader, 5);
         var id = reader.ReadInt32();
-        var server = RequireString(reader.ReadString());
-        var action = (GroupAction)reader.ReadByte();
+        var server = reader.ReadString();
+        var action = reader.ReadInt32();
 
-        if (action is not (GroupAction.Add or GroupAction.Remove))
+        if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove))
         {
             throw new InvalidDataException("Invalid group action.");
         }
 
-        return new(id, server, action, RequireString(reader.ReadString()), RequireString(reader.ReadString()));
+        return new(id, server, (GroupAction)action, reader.ReadString(), reader.ReadString());
     }
 
     internal static int ReadAck(ReadOnlyMemory<byte> data)
     {
-        using var reader = new MessagePackReader(data);
-        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 1);
+        var reader = new EnvelopeReader(data);
+        ReadEnvelope(ref reader, 1);
         return reader.ReadInt32();
     }
 
     internal static RedisCompletion ReadCompletion(ReadOnlyMemory<byte> data)
     {
-        using var reader = new MessagePackReader(data);
-        ReadEnvelope(reader.ReadArrayHeader(), reader.BytesRemaining, 2);
-        var protocol = RequireString(reader.ReadString());
-        var length = reader.ReadBinHeader();
-
-        if (length < 0 || length > reader.BytesRemaining)
-        {
-            throw new InvalidDataException("Invalid client result length.");
-        }
-
-        return new(protocol, new ReadOnlySequence<byte>(data.Slice((int)reader.BytesConsumed, length)));
+        var reader = new EnvelopeReader(data);
+        ReadEnvelope(ref reader, 2);
+        var protocol = reader.ReadString();
+        return new(protocol, new ReadOnlySequence<byte>(reader.ReadBinary()));
     }
 
-    private static int ReadEnvelope(int count, long remaining, int minimum)
+    private static int ReadEnvelope(ref EnvelopeReader reader, int minimum)
     {
-        if (count < minimum || count > remaining)
+        var count = reader.ReadArrayHeader();
+
+        if (count < minimum)
         {
             throw new InvalidDataException("Invalid backplane envelope.");
         }
 
         return count;
     }
-
-    private static string RequireString(string? value)
-        => value ?? throw new InvalidDataException("Missing backplane string.");
 }
