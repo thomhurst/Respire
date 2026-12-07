@@ -926,11 +926,9 @@ public class SentinelTests
     [Test]
     public async Task ConnectAsync_FallsBackWhenSentinelReportsUnreachablePrimary()
     {
-        using var unavailablePrimary = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        unavailablePrimary.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var unavailablePrimaryPort = ((IPEndPoint)unavailablePrimary.LocalEndPoint!).Port;
+        using var unavailablePrimary = new ReservedUnavailablePort();
         await using var primary = new FakeRespServer(PrimaryRole, FakeRespServer.PongReply);
-        await using var staleSentinel = new FakeRespServer(PrimaryReply(unavailablePrimaryPort));
+        await using var staleSentinel = new FakeRespServer(PrimaryReply(unavailablePrimary.Port));
         await using var currentSentinel = new FakeRespServer(PrimaryReply(primary.Port));
 
 #pragma warning disable RESP010 // Each scenario owns its Sentinel discovery state and disposes the client with its fake topology.

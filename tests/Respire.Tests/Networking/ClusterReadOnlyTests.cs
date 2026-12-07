@@ -1262,11 +1262,17 @@ public class ClusterReadOnlyTests
     {
         using var unavailable = new ReservedUnavailablePort();
         var port = unavailable.Port;
-        using var competing = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+
+        // On macOS the reservation only covers ephemeral allocation; the test below checks that.
+        if (!OperatingSystem.IsMacOS())
         {
-            ExclusiveAddressUse = true,
-        };
-        await Assert.That(() => competing.Bind(new IPEndPoint(IPAddress.Loopback, port))).Throws<SocketException>();
+            using var competing = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp)
+            {
+                ExclusiveAddressUse = true,
+            };
+            await Assert.That(() => competing.Bind(new IPEndPoint(IPAddress.Loopback, port))).Throws<SocketException>();
+        }
+
         using var connection = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         var error = await Assert.That(async () => await connection.ConnectAsync(
@@ -1274,4 +1280,42 @@ public class ClusterReadOnlyTests
         await Assert.That(error!.SocketErrorCode).IsEqualTo(SocketError.ConnectionRefused);
     }
 
+    [Test]
+    public async Task UnavailableEndpointsAreNotAllocatedToOtherFixtures()
+    {
+        var reserved = new List<ReservedUnavailablePort>();
+
+        try
+        {
+            for (var i = 0; i < 64; i++)
+            {
+                reserved.Add(new());
+            }
+
+            var ports = reserved.Select(endpoint => endpoint.Port).ToHashSet();
+            var collisions = 0;
+
+            // macOS picks from 16,384 ports at random, so unprotected reservations would collide about 16 times.
+            for (var i = 0; i < 4096; i++)
+            {
+                using var other = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                other.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+                if (ports.Contains(((IPEndPoint)other.LocalEndPoint!).Port))
+                {
+                    collisions++;
+                }
+            }
+
+            await Assert.That(ports.Count).IsEqualTo(reserved.Count);
+            await Assert.That(collisions).IsEqualTo(0);
+        }
+        finally
+        {
+            foreach (var endpoint in reserved)
+            {
+                endpoint.Dispose();
+            }
+        }
+    }
 }

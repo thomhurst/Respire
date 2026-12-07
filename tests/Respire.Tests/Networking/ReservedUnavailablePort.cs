@@ -11,6 +11,8 @@ internal sealed class ReservedUnavailablePort : IDisposable
         ExclusiveAddressUse = true,
     };
 
+    private readonly Socket? _peer;
+
     public ReservedUnavailablePort()
     {
         try
@@ -21,6 +23,14 @@ internal sealed class ReservedUnavailablePort : IDisposable
             // .NET enables SO_REUSEADDR inside Unix Bind; clear it after binding too.
             _socket.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
             Port = ((IPEndPoint)_socket.LocalEndPoint!).Port;
+
+            if (OperatingSystem.IsMacOS())
+            {
+                // macOS drops connection attempts to a bound socket that is not listening, so they time out
+                // after about eight seconds. Once the socket is connected elsewhere, the port is still kept
+                // out of ephemeral allocation, but other connection attempts to it are refused immediately.
+                _peer = ConnectToPeer(_socket);
+            }
         }
         catch
         {
@@ -34,5 +44,20 @@ internal sealed class ReservedUnavailablePort : IDisposable
         get;
     }
 
-    public void Dispose() => _socket.Dispose();
+    public void Dispose()
+    {
+        _socket.Dispose();
+        _peer?.Dispose();
+    }
+
+    private static Socket ConnectToPeer(Socket socket)
+    {
+        using var listener = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        listener.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        listener.Listen(1);
+        // Reset on close so the port does not linger in TIME_WAIT.
+        socket.LingerState = new LingerOption(enable: true, seconds: 0);
+        socket.Connect(listener.LocalEndPoint!);
+        return listener.Accept();
+    }
 }
