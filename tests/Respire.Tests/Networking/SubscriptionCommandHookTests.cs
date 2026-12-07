@@ -205,8 +205,11 @@ public class SubscriptionCommandHookTests
         var completion = hook.Completed.Single();
         await Assert.That(completion.Outcome).IsEqualTo(RespireCommandOutcome.Failed);
         await Assert.That(completion.Error).IsSameReferenceAs(error);
-        await server.PeerClosed.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(hook.Entered.Count).IsEqualTo(1);
+
+        // A completed rejection leaves the shared connection open, so other subscriptions are not interrupted.
+        await Assert.That(server.PeerClosed.IsCompleted).IsFalse();
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["SUBSCRIBE ch"]);
     }
 
     [Test]

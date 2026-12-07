@@ -16,6 +16,7 @@ internal sealed partial class SubscriptionHub
     private readonly HashSet<PrimarySubscriptionConnection> _askConnections = [];
     private readonly ByteRouteDictionary<PrimarySubscriptionConnection> _shardedOwners = new();
     private readonly HashSet<RespireEndpoint> _shardedRecoveryEndpoints = [];
+    private readonly SemaphoreSlim _groupedPrimaryGate = new(1, 1);
     private TaskCompletionSource? _shardedRecovery;
     private bool _shardedRecoveryRequested;
     private bool _observingClusterTopology;
@@ -30,7 +31,8 @@ internal sealed partial class SubscriptionHub
         internal RespireConnectionMultiplexer? AskSource = askSource;
         internal RespireConnection? Connection;
         internal readonly HashSet<RespireChannel> Confirmed = [];
-        internal RespireChannel? ExpectedUnsubscribe;
+        // Channels whose SUNSUBSCRIBE reply is awaited. Concurrent unsubscribes can expect several.
+        internal readonly ByteRouteDictionary<bool> ExpectedUnsubscribes = new();
     }
 
     private bool IsClusterSharded(RespireSubscriptionKind kind)
@@ -62,30 +64,250 @@ internal sealed partial class SubscriptionHub
             ThrowIfShardedAdmissionUnavailableLocked();
         }
 
+        var group = await _shardedSubscribes.EnterAsync(cancellationToken).ConfigureAwait(false);
+        var completed = false;
+
+        try
+        {
+            if (group.Size == 1)
+            {
+                await ActivateShardedExclusiveAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+                completed = true;
+            }
+            else
+            {
+                completed = await TryActivateShardedGroupedAsync(subscription, group, cancellationToken, observation)
+                    .ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            await group.LeaveAsync(waitForCleanup: !completed).ConfigureAwait(false);
+        }
+
+        if (completed)
+        {
+            return;
+        }
+
+        // Redirects, rejections and unknown owners need the connections to themselves.
         await _shardedControlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
-            lock (_gate)
-            {
-                ThrowIfShardedAdmissionUnavailableLocked();
+            await ActivateShardedExclusiveAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+        }
+        finally { _shardedControlGate.Release(); }
+    }
 
-                if (!_observingClusterTopology)
+    private void AddShardedRoutes(RespireSubscription subscription)
+    {
+        lock (_gate)
+        {
+            ThrowIfShardedAdmissionUnavailableLocked();
+
+            if (!_observingClusterTopology)
+            {
+                core.Cluster!.TopologyChanged += RequestShardedRecovery;
+                _observingClusterTopology = true;
+            }
+
+            foreach (var name in subscription.Names)
+            {
+                if (!Routes(RespireSubscriptionKind.Sharded).TryGetValue(name, out var targets))
                 {
-                    core.Cluster!.TopologyChanged += RequestShardedRecovery;
-                    _observingClusterTopology = true;
+                    Routes(RespireSubscriptionKind.Sharded).Add(name, targets = []);
                 }
 
-                foreach (var name in subscription.Names)
-                {
-                    if (!Routes(RespireSubscriptionKind.Sharded).TryGetValue(name, out var targets))
-                    {
-                        Routes(RespireSubscriptionKind.Sharded).Add(name, targets = []);
-                    }
+                targets.Add(subscription);
+            }
+        }
+    }
 
-                    targets.Add(subscription);
+    // Pipelines this subscription with the rest of its group when every channel has a known primary. Returns false after
+    // undoing its routes when the exclusive path must activate the subscription, which then reports any error.
+    private async ValueTask<bool> TryActivateShardedGroupedAsync(RespireSubscription subscription,
+        SubscriptionControlQueue<PrimarySubscriptionConnection>.Group group, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        AddShardedRoutes(subscription);
+        List<(PrimarySubscriptionConnection Primary, RespireChannel Name)> sent = [];
+
+        try
+        {
+            foreach (var name in subscription.Names)
+            {
+                var knownOwner = core.Cluster!.GetKnownSlotOwner(ClusterHash.GetSlot(name.Span));
+                var primary = knownOwner is null ? null
+                    : await TryGetSharedPrimaryAsync(knownOwner, cancellationToken).ConfigureAwait(false);
+
+                if (primary is null)
+                {
+                    UndoGroupedActivation();
+                    return false;
+                }
+
+                var reusable = true;
+
+                lock (_gate)
+                {
+                    if (!_shardedOwners.TryGetValue(name, out var current))
+                    {
+                        _shardedOwners.Add(name, primary);
+                    }
+                    else if (current.Confirmed.Contains(name) && current.Connection is { IsConnected: true }
+                        && IsRouteOwnerCurrentLocked(current, knownOwner))
+                    {
+                        continue;
+                    }
+                    else
+                    {
+                        reusable = ReferenceEquals(current, primary);
+                    }
+                }
+
+                if (!reusable)
+                {
+                    UndoGroupedActivation();
+                    return false;
+                }
+
+                sent.Add((primary, name));
+                await SendControlAsync(primary.Connection!, SubscribeVerb(RespireSubscriptionKind.Sharded), "SSUBSCRIBE",
+                    name, cancellationToken, instrument: true, observation: observation).ConfigureAwait(false);
+                group.MarkResponsive(primary);
+                bool confirmed;
+
+                lock (_gate)
+                {
+                    confirmed = primary.Confirmed.Contains(name);
+                }
+
+                if (!confirmed)
+                {
+                    // SUNSUBSCRIBE can follow the acknowledgement in the same socket read.
+                    UndoGroupedActivation();
+                    return false;
                 }
             }
+
+            return true;
+        }
+        catch (RespireServerException)
+        {
+            group.MarkResponsive(sent[^1].Primary);
+            sent.RemoveAt(sent.Count - 1);
+            UndoGroupedActivation();
+            return false;
+        }
+        catch
+        {
+            subscription.Buffer.Complete();
+
+            if (sent.Count != 0 && !cancellationToken.IsCancellationRequested)
+            {
+                group.MarkFailed(sent[^1].Primary);
+            }
+
+            UndoGroupedActivation();
+            throw;
+        }
+
+        void UndoGroupedActivation()
+        {
+            var released = RemoveRoutes(subscription);
+
+            lock (_gate)
+            {
+                foreach (var (_, name) in released)
+                {
+                    _shardedOwners.Remove(name);
+                }
+            }
+
+            foreach (var (primary, name) in sent)
+            {
+                group.AddUncertain(primary, RespireSubscriptionKind.Sharded, name);
+            }
+        }
+    }
+
+    // Returns null when the primary cannot be reached, so the exclusive path can rediscover the slot's owner.
+    private async ValueTask<PrimarySubscriptionConnection?> TryGetSharedPrimaryAsync(
+        RespireConnectionMultiplexer owner, CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (_primaryConnections.TryGetValue(owner, out var existing) && existing.Connection is { IsConnected: true })
+            {
+                return existing;
+            }
+        }
+
+        // Members of one group can need the same new connection. Other users of it are excluded by the control gate.
+        await _groupedPrimaryGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            return await GetPrimaryConnectionAsync(owner, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        finally { _groupedPrimaryGate.Release(); }
+    }
+
+    // Runs while the group still holds the sharded control gate, after every member has left.
+    private async Task CleanUpShardedSubscribesAsync(SubscriptionControlQueue<PrimarySubscriptionConnection>.Group group)
+    {
+        if (group.Size == 1)
+        {
+            // The exclusive path cleans up after itself.
+            return;
+        }
+
+        var (close, unsubscribe) = group.TakeCleanup();
+
+        foreach (var primary in close)
+        {
+            await ClosePrimaryAsync(primary).ConfigureAwait(false);
+        }
+
+        HashSet<(PrimarySubscriptionConnection, RespireChannel)> released = [];
+
+        lock (_gate)
+        {
+            foreach (var (primary, _, name) in unsubscribe)
+            {
+                // Another subscription may use the same channel.
+                if (!_disposed && primary.Connection is { IsConnected: true }
+                    && !Routes(RespireSubscriptionKind.Sharded).ContainsKey(name))
+                {
+                    released.Add((primary, name));
+                }
+            }
+        }
+
+        if (released.Count != 0)
+        {
+            using var timeout = CommandTimeoutCancellation.CreateForTimeout(
+                CancellationToken.None, core.Options.CommandTimeout ?? core.Options.ConnectTimeout);
+            // A failure closes the primary, which also clears the uncertain subscription.
+            await Task.WhenAll(released.Select(entry =>
+                SendShardedUnsubscribeAsync(entry.Item1, entry.Item2, timeout.Token).AsTask())).ConfigureAwait(false);
+        }
+
+        await CloseUnusedPrimariesAsync().ConfigureAwait(false);
+    }
+
+    // Caller owns _shardedControlGate with no other member of its group active.
+    private async ValueTask ActivateShardedExclusiveAsync(RespireSubscription subscription, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        try
+        {
+            AddShardedRoutes(subscription);
 
             foreach (var name in subscription.Names)
             {
@@ -130,7 +352,6 @@ internal sealed partial class SubscriptionHub
 
             throw;
         }
-        finally { _shardedControlGate.Release(); }
     }
 
     private void ThrowIfShardedAdmissionUnavailableLocked()
@@ -383,12 +604,12 @@ internal sealed partial class SubscriptionHub
         {
             // The expectation is installed before sending. A migration push can race ahead
             // of FIFO acceptance; keep the expectation for the eventual command reply.
-            if (hasPendingResponse && primary.ExpectedUnsubscribe is { } expected && elements[1].AsSpan().SequenceEqual(expected.Span))
+            if (hasPendingResponse && primary.ExpectedUnsubscribes.TryGetValue(elements[1].AsSpan(), out var expected, out _))
             {
                 // Redis does not distinguish a same-channel migration confirmation from
                 // our reply. Either confirms removal; consume one FIFO slot, then filter
                 // any duplicate so it cannot complete the next control command.
-                primary.ExpectedUnsubscribe = null;
+                primary.ExpectedUnsubscribes.Remove(expected);
                 primary.Confirmed.Remove(expected);
                 return false;
             }
@@ -508,7 +729,20 @@ internal sealed partial class SubscriptionHub
                 return;
             }
 
-            primary.ExpectedUnsubscribe = name;
+        }
+
+        await SendShardedUnsubscribeAsync(primary, name, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask SendShardedUnsubscribeAsync(PrimarySubscriptionConnection primary, RespireChannel name,
+        CancellationToken cancellationToken)
+    {
+        lock (_gate)
+        {
+            if (!primary.ExpectedUnsubscribes.ContainsKey(name))
+            {
+                primary.ExpectedUnsubscribes.Add(name, true);
+            }
         }
 
         try
@@ -530,12 +764,18 @@ internal sealed partial class SubscriptionHub
         {
             lock (_gate)
             {
-                primary.ExpectedUnsubscribe = null;
+                primary.ExpectedUnsubscribes.Remove(name);
             }
         }
     }
 
     private async ValueTask ReleaseShardedRoutesAsync(List<(RespireSubscriptionKind Kind, RespireChannel Name)> released)
+    {
+        await UnsubscribeShardedRoutesAsync(released).ConfigureAwait(false);
+        await CloseUnusedPrimariesAsync().ConfigureAwait(false);
+    }
+
+    private async ValueTask UnsubscribeShardedRoutesAsync(List<(RespireSubscriptionKind Kind, RespireChannel Name)> released)
     {
         foreach (var (_, name) in released)
         {
@@ -552,18 +792,26 @@ internal sealed partial class SubscriptionHub
                 await UnsubscribePrimaryAsync(primary, name, _lifetimeCancellation.Token).ConfigureAwait(false);
             }
         }
-
-        await CloseUnusedPrimariesAsync().ConfigureAwait(false);
     }
 
     private async ValueTask CloseUnusedPrimariesAsync()
     {
-        PrimarySubscriptionConnection[] unused;
+        HashSet<PrimarySubscriptionConnection> unused;
 
         lock (_gate)
         {
-            var used = _shardedOwners.Values.ToHashSet();
-            unused = _primaryConnections.Values.Concat(_askConnections).Where(primary => !used.Contains(primary)).ToArray();
+            unused = [.. _primaryConnections.Values, .. _askConnections];
+
+            // Stop once every connection has a route. There can be far more routes than connections.
+            foreach (var used in _shardedOwners.Values)
+            {
+                unused.Remove(used);
+
+                if (unused.Count == 0)
+                {
+                    return;
+                }
+            }
         }
 
         foreach (var primary in unused)
