@@ -273,11 +273,24 @@ internal sealed class RespirePubSub : IAsyncDisposable
         catch { /* Diagnostics cannot stop subscription delivery. */ }
     }
 
-    internal void ReportFailedWrite(Exception error) => RedisLog.FailedWritingMessage(_logger, error);
+    // ConnectionWriter calls the two methods below between state changes, so a logging provider that throws must not
+    // leave a connection open without a working writer.
+    internal void ReportFailedWrite(Exception error)
+    {
+        try
+        {
+            RedisLog.FailedWritingMessage(_logger, error);
+        }
+        catch { /* Diagnostics cannot stop a connection's writer. */ }
+    }
 
     internal void ReportSlowConnection(string connectionId, int limit)
     {
-        RedisLog.SlowConnectionAborted(_logger, connectionId, limit);
+        try
+        {
+            RedisLog.SlowConnectionAborted(_logger, connectionId, limit);
+        }
+        catch { /* Diagnostics cannot stop the connection from closing. */ }
 
         try
         {

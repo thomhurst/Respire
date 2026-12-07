@@ -199,6 +199,48 @@ public class StalledConnectionTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task AThrowingLoggerDoesNotKeepASlowConnectionOpen()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var log = new ThrowingLog("SlowConnectionAborted");
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, Guid.NewGuid().ToString("N"), false, false,
+            configure: static options => options.MaxPendingMessagesPerConnection = 1, logs: log);
+        var slow = new RecordingConnection("slow", blocked: true);
+        var healthy = new RecordingConnection("healthy");
+        await JoinAsync(host.Manager, slow, deadline.Token);
+        await JoinAsync(host.Manager, healthy, deadline.Token);
+
+        for (int i = 0; i < 10; i++)
+        {
+            await SendAsync(host.Manager, Audience.Group, i.ToString(), deadline.Token);
+        }
+
+        await WaitForAbortAsync(slow, deadline.Token);
+        await ExpectRangeAsync(healthy, 0, 10, deadline.Token);
+        await Assert.That(log.Thrown).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task AThrowingLoggerDoesNotStopAWriterAfterAFailedWrite()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var log = new ThrowingLog("FailedWritingMessage");
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, Guid.NewGuid().ToString("N"), false, false, logs: log);
+        var slow = new RecordingConnection("slow", blocked: true);
+        await JoinAsync(host.Manager, slow, deadline.Token);
+        await SendAsync(host.Manager, Audience.Group, "0", deadline.Token);
+        await SendAsync(host.Manager, Audience.Group, "1", deadline.Token);
+        await ExpectRangeAsync(slow, 0, 1, deadline.Token);
+
+        // The first write fails. The queued message and later ones are still written.
+        slow.FailBlockedWrite();
+        await ExpectRangeAsync(slow, 1, 1, deadline.Token);
+        await SendAsync(host.Manager, Audience.Group, "2", deadline.Token);
+        await ExpectRangeAsync(slow, 2, 1, deadline.Token);
+        await Assert.That(log.Thrown).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task StalledWebSocketClientIsToldItMayReconnect()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
@@ -337,6 +379,9 @@ public class StalledConnectionTests(RedisTestContainer fixture)
 
         internal void Resume() => _resumed.SetResult();
 
+        // Later writes succeed.
+        internal void FailBlockedWrite() => _resumed.SetException(new IOException("The write failed."));
+
         public override ValueTask WriteAsync(SerializedHubMessage message, CancellationToken cancellationToken = default)
         {
             var frame = message.GetSerializedMessage(Json);
@@ -387,6 +432,32 @@ public class StalledConnectionTests(RedisTestContainer fixture)
             }
 
             return _frames.Dequeue();
+        }
+    }
+
+    private sealed class ThrowingLog(string eventName) : ILoggerProvider, ILogger
+    {
+        private int _thrown;
+
+        internal int Thrown => Volatile.Read(ref _thrown);
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel level) => true;
+
+        public void Log<TState>(LogLevel level, EventId id, TState state, Exception? error, Func<TState, Exception?, string> format)
+        {
+            if (id.Name == eventName)
+            {
+                Interlocked.Increment(ref _thrown);
+                throw new InvalidOperationException("The logging provider failed.");
+            }
+        }
+
+        public void Dispose()
+        {
         }
     }
 
