@@ -10,6 +10,7 @@ internal sealed class RespirePubSub : IAsyncDisposable
     private static readonly Meter Meter = new("Respire.SignalR");
     private static readonly Counter<long> Gaps = Meter.CreateCounter<long>("respire.signalr.delivery.gaps");
     private static readonly Counter<long> Dropped = Meter.CreateCounter<long>("respire.signalr.messages.dropped");
+    private static readonly Counter<long> SlowConnections = Meter.CreateCounter<long>("respire.signalr.connections.aborted");
     private readonly RespireClient _client;
     private readonly RespireSignalROptions _options;
     private readonly ILogger _logger;
@@ -268,6 +269,19 @@ internal sealed class RespirePubSub : IAsyncDisposable
             {
                 Dropped.Add(gap.DroppedMessages, tags);
             }
+        }
+        catch { /* Diagnostics cannot stop subscription delivery. */ }
+    }
+
+    internal void ReportFailedWrite(Exception error) => RedisLog.FailedWritingMessage(_logger, error);
+
+    internal void ReportSlowConnection(string connectionId, int limit)
+    {
+        RedisLog.SlowConnectionAborted(_logger, connectionId, limit);
+
+        try
+        {
+            SlowConnections.Add(1, new KeyValuePair<string, object?>("signalr.hub", _hub));
         }
         catch { /* Diagnostics cannot stop subscription delivery. */ }
     }

@@ -51,7 +51,7 @@ internal static partial class RedisLog
     [LoggerMessage(20, LogLevel.Trace, "Redis reported {ReceiverCount} subscribers for the publication to {Channel}.")]
     internal static partial void Published(ILogger logger, string channel, long receiverCount);
 
-    [LoggerMessage(21, LogLevel.Trace, "Local broadcast writes completed (connection count {ConnectionCount}).")]
+    [LoggerMessage(21, LogLevel.Trace, "Local broadcast written or queued (connection count {ConnectionCount}).")]
     internal static partial void BroadcastWritten(ILogger logger, int connectionCount);
 
     [LoggerMessage(22, LogLevel.Warning, "Could not update user presence in Redis; this server retries when it renews its presence lease.")]
@@ -65,4 +65,7 @@ internal static partial class RedisLog
 
     [LoggerMessage(25, LogLevel.Warning, "Did not acknowledge a group membership change by user: another hub lifetime manager in this process shares this Redis subscription, so one acknowledgement cannot stand for both.", EventName = "SharedUserGroupSubscription")]
     internal static partial void SharedUserGroupSubscription(ILogger logger);
+
+    [LoggerMessage(26, LogLevel.Warning, "Closing SignalR connection {ConnectionId}: the client is not keeping up, and {Limit} messages are already waiting for it.", EventName = "SlowConnectionAborted")]
+    internal static partial void SlowConnectionAborted(ILogger logger, string connectionId, int limit);
 }

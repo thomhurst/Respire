@@ -21,6 +21,23 @@ public sealed class RespireSignalROptions
         get; set;
     } = 1024;
 
+    /// <summary>Maximum broadcast, group and user messages waiting for one connection whose client is not keeping up. Must be positive.</summary>
+    /// <remarks>Defaults to 1024. <see cref="AbortSlowConnections"/> decides what happens to a connection that exceeds it.</remarks>
+    public int MaxPendingMessagesPerConnection
+    {
+        get; set;
+    } = 1024;
+
+    /// <summary>Closes a connection that exceeds <see cref="MaxPendingMessagesPerConnection"/>, so that its client can reconnect and reload its state.</summary>
+    /// <remarks>
+    /// Defaults to <see langword="true"/>. When <see langword="false"/>, the channel waits for the connection instead. Other
+    /// recipients on this server then wait too, and can lose messages when <see cref="SubscriptionBufferSize"/> overflows.
+    /// </remarks>
+    public bool AbortSlowConnections
+    {
+        get; set;
+    } = true;
+
     /// <summary>Maximum time to await a remote group acknowledgement. Must be positive and at most 4,294,967,294 milliseconds.</summary>
     public TimeSpan GroupAckTimeout
     {

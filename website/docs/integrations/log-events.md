@@ -200,6 +200,7 @@ See [observability](observability.md#logging) for logger configuration.
 | `Respire.SignalR` | 23 | `PresenceRenewFailed` | Warning |
 | `Respire.SignalR` | 24 | `PresenceHandlerFailed` | Error |
 | `Respire.SignalR` | 25 | `SharedUserGroupSubscription` | Warning |
+| `Respire.SignalR` | 26 | `SlowConnectionAborted` | Warning |
 | `Respire.Streaming` | 1 | `HandlerFailed` | Warning |
 | `Respire.Streaming` | 2 | `LogPassFailure` | Error |
 | `Respire.Streaming` | 3 | `StartupFailed` | Warning |
