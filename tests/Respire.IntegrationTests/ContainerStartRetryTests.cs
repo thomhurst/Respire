@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using FluentAssertions;
 using TUnit.Core;
@@ -162,6 +163,66 @@ public class ContainerStartRetryTests
         {
             await timeout.CancelAsync();
         }
+    }
+
+    // A server bound to the container's loopback answers redis-cli inside the container,
+    // but Docker cannot reach it, so connections to the published port fail.
+    [Test]
+    [Arguments(1)]
+    [Arguments(3)]
+    public async Task ClusterNodeUnreachableThroughItsPublishedPortStartsAFreshContainer(int unreachableContainers)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var containers = new List<IContainer>();
+        var configured = new List<IContainer>();
+        Func<Task<IContainer>> start = () => ContainerStartRetry.StartRedisClusterAsync(() =>
+        {
+            var secondNodeAddress = containers.Count < unreachableContainers ? "127.0.0.1" : "0.0.0.0";
+            var container = new ContainerBuilder(Respire.Testing.RedisTestContainer.ReferenceRedisImage)
+                .WithPortBinding(7000, true).WithPortBinding(7001, true)
+                .WithEntrypoint("sh", "-c")
+                .WithCommand($"redis-server --port 7000 --protected-mode no & redis-server --port 7001 --protected-mode no --bind {secondNodeAddress} & wait")
+                .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(7000).UntilInternalTcpPortIsAvailable(7001))
+                .Build();
+            containers.Add(container);
+            return container;
+        }, [7000, 7001], (container, _) =>
+        {
+            configured.Add(container);
+            return Task.CompletedTask;
+        }, timeout.Token);
+
+        if (unreachableContainers < 3)
+        {
+            await using var started = await start();
+            started.Should().BeSameAs(containers[^1]);
+            containers.Should().HaveCount(unreachableContainers + 1);
+        }
+        else
+        {
+            var error = (await start.Should().ThrowAsync<IOException>()).Which;
+            error.Message.Should().Contain("Redis node 7001").And.Contain("Container state: running")
+                .And.Contain("Container logs:").And.Contain("Ready to accept connections");
+            error.Data[ContainerStartRetry.PreviousPortCollisionsKey].Should().BeAssignableTo<Exception[]>().Which.Should().HaveCount(2);
+            containers.Should().HaveCount(3);
+        }
+
+        configured.Should().Equal(containers);
+    }
+
+    [Test]
+    public async Task ClusterConfigurationFailureIsRemovedAndNeverRetried()
+    {
+        var expected = new InvalidOperationException("controlled configuration failure");
+        var probes = new List<ContainerProbe>();
+        Func<Task> start = () => ContainerStartRetry.StartRedisClusterAsync(() =>
+        {
+            var container = ContainerProbe.Create(_ => Task.CompletedTask);
+            probes.Add((ContainerProbe)container);
+            return container;
+        }, [7000], (_, _) => Task.FromException(expected));
+        (await start.Should().ThrowAsync<InvalidOperationException>()).Which.Should().BeSameAs(expected);
+        probes.Should().ContainSingle().Which.DisposeCount.Should().Be(1);
     }
 
     private static IContainer PublishedContainer(TcpListener listener)

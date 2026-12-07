@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Sockets;
 using System.Text;
+using DotNet.Testcontainers.Configurations;
 using DotNet.Testcontainers.Containers;
 using Respire.Testing.Containers;
 
@@ -15,7 +16,8 @@ namespace Respire.Testing;
 /// port in between, and the start fails with "failed to listen on TCP socket: address already in use".
 /// A container whose start failed cannot be started again, so every attempt builds a new one from
 /// <c>createContainer</c> and removes the failed one. Redis fixtures also verify the published
-/// endpoint's server identity after Docker starts. Containers that publish fixed host ports need
+/// endpoint's server identity after Docker starts. Cluster fixtures do so for every node, and also
+/// replace a container whose published ports do not answer. Containers that publish fixed host ports need
 /// fresh ports per attempt and use their own retries instead (see <c>RespireContainerFixture</c>).
 /// </remarks>
 internal static class ContainerStartRetry
@@ -23,7 +25,9 @@ internal static class ContainerStartRetry
     internal const string PreviousPortCollisionsKey = "ContainerStartRetry.PreviousPortCollisions";
     private const int MaximumAttempts = 3;
     private const int MaxInfoLength = 16 * 1024;
+    private const int MaxLogLength = 16 * 1024;
     private static readonly TimeSpan s_probeTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan s_diagnosticsTimeout = TimeSpan.FromSeconds(5);
 
     // Redis and Valkey ship a CLI. The Garnet image ships Bash but has no Redis CLI.
     private static readonly string s_readContainerInfo = """
@@ -60,6 +64,43 @@ internal static class ContainerStartRetry
     {
         return StartAsync(createContainer, [redisPort], cancellationToken,
             (container, token) => VerifyPublishedRedisAsync(container, redisPort, token, password, useReplicationId));
+    }
+
+    /// <summary>
+    /// Starts a container that runs several Redis nodes, and returns it once every node answers through its
+    /// published port. A container with a node that does not is replaced, up to three attempts in total.
+    /// </summary>
+    /// <param name="createContainer">Builds a new, unstarted container on every call.</param>
+    /// <param name="redisPorts">The container port of each node, published on random host ports.</param>
+    /// <param name="configure">Optional setup, such as forming the cluster, that runs before the published ports are checked.</param>
+    /// <param name="cancellationToken">Cancels the start; no fresh container starts after cancellation.</param>
+    internal static Task<TContainer> StartRedisClusterAsync<TContainer>(
+        Func<TContainer> createContainer, int[] redisPorts, Func<TContainer, CancellationToken, Task>? configure = null,
+        CancellationToken cancellationToken = default)
+        where TContainer : IContainer
+    {
+        return StartAsync(createContainer, redisPorts, cancellationToken, async (container, token) =>
+        {
+            if (configure is not null)
+            {
+                await configure(container, token).ConfigureAwait(false);
+            }
+
+            foreach (int redisPort in redisPorts)
+            {
+                try
+                {
+                    await VerifyPublishedRedisAsync(container, redisPort, token).ConfigureAwait(false);
+                }
+                catch (Exception error) when (error is IOException or TimeoutException)
+                {
+                    // The container is removed next, so capture its state and logs now.
+                    string diagnostics = await DescribeContainerAsync(container, token).ConfigureAwait(false);
+                    throw new PublishedNodeUnavailableException(
+                        $"Redis node {redisPort} is not usable through its published port. {error.Message}\n{diagnostics}", error);
+                }
+            }
+        });
     }
 
     /// <summary>Builds and starts a container, retrying host-port bind collisions up to three attempts in total.</summary>
@@ -112,7 +153,7 @@ internal static class ContainerStartRetry
                 cancellationToken.ThrowIfCancellationRequested();
 
                 bool collision = started
-                    ? startupError is PublishedPortCollisionException
+                    ? startupError is PublishedPortCollisionException or PublishedNodeUnavailableException
                     : ContainerPortCollision.IsStandaloneBindCollision(startupError, containerPorts);
 
                 if (attempt >= MaximumAttempts || !collision)
@@ -175,6 +216,45 @@ internal static class ContainerStartRetry
         {
             throw new IOException($"Could not verify published Redis endpoint {endpoint}.", error);
         }
+    }
+
+    // Diagnostics must not replace the startup failure, so each part reports its own error.
+    private static async Task<string> DescribeContainerAsync(IContainer container, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(s_diagnosticsTimeout);
+        string[] parts = await Task.WhenAll(
+            DescribeAsync("state", ReadStateAsync(container, deadline.Token)),
+            DescribeAsync("logs", ReadLogsAsync(container, deadline.Token))).ConfigureAwait(false);
+        return string.Join('\n', parts);
+
+        static async Task<string> DescribeAsync(string name, Task<string> read)
+        {
+            try
+            {
+                return $"Container {name}: {await read.ConfigureAwait(false)}";
+            }
+            catch (Exception error)
+            {
+                return $"Container {name} unavailable ({error.GetType().Name}): {error.Message}";
+            }
+        }
+    }
+
+    // IContainer.State is a snapshot from startup. Ask Docker for the current state.
+    private static async Task<string> ReadStateAsync(IContainer container, CancellationToken cancellationToken)
+    {
+        using var docker = TestcontainersSettings.OS.DockerEndpointAuthConfig.GetDockerClientBuilder(Guid.NewGuid()).Build();
+        var state = (await docker.Containers.InspectContainerAsync(container.Id, cancellationToken).ConfigureAwait(false)).State;
+        return FormattableString.Invariant(
+            $"{state?.Status}, exit code {state?.ExitCode}, out of memory {state?.OOMKilled}, error '{state?.Error}'");
+    }
+
+    private static async Task<string> ReadLogsAsync(IContainer container, CancellationToken cancellationToken)
+    {
+        var (stdout, stderr) = await container.GetLogsAsync(ct: cancellationToken).ConfigureAwait(false);
+        string logs = $"{stdout}\n{stderr}".Trim();
+        return "\n" + (logs.Length <= MaxLogLength ? logs : "[truncated]\n" + logs[^MaxLogLength..]);
     }
 
     private static async Task<string> ReadContainerInfoAsync(
@@ -284,4 +364,6 @@ internal static class ContainerStartRetry
     }
 
     private sealed class PublishedPortCollisionException(string message) : IOException(message);
+
+    private sealed class PublishedNodeUnavailableException(string message, Exception innerException) : IOException(message, innerException);
 }
