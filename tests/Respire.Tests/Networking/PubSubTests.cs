@@ -372,8 +372,8 @@ public class PubSubTests
     [Arguments(false, 8)]
     public async Task Reconnect_PipelinesResubscriptionInBoundedWindows(bool configuredPolicy, int maxInflightCommands)
     {
-        // More than one recovery window of 512.
-        const int Channels = 600;
+        // Recovery sends at most 512 commands at once, or the in-flight limit if that is lower.
+        var window = Math.Min(maxInflightCommands, 512);
         await using var server = new FakeRespServer(3, SubscribeConfirmation)
         {
             ReplyOverride = static (_, command) => Confirm(command),
@@ -390,7 +390,7 @@ public class PubSubTests
                 : null,
         });
 #pragma warning restore RESP010
-        var names = Enumerable.Range(0, Channels).Select(static i => "c" + i).ToArray();
+        var names = Enumerable.Range(0, window * 2).Select(static i => "c" + i).ToArray();
         var subscription = await client.SubscribeAsync(names.Select(static name => (RespireChannel)name).ToArray());
         var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         client.ConnectionStateChanged += change =>
@@ -401,9 +401,9 @@ public class PubSubTests
             }
         };
 
-        // The server answers only once this many commands wait on the connection, so sequential recovery cannot finish.
-        // It divides both the full window and the remainder.
-        server.MinimumCommandsBeforeReply = 8;
+        // The server answers only once a full window waits on the connection, so sequential recovery cannot finish.
+        // Two exact windows leave no remainder, which the server would never answer.
+        server.MinimumCommandsBeforeReply = window;
         int before = server.CommandsSeen;
         server.CloseConnections();
         await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
