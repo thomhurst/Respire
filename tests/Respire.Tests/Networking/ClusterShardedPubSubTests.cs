@@ -503,6 +503,61 @@ public class ClusterShardedPubSubTests
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task ClosedPrimaryPipelinesItsChannelsAndFallsBackForOneRejectedChannel(int protocol)
+    {
+        await using var cluster = new Cluster(protocol);
+        await using var client = cluster.CreateClient();
+        // Channels sharing a hash tag share a slot, and so a primary.
+        var names = Enumerable.Range(0, 8).Select(static i => "{bar}" + i).ToArray();
+        await using var subscription = await client.SubscribeShardedAsync(names.Select(static name => (RespireChannel)name).ToArray());
+        await using var healthy = await client.SubscribeShardedAsync("foo");
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+        var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rejections = 1;
+        var resubscribed = 0;
+        cluster.FirstOverride = (_, command) =>
+        {
+            if (!command.StartsWith("SSUBSCRIBE ", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            if (Interlocked.Increment(ref resubscribed) == names.Length)
+            {
+                waiting.TrySetResult();
+            }
+
+            return command == "SSUBSCRIBE " + names[3] && Interlocked.Exchange(ref rejections, 0) == 1
+                ? "-ERR try again\r\n"u8.ToArray() : null;
+        };
+
+        // The server answers only when every channel's command waits on the replacement connection.
+        cluster.First.MinimumCommandsBeforeReply = names.Length;
+        cluster.First.CloseConnection(ControlIds(cluster.First).Last());
+        await waiting.Task.WaitAsync(Deadline);
+        cluster.First.MinimumCommandsBeforeReply = 1;
+        await recovered.Task.WaitAsync(Deadline);
+
+        foreach (var name in names)
+        {
+            await Assert.That(cluster.First.ReceivedCommands.Count(command => command == "SSUBSCRIBE " + name))
+                .IsEqualTo(name == names[3] ? 3 : 2);
+        }
+
+        await Assert.That(cluster.Second.ReceivedCommands.Count(command => command == "SSUBSCRIBE foo")).IsEqualTo(1);
+        cluster.FirstOverride = null;
+    }
+
+    [Test]
     public async Task ClosedPrimaryRestoresOnlyItsChannelsAndPreservesOtherPrimary()
     {
         await using var cluster = new Cluster(2);

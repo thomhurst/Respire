@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
@@ -363,6 +364,128 @@ public class PubSubTests
             await client.DisposeAsync();
             await replacement.DisposeAsync();
         }
+    }
+
+    [Test]
+    [Arguments(false, 16 * 1024)]
+    [Arguments(true, 16 * 1024)]
+    [Arguments(false, 8)]
+    public async Task Reconnect_PipelinesResubscriptionInBoundedWindows(bool configuredPolicy, int maxInflightCommands)
+    {
+        // Recovery sends at most 512 commands at once, or the in-flight limit if that is lower.
+        var window = Math.Min(maxInflightCommands, 512);
+        await using var server = new FakeRespServer(3, SubscribeConfirmation)
+        {
+            ReplyOverride = static (_, command) => Confirm(command),
+        };
+        // A test-owned client isolates the reconnect policy and in-flight limit.
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            MaxInflightCommands = maxInflightCommands,
+            ReconnectPolicy = configuredPolicy
+                ? new() { InitialDelay = TimeSpan.FromMilliseconds(1), MaxDelay = TimeSpan.FromMilliseconds(1) }
+                : null,
+        });
+#pragma warning restore RESP010
+        var names = Enumerable.Range(0, window * 2).Select(static i => "c" + i).ToArray();
+        var subscription = await client.SubscribeAsync(names.Select(static name => (RespireChannel)name).ToArray());
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+
+        // The server answers only once a full window waits on the connection, so sequential recovery cannot finish.
+        // Two exact windows leave no remainder, which the server would never answer.
+        server.MinimumCommandsBeforeReply = window;
+        int before = server.CommandsSeen;
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(server.ReceivedCommands.Skip(before)).IsEquivalentTo(names.Select(static name => "SUBSCRIBE " + name));
+        await client.DisposeAsync();
+        await Assert.That(await subscription.Completion).IsEqualTo(RespireSubscriptionEndReason.ClientDisposed);
+    }
+
+    [Test]
+    public async Task Reconnect_LowInflightLimitDoesNotTimeOutQueuedChannels()
+    {
+        const int Channels = 60;
+        await using var server = new FakeRespServer(3, SubscribeConfirmation)
+        {
+            ReplyOverride = static (_, command) => Confirm(command),
+        };
+        // A test-owned client isolates the in-flight limit and command timeout.
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            MaxInflightCommands = 1,
+            CommandTimeout = TimeSpan.FromSeconds(1),
+        });
+#pragma warning restore RESP010
+        var names = Enumerable.Range(0, Channels).Select(static i => (RespireChannel)("c" + i)).ToArray();
+        _ = await client.SubscribeAsync(names);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+
+        // Each reply is prompt, but all of them together take longer than one command's timeout.
+        server.DelayCommand("SUBSCRIBE", 30);
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await Assert.That(server.ReceivedCommands.Count(static command => command.StartsWith("SUBSCRIBE ", StringComparison.Ordinal)))
+            .IsEqualTo(Channels * 2);
+        await client.DisposeAsync();
+    }
+
+    [Test]
+    public async Task Reconnect_OneRejectedChannelFailsTheAttemptAndRetriesEveryChannel()
+    {
+        var rejections = 1;
+        await using var server = new FakeRespServer(4, SubscribeConfirmation);
+        await using var client = CreateLazyClient(server.Port);
+        server.ReplyOverride = static (_, command) => Confirm(command);
+        _ = await client.SubscribeAsync((RespireChannel[])["a", "b", "c"]);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+        server.ReplyOverride = (_, command) => command == "SUBSCRIBE b" && Interlocked.Exchange(ref rejections, 0) == 1
+            ? "-ERR try again\r\n"u8.ToArray() : Confirm(command);
+
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // One initial subscription, one rejected attempt and one successful attempt for each channel.
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE " + name)).IsEqualTo(3);
+        }
+
+        await client.DisposeAsync();
+    }
+
+    private static byte[] Confirm(string command)
+    {
+        var parts = command.Split(' ', 2);
+        var verb = parts[0].ToLowerInvariant();
+        return Encoding.ASCII.GetBytes($"*3\r\n${verb.Length}\r\n{verb}\r\n${parts[1].Length}\r\n{parts[1]}\r\n:1\r\n");
     }
 
     [Test]

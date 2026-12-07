@@ -208,6 +208,7 @@ public partial class ErrorMetricsTests
         {
             "CLUSTER SLOTS" => Encoding.ASCII.GetBytes(
                 $"*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{server.Port}\r\n"),
+            "SUBSCRIBE one" => "*3\r\n$9\r\nsubscribe\r\n$3\r\none\r\n:1\r\n"u8.ToArray(),
             "SSUBSCRIBE one" => "*3\r\n$10\r\nssubscribe\r\n$3\r\none\r\n:1\r\n"u8.ToArray(),
             "SUNSUBSCRIBE one" => "*3\r\n$12\r\nsunsubscribe\r\n$3\r\none\r\n:0\r\n"u8.ToArray(),
             _ => null,
@@ -225,13 +226,12 @@ public partial class ErrorMetricsTests
 #pragma warning restore RESP010
         await using var hub = new SubscriptionHub(client.Core);
         await using var subscription = await hub.SubscribeAsync(
-            RespireSubscriptionKind.Sharded, ["one"], new(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            replay ? RespireSubscriptionKind.Channel : RespireSubscriptionKind.Sharded, ["one"], new(), CancellationToken.None).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var primaries = (System.Collections.IDictionary)typeof(SubscriptionHub).GetField("_primaryConnections", flags)!.GetValue(hub)!;
-        var primary = primaries.Values.Cast<object>().Single();
-        var connection = primary.GetType().GetField("Connection", flags)!.GetValue(primary)!;
+        var primary = primaries.Values.Cast<object>().SingleOrDefault();
         var waiting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var commandName = replay ? "SSUBSCRIBE one" : "SUNSUBSCRIBE one";
+        var commandName = replay ? "SUBSCRIBE one" : "SUNSUBSCRIBE one";
         server.SuppressReply = command =>
         {
             if (command != commandName)
@@ -255,8 +255,8 @@ public partial class ErrorMetricsTests
         {
             // Exercise the internal owner directly; activation has a separate final owner.
             var pending = replay
-                ? (ValueTask)typeof(SubscriptionHub).GetMethod("SendRecoveryControlAsync", flags)!
-                    .Invoke(hub, [connection, RespireSubscriptionKind.Sharded, (RespireChannel)"one", cancellation.Token])!
+                ? new ValueTask((Task)typeof(SubscriptionHub).GetMethod("RestoreRoutesAsync", flags)!
+                    .Invoke(hub, [typeof(SubscriptionHub).GetField("_connection", flags)!.GetValue(hub), cancellation.Token])!)
                 : (ValueTask)typeof(SubscriptionHub).GetMethod("UnsubscribePrimaryAsync", flags)!
                     .Invoke(hub, [primary, (RespireChannel)"one", cancellation.Token])!;
 

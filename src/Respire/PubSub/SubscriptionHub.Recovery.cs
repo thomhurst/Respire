@@ -5,6 +5,13 @@ namespace Respire.Internal;
 
 internal sealed partial class SubscriptionHub
 {
+    private const int MaxRecoveryWindow = 512;
+
+    // Subscribe commands awaiting a reply at once during recovery. Large enough that round trips stop mattering, small
+    // enough that a command timeout covers one window of replies rather than every route. A window never exceeds the
+    // in-flight limit, because a command's timeout also runs while it waits for capacity.
+    private int RecoveryWindow => Math.Clamp(core.Options.MaxInflightCommands, 1, MaxRecoveryWindow);
+
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     // All configured recovery state is guarded by _reconnectStateGate. _gate protects
     // route membership separately; ordinary recovery holds _controlGate while restoring routes.
@@ -260,12 +267,23 @@ internal sealed partial class SubscriptionHub
 
     private async Task ResubscribeRoutesAsync(RespireConnection replacement, CancellationToken cancellationToken)
     {
-        (RespireSubscriptionKind Kind, RespireChannel Name)[] routes;
+        await RestoreRoutesAsync(replacement, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (!replacement.IsConnected)
+        {
+            throw replacement.CloseError ?? new RespireConnectionException("Pub/sub replacement closed during resubscription.");
+        }
+    }
+
+    // Caller owns _controlGate. Subscribes every ordinary route on the replacement connection, pipelining a
+    // bounded window at a time so recovery time does not grow by one round trip for each channel.
+    private async Task RestoreRoutesAsync(RespireConnection replacement, CancellationToken cancellationToken)
+    {
+        List<(RespireSubscriptionKind Kind, RespireChannel Name)> routes = [];
 
         lock (_gate)
         {
-            var snapshot = new List<(RespireSubscriptionKind, RespireChannel)>();
-
             for (var i = 0; i < _routes.Length; i++)
             {
                 if (IsClusterSharded((RespireSubscriptionKind)i))
@@ -275,23 +293,43 @@ internal sealed partial class SubscriptionHub
 
                 foreach (var name in _routes[i].Names)
                 {
-                    snapshot.Add(((RespireSubscriptionKind)i, name));
+                    routes.Add(((RespireSubscriptionKind)i, name));
                 }
             }
-
-            routes = [.. snapshot];
         }
 
-        foreach (var (kind, name) in routes)
-        {
-            await SendRecoveryControlAsync(replacement, kind, name, cancellationToken).ConfigureAwait(false);
-        }
+        var window = RecoveryWindow;
 
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (!replacement.IsConnected)
+        for (var start = 0; start < routes.Count; start += window)
         {
-            throw replacement.CloseError ?? new RespireConnectionException("Pub/sub replacement closed during resubscription.");
+            // One dropped connection fails every command in the window. Share an owner so it is one handled error.
+            var owner = DispatchResponseSource<bool>.Start();
+            var observation = owner.Observation;
+
+            try
+            {
+                var acknowledgements = new Task[Math.Min(window, routes.Count - start)];
+
+                for (var i = 0; i < acknowledgements.Length; i++)
+                {
+                    var (kind, name) = routes[start + i];
+                    acknowledgements[i] = SendControlAsync(replacement, SubscribeVerb(kind), SubscribeOperation(kind), name,
+                        cancellationToken, instrument: false, observation: observation).AsTask();
+                }
+
+                // Join every command before the owner is returned, even when one has already failed.
+                await Task.WhenAll(acknowledgements).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                if (ShouldObserveHandled(error, cancellationToken))
+                {
+                    observation.Handled(error);
+                }
+
+                throw;
+            }
+            finally { owner.CompleteInternal(); }
         }
     }
 

@@ -1,0 +1,13 @@
+{
+  "Surfaces": [],
+  "Boundaries": [
+    {
+      "Name": "pubsub-ordinary-recovery-control",
+      "Role": "internal",
+      "Member": "Respire.Internal.SubscriptionHub.RestoreRoutesAsync(RespireConnection,CancellationToken):Task",
+      "Owner": null,
+      "Contract": "Each pipelined window owns one failure-only internal replay attempt, borrowed by its control commands and returned after all of them finish; no nested final publication and no error for subscription shutdown."
+    }
+  ],
+  "NonRoutes": []
+}

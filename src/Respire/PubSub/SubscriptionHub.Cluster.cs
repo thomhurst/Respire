@@ -733,9 +733,22 @@ internal sealed partial class SubscriptionHub
                     }
 
                     failure = null;
+                    HashSet<RespireConnectionMultiplexer> unavailable = [];
+                    await PipelineShardedRoutesAsync(names, cancellationToken).ConfigureAwait(false);
 
+                    // Routes the pipelined pass restored return at once. This handles redirects, rejections, moved
+                    // routes and unavailable primaries, one route at a time.
                     foreach (var name in names)
                     {
+                        var knownOwner = core.Cluster!.GetKnownSlotOwner(ClusterHash.GetSlot(name.Span));
+
+                        if (failure is not null && knownOwner is not null && unavailable.Contains(knownOwner))
+                        {
+                            // This pass already failed on the route's primary, so it will be retried. Do not spend a
+                            // connection attempt on every remaining route of that primary.
+                            continue;
+                        }
+
                         var owner = DispatchResponseSource<bool>.Start();
                         var observation = owner.Observation;
 
@@ -755,6 +768,11 @@ internal sealed partial class SubscriptionHub
                             }
 
                             failure ??= error;
+
+                            if (error is not RespireServerException && knownOwner is not null)
+                            {
+                                unavailable.Add(knownOwner);
+                            }
 
                             lock (_gate)
                             {
@@ -827,6 +845,115 @@ internal sealed partial class SubscriptionHub
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (ObjectDisposedException) when (_disposed) { }
         finally { lock (_gate) { drained.TrySetResult(); } }
+    }
+
+    // Caller owns _shardedControlGate. Sends SSUBSCRIBE in bounded pipelined windows for interrupted routes whose
+    // primary is known, then leaves everything else to EnsureShardedRouteAsync. That includes failures here: it repeats
+    // the command, follows redirects and reports the error, so this pass reports none.
+    private async Task PipelineShardedRoutesAsync(RespireChannel[] names, CancellationToken cancellationToken)
+    {
+        List<(RespireChannel Name, RespireConnectionMultiplexer Owner)> pending = [];
+
+        lock (_gate)
+        {
+            foreach (var name in names)
+            {
+                // A route still confirmed on another connection, or on an ASK target, needs the ordered path.
+                if (core.Cluster!.GetKnownSlotOwner(ClusterHash.GetSlot(name.Span)) is { } owner
+                    && (!_shardedOwners.TryGetValue(name, out var current)
+                        || (!current.IsAskConnection && !current.Confirmed.Contains(name))))
+                {
+                    pending.Add((name, owner));
+                }
+            }
+        }
+
+        // A single route gains nothing from a separate pass.
+        if (pending.Count < 2)
+        {
+            return;
+        }
+
+        HashSet<RespireConnectionMultiplexer> failed = [];
+
+        var window = RecoveryWindow;
+
+        for (var start = 0; start < pending.Count; start += window)
+        {
+            List<Task<RespireConnectionMultiplexer?>> acknowledgements = [];
+
+            foreach (var (name, owner) in pending.Skip(start).Take(window))
+            {
+                if (failed.Contains(owner))
+                {
+                    continue;
+                }
+
+                PrimarySubscriptionConnection primary;
+
+                try
+                {
+                    primary = await GetPrimaryConnectionAsync(owner, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception) when (!cancellationToken.IsCancellationRequested)
+                {
+                    failed.Add(owner);
+                    continue;
+                }
+
+                lock (_gate)
+                {
+                    _shardedOwners.Remove(name);
+                    _shardedOwners.Add(name, primary);
+                }
+
+                acknowledgements.Add(SubscribePipelinedAsync(name, primary));
+            }
+
+            foreach (var unusable in await Task.WhenAll(acknowledgements).ConfigureAwait(false))
+            {
+                if (unusable is not null)
+                {
+                    failed.Add(unusable);
+                }
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+
+        // Returns the primary's owner when its connection can no longer be used.
+        async Task<RespireConnectionMultiplexer?> SubscribePipelinedAsync(RespireChannel name, PrimarySubscriptionConnection primary)
+        {
+            var owner = DispatchResponseSource<bool>.Start();
+
+            try
+            {
+                await SendControlAsync(primary.Connection!, SubscribeVerb(RespireSubscriptionKind.Sharded), "SSUBSCRIBE",
+                    name, cancellationToken, instrument: false, observation: owner.Observation).ConfigureAwait(false);
+                return null;
+            }
+            catch (RespireServerException)
+            {
+                // The rejection completed, so the connection stays usable for the other routes.
+                lock (_gate)
+                {
+                    if (_shardedOwners.TryGetValue(name, out var current) && ReferenceEquals(current, primary)
+                        && !primary.Confirmed.Contains(name))
+                    {
+                        _shardedOwners.Remove(name);
+                    }
+                }
+
+                return null;
+            }
+            catch (Exception)
+            {
+                // The command may have been written. Close the socket to clear the uncertain subscription.
+                await ClosePrimaryAsync(primary).ConfigureAwait(false);
+                return primary.Owner;
+            }
+            finally { owner.CompleteInternal(); }
+        }
     }
 
     private void ExhaustShardedRecovery(Exception failure, int attempt)
