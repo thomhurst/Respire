@@ -25,6 +25,10 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     private readonly SemaphoreSlim _controlGate = new(1, 1);
     private readonly SemaphoreSlim _shardedControlGate = new(1, 1);
     private readonly SemaphoreSlim _connectionGate = new(1, 1);
+    private readonly SubscriptionControlQueue<RespireConnection> _subscribes;
+    private readonly SubscriptionControlQueue<RespireConnection> _unsubscribes;
+    private readonly SubscriptionControlQueue<PrimarySubscriptionConnection> _shardedSubscribes;
+    private readonly SubscriptionControlQueue<PrimarySubscriptionConnection> _shardedUnsubscribes;
     private RespireConnection? _connection;
     private long _reconnectGeneration;
     private long _connectionEpoch;
@@ -34,7 +38,14 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         this.core = core;
         _recoveryClock = timeProvider ?? TimeProvider.System;
         _gate = _clusterNotifications.Gate;
+        // A command's timeout also runs while it waits for in-flight capacity, so a group never exceeds that limit.
+        var maxGroupSize = Math.Clamp(core.Options.MaxInflightCommands, 1, 512);
+        _subscribes = new(_controlGate, maxGroupSize, CleanUpSubscribesAsync);
+        _unsubscribes = new(_controlGate, maxGroupSize, static _ => Task.CompletedTask);
+        _shardedSubscribes = new(_shardedControlGate, maxGroupSize, CleanUpShardedSubscribesAsync);
+        _shardedUnsubscribes = new(_shardedControlGate, maxGroupSize, _ => CloseUnusedPrimariesAsync().AsTask());
     }
+
     private readonly Dictionary<RespireSubscription, Dictionary<RespireChannel, DateTimeOffset>> _interrupted = [];
     private bool _publishingReconnectState;
     private volatile bool _disposed;
@@ -129,31 +140,25 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     }
 
     /// <summary>
-    /// Registers the subscription's routes and sends SUBSCRIBE. Failures leave the cleanup to the
-    /// caller's <see cref="RespireSubscription.DisposeAsync"/>, which unsubscribes every route it
-    /// takes back out.
+    /// Registers the subscription's routes and sends SUBSCRIBE. Concurrent calls share one hold of the control gate, so
+    /// their commands are pipelined. One call's rejection or cancellation leaves the others' subscriptions alone.
     /// </summary>
     private async ValueTask ActivateAsync(RespireSubscription subscription, CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation)
     {
-        await _controlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (IsClusterNotification(subscription))
+        {
+            await ActivateNotificationsAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+            return;
+        }
+
+        var group = await _subscribes.EnterAsync(cancellationToken).ConfigureAwait(false);
         RespireConnection? connection = null;
+        var sent = 0;
 
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (core.Cluster is not null && subscription.Names.Any(static name => name.IsNotification))
-            {
-                if (subscription.Names.Any(static name => !name.IsNotification))
-                {
-                    throw new ArgumentException("Cluster notification subscriptions cannot mix notification descriptors and ordinary channels.", nameof(subscription));
-                }
-
-                await ActivateClusterNotificationsAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
-                return;
-            }
-
             connection = await EnsureConnectionAsync(cancellationToken).ConfigureAwait(false);
 
             lock (_gate)
@@ -180,25 +185,73 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
             foreach (var name in subscription.Names)
             {
+                sent++;
                 await SendControlAsync(
                         connection, SubscribeVerb(subscription.Kind), SubscribeOperation(subscription.Kind), name,
                         cancellationToken, instrument: true, observation: observation)
                     .ConfigureAwait(false);
             }
+
+            group.MarkResponsive(connection);
         }
-        catch
+        catch (Exception error)
         {
             subscription.Buffer.Complete();
             RemoveRoutes(subscription);
 
             if (connection is not null)
             {
-                // A cancelled command may already be on the wire. Closing the connection clears
-                // that uncertain server-side subscription immediately and does not await another
-                // response from the same stalled stream. Existing routes reconnect normally.
-                AbandonConnection(connection);
+                if (error is RespireServerException)
+                {
+                    // A completed rejection leaves the stream usable and its own channel unsubscribed.
+                    group.MarkResponsive(connection);
+                    sent--;
+                }
+                else if (!cancellationToken.IsCancellationRequested)
+                {
+                    group.MarkFailed(connection);
+                }
+
+                // A cancelled command may already be on the wire.
+                foreach (var name in subscription.Names.AsSpan(0, sent))
+                {
+                    group.AddUncertain(connection, subscription.Kind, name);
+                }
             }
 
+            throw;
+        }
+        finally
+        {
+            // Closing an uncertain connection happens before this returns. Unsubscribing can wait for a stalled
+            // connection, so it continues without the caller while the group still holds the gate.
+            await group.LeaveAsync(waitForCleanup: false).ConfigureAwait(false);
+        }
+    }
+
+    private bool IsClusterNotification(RespireSubscription subscription)
+        => core.Cluster is not null && subscription.Names.Any(static name => name.IsNotification);
+
+    private async ValueTask ActivateNotificationsAsync(RespireSubscription subscription, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        await _controlGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (subscription.Names.Any(static name => !name.IsNotification))
+            {
+                throw new ArgumentException("Cluster notification subscriptions cannot mix notification descriptors and ordinary channels.", nameof(subscription));
+            }
+
+            await ActivateClusterNotificationsAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+        }
+        catch
+        {
+            subscription.Buffer.Complete();
+            RemoveRoutes(subscription);
             throw;
         }
         finally
@@ -207,12 +260,99 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
     }
 
+    // Runs while the group still holds the control gate, after every member has left.
+    private async Task CleanUpSubscribesAsync(SubscriptionControlQueue<RespireConnection>.Group group)
+    {
+        var (close, unsubscribe) = group.TakeCleanup();
+
+        foreach (var connection in close)
+        {
+            // Closing clears uncertain server-side subscriptions at once and does not await another
+            // response from a stalled stream. Existing routes reconnect normally.
+            AbandonConnection(connection);
+        }
+
+        if (unsubscribe.Count == 0 || _disposed)
+        {
+            return;
+        }
+
+        HashSet<(RespireConnection, RespireSubscriptionKind, RespireChannel)> released = [];
+
+        lock (_gate)
+        {
+            foreach (var entry in unsubscribe)
+            {
+                // Another subscription may use the same channel.
+                if (ReferenceEquals(entry.Connection, _connection) && !Routes(entry.Kind).ContainsKey(entry.Name))
+                {
+                    released.Add(entry);
+                }
+            }
+        }
+
+        using var timeout = CommandTimeoutCancellation.CreateForTimeout(
+            CancellationToken.None, core.Options.CommandTimeout ?? core.Options.ConnectTimeout);
+
+        await Task.WhenAll(released.Select(entry => ReleaseAsync(entry.Item1, entry.Item2, entry.Item3))).ConfigureAwait(false);
+
+        async Task ReleaseAsync(RespireConnection connection, RespireSubscriptionKind kind, RespireChannel name)
+        {
+            try
+            {
+                await SendControlAsync(connection, UnsubscribeVerb(kind), UnsubscribeOperation(kind), name, timeout.Token,
+                    instrument: true, observeDeadlineCancellation: true).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                AbandonConnection(connection);
+            }
+        }
+    }
+
     /// <summary>Unregisters the subscription, unsubscribing channels it was the last consumer of.</summary>
     public async ValueTask RemoveAsync(RespireSubscription subscription)
     {
         subscription.Buffer.Complete();
-        var controlGate = IsClusterSharded(subscription.Kind) ? _shardedControlGate : _controlGate;
-        await controlGate.WaitAsync().ConfigureAwait(false);
+
+        if (IsClusterSharded(subscription.Kind))
+        {
+            var group = await _shardedUnsubscribes.EnterAsync(CancellationToken.None).ConfigureAwait(false);
+
+            try
+            {
+                // The last member closes unused primaries, so it cannot close one that another member is using.
+                await UnsubscribeShardedRoutesAsync(RemoveRoutes(subscription)).ConfigureAwait(false);
+            }
+            finally
+            {
+                await group.LeaveAsync(waitForCleanup: true).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        if (IsClusterNotification(subscription))
+        {
+            await RemoveNotificationsAsync(subscription).ConfigureAwait(false);
+            return;
+        }
+
+        var unsubscribes = await _unsubscribes.EnterAsync(CancellationToken.None).ConfigureAwait(false);
+
+        try
+        {
+            await ReleaseRoutesAsync(subscription).ConfigureAwait(false);
+        }
+        finally
+        {
+            await unsubscribes.LeaveAsync(waitForCleanup: true).ConfigureAwait(false);
+        }
+    }
+
+    private async ValueTask RemoveNotificationsAsync(RespireSubscription subscription)
+    {
+        await _controlGate.WaitAsync().ConfigureAwait(false);
 
         try
         {
@@ -260,7 +400,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
         finally
         {
-            controlGate.Release();
+            _controlGate.Release();
         }
     }
 
@@ -268,12 +408,6 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     private async ValueTask ReleaseRoutesAsync(RespireSubscription subscription)
     {
         var releasedRoutes = RemoveRoutes(subscription);
-
-        if (IsClusterSharded(subscription.Kind))
-        {
-            await ReleaseShardedRoutesAsync(releasedRoutes).ConfigureAwait(false);
-            return;
-        }
 
         var connection = _connection;
 
