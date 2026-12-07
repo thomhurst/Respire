@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Text;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
@@ -363,6 +364,90 @@ public class PubSubTests
             await client.DisposeAsync();
             await replacement.DisposeAsync();
         }
+    }
+
+    [Test]
+    [Arguments(false, 16 * 1024)]
+    [Arguments(true, 16 * 1024)]
+    [Arguments(false, 8)]
+    public async Task Reconnect_PipelinesResubscriptionInBoundedWindows(bool configuredPolicy, int maxInflightCommands)
+    {
+        // More than one recovery window of 512.
+        const int Channels = 600;
+        await using var server = new FakeRespServer(3, SubscribeConfirmation)
+        {
+            ReplyOverride = static (_, command) => Confirm(command),
+        };
+        // A test-owned client isolates the reconnect policy and in-flight limit.
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            MaxInflightCommands = maxInflightCommands,
+            ReconnectPolicy = configuredPolicy
+                ? new() { InitialDelay = TimeSpan.FromMilliseconds(1), MaxDelay = TimeSpan.FromMilliseconds(1) }
+                : null,
+        });
+#pragma warning restore RESP010
+        var names = Enumerable.Range(0, Channels).Select(static i => "c" + i).ToArray();
+        var subscription = await client.SubscribeAsync(names.Select(static name => (RespireChannel)name).ToArray());
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+
+        // The server answers only once this many commands wait on the connection, so sequential recovery cannot finish.
+        // It divides both the full window and the remainder.
+        server.MinimumCommandsBeforeReply = 8;
+        int before = server.CommandsSeen;
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(server.ReceivedCommands.Skip(before)).IsEquivalentTo(names.Select(static name => "SUBSCRIBE " + name));
+        await client.DisposeAsync();
+        await Assert.That(await subscription.Completion).IsEqualTo(RespireSubscriptionEndReason.ClientDisposed);
+    }
+
+    [Test]
+    public async Task Reconnect_OneRejectedChannelFailsTheAttemptAndRetriesEveryChannel()
+    {
+        var rejections = 1;
+        await using var server = new FakeRespServer(4, SubscribeConfirmation);
+        await using var client = CreateLazyClient(server.Port);
+        server.ReplyOverride = static (_, command) => Confirm(command);
+        _ = await client.SubscribeAsync((RespireChannel[])["a", "b", "c"]);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+        server.ReplyOverride = (_, command) => command == "SUBSCRIBE b" && Interlocked.Exchange(ref rejections, 0) == 1
+            ? "-ERR try again\r\n"u8.ToArray() : Confirm(command);
+
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // One initial subscription, one rejected attempt and one successful attempt for each channel.
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE " + name)).IsEqualTo(3);
+        }
+
+        await client.DisposeAsync();
+    }
+
+    private static byte[] Confirm(string command)
+    {
+        var parts = command.Split(' ', 2);
+        var verb = parts[0].ToLowerInvariant();
+        return Encoding.ASCII.GetBytes($"*3\r\n${verb.Length}\r\n{verb}\r\n${parts[1].Length}\r\n{parts[1]}\r\n:1\r\n");
     }
 
     [Test]

@@ -568,11 +568,6 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         => !_disposed && !core.Disposed && !_lifetimeCancellation.IsCancellationRequested
             && (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested);
 
-    private ValueTask SendRecoveryControlAsync(RespireConnection connection,
-        RespireSubscriptionKind kind, RespireChannel name, CancellationToken cancellationToken)
-        => SendControlAsync(connection, SubscribeVerb(kind), SubscribeOperation(kind), name,
-            cancellationToken, instrument: false);
-
     private async ValueTask<RespireConnection> EnsureConnectionAsync(CancellationToken cancellationToken, bool watch = true)
     {
         if (GetConnectionForCaller(watch) is { } existing)
@@ -736,33 +731,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
                 {
                     var replacement = await EnsureConnectionAsync(CancellationToken.None).ConfigureAwait(false);
 
-                    (RespireSubscriptionKind Kind, RespireChannel Name)[] routes;
-
-                    lock (_gate)
-                    {
-                        var snapshot = new List<(RespireSubscriptionKind Kind, RespireChannel Name)>();
-
-                        for (var i = 0; i < _routes.Length; i++)
-                        {
-                            if (IsClusterSharded((RespireSubscriptionKind)i))
-                            {
-                                continue;
-                            }
-
-                            foreach (var name in _routes[i].Names)
-                            {
-                                snapshot.Add(((RespireSubscriptionKind)i, name));
-                            }
-                        }
-
-                        routes = [.. snapshot];
-                    }
-
-                    foreach (var (kind, name) in routes)
-                    {
-                        await SendRecoveryControlAsync(replacement, kind, name, CancellationToken.None)
-                            .ConfigureAwait(false);
-                    }
+                    await RestoreRoutesAsync(replacement, CancellationToken.None).ConfigureAwait(false);
 
                     // A replacement can itself fail while this watcher is resubscribing. Its watcher
                     // then owns the newer reconnect generation; this stale watcher must not announce
