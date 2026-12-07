@@ -1,9 +1,10 @@
 using System.Buffers;
 using System.Reflection;
+using MessagePack;
+using MessagePack.SignalR;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Internal;
 using Microsoft.AspNetCore.SignalR.Protocol;
-using Microsoft.AspNetCore.SignalR.StackExchangeRedis;
 using Microsoft.Extensions.DependencyInjection;
 using Respire.SignalR.Internal;
 using TUnit.Assertions;
@@ -25,7 +26,7 @@ public class ProtocolTests
         var serializer = new DefaultHubMessageSerializer(resolver, null, null);
         var ours = new RedisProtocol(serializer);
         // Test-only reflection checks the published Microsoft implementation, not a second local codec.
-        var assembly = typeof(RedisHubLifetimeManager<>).Assembly;
+        var assembly = MicrosoftBackplane.Assembly;
         var serializerType = assembly.GetType("Microsoft.AspNetCore.SignalR.Internal.DefaultHubMessageSerializer", true)!;
         var microsoftSerializer = Activator.CreateInstance(serializerType, resolver,
             resolver.AllProtocols.Select(protocol => protocol.Name).ToList(), null)!;
@@ -52,7 +53,7 @@ public class ProtocolTests
         var decoded = RedisProtocol.ReadInvocation(bytes);
         await Assert.That(decoded.RequestHeartbeat).IsTrue();
         await Assert.That(decoded.InvocationId).IsEqualTo("id");
-        var protocolType = typeof(RedisHubLifetimeManager<>).Assembly
+        var protocolType = MicrosoftBackplane.Assembly
             .GetType("Microsoft.AspNetCore.SignalR.StackExchangeRedis.Internal.RedisProtocol", true)!;
         var microsoft = protocolType.GetMethod("ReadInvocation")!.Invoke(null, [new ReadOnlyMemory<byte>(bytes)])!;
         await Assert.That(microsoft.GetType().GetProperty("InvocationId")!.GetValue(microsoft)).IsEqualTo("id");
@@ -74,11 +75,13 @@ public class ProtocolTests
         await Assert.That(decoded.InvocationId).IsNull();
         await Assert.That(RedisProtocol.ReadInvocation(new RedisProtocol(serializer).WriteInvocation("event", [],
             excludedUserIds: [])).ExcludedUserIds).IsNull();
-        var protocolType = typeof(RedisHubLifetimeManager<>).Assembly
+        var protocolType = MicrosoftBackplane.Assembly
             .GetType("Microsoft.AspNetCore.SignalR.StackExchangeRedis.Internal.RedisProtocol", true)!;
         // A reader that cannot apply the exclusion must drop the message rather than deliver it.
-        await Assert.That(() => protocolType.GetMethod("ReadInvocation")!.Invoke(null, [new ReadOnlyMemory<byte>(bytes)]))
+        var rejection = await Assert.That(() => protocolType.GetMethod("ReadInvocation")!.Invoke(null, [new ReadOnlyMemory<byte>(bytes)]))
             .Throws<TargetInvocationException>();
+        // The exception type comes from the isolated MessagePack 3 assembly. A missing v3 member would be a load failure instead.
+        await Assert.That(rejection!.InnerException!.GetType().FullName).IsEqualTo(typeof(MessagePackSerializationException).FullName);
     }
 
     [Test]
@@ -132,22 +135,40 @@ public class ProtocolTests
     [Arguments(0)]
     [Arguments(1)]
     [Arguments(2)]
+    [Arguments(3)]
     public async Task MalformedEnvelopeCannotAllocateFromUntrustedCounts(int shape)
     {
         var bytes = shape switch
         {
             0 => new byte[] { 0x92, 0xdd, 0x7f, 0xff, 0xff, 0xff, 0x80 },
             1 => new byte[] { 0x92, 0x90, 0xdf, 0x7f, 0xff, 0xff, 0xff },
+            2 => new byte[] { 0x94, 0x90, 0x80, 0xdd, 0x7f, 0xff, 0xff, 0xff, 0xc0 },
             _ => new byte[] { 0x91, 0x00 },
         };
 
-        if (shape < 2)
+        if (shape < 3)
         {
-            await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<EndOfStreamException>();
+            await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<MessagePackSerializationException>();
         }
         else
         {
             await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<InvalidDataException>();
         }
+    }
+
+    [Test]
+    public async Task CompletionWithMissingPayloadIsRejected()
+    {
+        // ["json", nil]
+        var bytes = new byte[] { 0x92, 0xa4, 0x6a, 0x73, 0x6f, 0x6e, 0xc0 };
+        await Assert.That(() => RedisProtocol.ReadCompletion(bytes)).ThrowsExactly<MessagePackSerializationException>();
+    }
+
+    [Test]
+    public async Task CompletionWithTruncatedPayloadIsRejected()
+    {
+        // ["json", bin8 declaring three bytes but carrying two]
+        var bytes = new byte[] { 0x92, 0xa4, 0x6a, 0x73, 0x6f, 0x6e, 0xc4, 0x03, 0x01, 0x02 };
+        await Assert.That(() => RedisProtocol.ReadCompletion(bytes)).ThrowsExactly<MessagePackSerializationException>();
     }
 }

@@ -250,7 +250,7 @@ public class BinarySerializerTests
     public async Task CustomOptionsAndModelsAreUsedByBothContracts()
     {
         var value = new SerializerPayload { Name = new string('λ', 4096), Age = 21 };
-        var messagePackOptions = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray);
+        var messagePackOptions = MessagePackSerializerOptions.Default.WithLz4BlockArray();
         IRespireSerializer messagePack = new RespireMessagePackSerializer(messagePackOptions);
         await Verify(MessagePackSerializer.Deserialize<SerializerPayload>(Encode(messagePack, value), messagePackOptions), value);
         await Verify((SerializerPayload?)messagePack.Deserialize(typeof(SerializerPayload), MessagePackSerializer.Serialize(value, messagePackOptions)), value);

@@ -78,6 +78,10 @@ public class UserGroupTests(RedisTestContainer fixture)
         await using var alice = await owner.ConnectAsync("alice", false);
         await using var bob = await owner.ConnectAsync("bob", false);
         var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        // Calls that wait for the caller's first connection can publish in any order, so connect it first.
+        await caller.Manager.SendAllAsync("message", ["started"]);
+        await alice.ExpectAsync("started");
+        await bob.ExpectAsync("started");
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 
         // Hold the owner's changes to one group, as a slow Redis subscribe would.
