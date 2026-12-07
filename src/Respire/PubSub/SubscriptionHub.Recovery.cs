@@ -5,9 +5,13 @@ namespace Respire.Internal;
 
 internal sealed partial class SubscriptionHub
 {
+    private const int MaxRecoveryWindow = 512;
+
     // Subscribe commands awaiting a reply at once during recovery. Large enough that round trips stop mattering, small
-    // enough that a command timeout covers one window of replies rather than every route.
-    private const int RecoveryWindow = 512;
+    // enough that a command timeout covers one window of replies rather than every route. A window never exceeds the
+    // in-flight limit, because a command's timeout also runs while it waits for capacity.
+    private int RecoveryWindow => Math.Clamp(core.Options.MaxInflightCommands, 1, MaxRecoveryWindow);
+
     private readonly CancellationTokenSource _lifetimeCancellation = new();
     // All configured recovery state is guarded by _reconnectStateGate. _gate protects
     // route membership separately; ordinary recovery holds _controlGate while restoring routes.
@@ -294,7 +298,9 @@ internal sealed partial class SubscriptionHub
             }
         }
 
-        for (var start = 0; start < routes.Count; start += RecoveryWindow)
+        var window = RecoveryWindow;
+
+        for (var start = 0; start < routes.Count; start += window)
         {
             // One dropped connection fails every command in the window. Share an owner so it is one handled error.
             var owner = DispatchResponseSource<bool>.Start();
@@ -302,7 +308,7 @@ internal sealed partial class SubscriptionHub
 
             try
             {
-                var acknowledgements = new Task[Math.Min(RecoveryWindow, routes.Count - start)];
+                var acknowledgements = new Task[Math.Min(window, routes.Count - start)];
 
                 for (var i = 0; i < acknowledgements.Length; i++)
                 {

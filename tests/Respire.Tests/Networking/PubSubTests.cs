@@ -413,6 +413,44 @@ public class PubSubTests
     }
 
     [Test]
+    public async Task Reconnect_LowInflightLimitDoesNotTimeOutQueuedChannels()
+    {
+        const int Channels = 60;
+        await using var server = new FakeRespServer(3, SubscribeConfirmation)
+        {
+            ReplyOverride = static (_, command) => Confirm(command),
+        };
+        // A test-owned client isolates the in-flight limit and command timeout.
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            MaxInflightCommands = 1,
+            CommandTimeout = TimeSpan.FromSeconds(1),
+        });
+#pragma warning restore RESP010
+        var names = Enumerable.Range(0, Channels).Select(static i => (RespireChannel)("c" + i)).ToArray();
+        _ = await client.SubscribeAsync(names);
+        var recovered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ConnectionStateChanged += change =>
+        {
+            if (change.State == RespireConnectionState.Connected)
+            {
+                recovered.TrySetResult();
+            }
+        };
+
+        // Each reply is prompt, but all of them together take longer than one command's timeout.
+        server.DelayCommand("SUBSCRIBE", 30);
+        server.CloseConnections();
+        await recovered.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        await Assert.That(server.ReceivedCommands.Count(static command => command.StartsWith("SUBSCRIBE ", StringComparison.Ordinal)))
+            .IsEqualTo(Channels * 2);
+        await client.DisposeAsync();
+    }
+
+    [Test]
     public async Task Reconnect_OneRejectedChannelFailsTheAttemptAndRetriesEveryChannel()
     {
         var rejections = 1;

@@ -876,11 +876,13 @@ internal sealed partial class SubscriptionHub
 
         HashSet<RespireConnectionMultiplexer> failed = [];
 
-        for (var start = 0; start < pending.Count; start += RecoveryWindow)
+        var window = RecoveryWindow;
+
+        for (var start = 0; start < pending.Count; start += window)
         {
             List<Task<RespireConnectionMultiplexer?>> acknowledgements = [];
 
-            foreach (var (name, owner) in pending.Skip(start).Take(RecoveryWindow))
+            foreach (var (name, owner) in pending.Skip(start).Take(window))
             {
                 if (failed.Contains(owner))
                 {
