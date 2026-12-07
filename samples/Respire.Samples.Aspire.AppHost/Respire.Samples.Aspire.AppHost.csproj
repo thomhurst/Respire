@@ -11,7 +11,7 @@
     <PackageReference Include="Aspire.Hosting.Dotnet" />
     <PackageReference Include="Aspire.Hosting.Redis" />
     <PackageReference Include="Aspire.Hosting.Valkey" />
-    <!-- Select the centrally managed security patch instead of Aspire's transitive minimum. -->
+    <!-- Stay on patched v3: Aspire's StreamJsonRpc dependency uses pre-v4 formatter APIs. -->
     <PackageVersion Update="MessagePack" Version="$(LegacyMessagePackVersion)" />
     <PackageReference Include="MessagePack" />
   </ItemGroup>

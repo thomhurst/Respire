@@ -155,4 +155,20 @@ public class ProtocolTests
             await Assert.That(() => RedisProtocol.ReadInvocation(bytes)).ThrowsExactly<InvalidDataException>();
         }
     }
+
+    [Test]
+    public async Task CompletionWithMissingPayloadIsRejected()
+    {
+        // ["json", nil]
+        var bytes = new byte[] { 0x92, 0xa4, 0x6a, 0x73, 0x6f, 0x6e, 0xc0 };
+        await Assert.That(() => RedisProtocol.ReadCompletion(bytes)).ThrowsExactly<MessagePackSerializationException>();
+    }
+
+    [Test]
+    public async Task CompletionWithTruncatedPayloadIsRejected()
+    {
+        // ["json", bin8 declaring three bytes but carrying two]
+        var bytes = new byte[] { 0x92, 0xa4, 0x6a, 0x73, 0x6f, 0x6e, 0xc4, 0x03, 0x01, 0x02 };
+        await Assert.That(() => RedisProtocol.ReadCompletion(bytes)).ThrowsExactly<MessagePackSerializationException>();
+    }
 }
