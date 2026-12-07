@@ -38,6 +38,16 @@ public partial class SiloScenarios
     }
 
     [Test]
+    public async Task ClientUsesLoopbackWithoutListingNetworkInterfaces()
+    {
+        // Building the host opens no connection, so this needs no server.
+        await using var connections = new ProviderConnections(RespireOptions.Parse("redis://localhost:6379"), shared: true);
+        using var host = BuildClient(connections, "service", "cluster").Host;
+
+        Assert.Equal(IPAddress.Loopback, host.Services.GetRequiredService<IOptions<ClientMessagingOptions>>().Value.LocalAddress);
+    }
+
+    [Test]
     [Arguments(RespireContainerTopology.Standalone, true)]
     [Arguments(RespireContainerTopology.Standalone, false)]
     [Arguments(RespireContainerTopology.Cluster, true)]
@@ -297,6 +307,8 @@ public partial class SiloScenarios
                 options.ServiceId = serviceId;
                 options.ClusterId = clusterId;
             });
+            // Without an address, Orleans lists the machine's network interfaces, which can fail while they change.
+            client.Configure<ClientMessagingOptions>(options => options.LocalAddress = IPAddress.Loopback);
             client.UseRedisClustering(options =>
             {
                 options.ConfigurationOptions = connections.Configuration;

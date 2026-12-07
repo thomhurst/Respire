@@ -462,26 +462,39 @@ public class BackplaneIntegrationTests(RedisTestContainer fixture)
         });
         var late = new GroupWriteConnection("connection-2", message => lateMessages.Writer.TryWrite(message));
 
-        await manager.OnConnectedAsync(first);
-        await manager.OnConnectedAsync(late);
-        await manager.AddToGroupAsync(first.ConnectionId, "group", deadline.Token);
+        var timings = new StepTimings();
 
         try
         {
-            await manager.SendGroupAsync("group", "message", ["before-join"], deadline.Token);
-            await started.Task.WaitAsync(deadline.Token);
-            await manager.AddToGroupAsync(late.ConnectionId, "group", deadline.Token);
-        }
-        finally
-        {
-            resume.TrySetResult();
-        }
+            await timings.RunAsync("connect first", () => manager.OnConnectedAsync(first));
+            await timings.RunAsync("connect late", () => manager.OnConnectedAsync(late));
+            await timings.RunAsync("add first to group", () => manager.AddToGroupAsync(first.ConnectionId, "group", deadline.Token));
 
-        // The next message is processed on the same group subscription.
-        await manager.SendGroupAsync("group", "message", ["after-join"], deadline.Token);
-        var received = await lateMessages.Reader.ReadAsync(deadline.Token);
-        var payload = Encoding.UTF8.GetString(received.GetSerializedMessage(new JsonHubProtocol()).Span);
-        await Assert.That(payload).Contains("after-join");
+            try
+            {
+                await timings.RunAsync("send before join",
+                    () => manager.SendGroupAsync("group", "message", ["before-join"], deadline.Token));
+                await timings.RunAsync("wait for first write", () => started.Task.WaitAsync(deadline.Token));
+                await timings.RunAsync("add late to group", () => manager.AddToGroupAsync(late.ConnectionId, "group", deadline.Token));
+            }
+            finally
+            {
+                resume.TrySetResult();
+            }
+
+            // The next message is processed on the same group subscription.
+            await timings.RunAsync("send after join",
+                () => manager.SendGroupAsync("group", "message", ["after-join"], deadline.Token));
+            var received = await timings.RunAsync("receive after join",
+                () => lateMessages.Reader.ReadAsync(deadline.Token).AsTask());
+            var payload = Encoding.UTF8.GetString(received.GetSerializedMessage(new JsonHubProtocol()).Span);
+            await Assert.That(payload).Contains("after-join");
+        }
+        catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Group send passed its deadline.{Environment.NewLine}{await timings.DescribeAsync(fixture.ConnectionString)}", error);
+        }
     }
 
     private sealed class GroupWriteConnection(string id, Action<SerializedHubMessage> receive)
@@ -824,13 +837,8 @@ public sealed class BackplaneTestHub : Hub
     public void Disconnect() => Context.Abort();
 }
 
-internal sealed class TestUserIdProvider : IUserIdProvider
-{
-    public string? GetUserId(HubConnectionContext connection)
-        => connection.GetHttpContext()?.Request.Query["user"].ToString();
-}
-
-internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? trace) : IAsyncDisposable
+internal sealed class BackplaneHost(WebApplication application, string connectionString, ServerConnectTimings serverTimings,
+    BroadcastTrace? trace) : IAsyncDisposable
 {
     internal WebApplication Application => application;
 
@@ -839,7 +847,8 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
     internal static async Task<BackplaneHost> StartAsync(string connectionString, string prefix, bool microsoft,
         bool sharded, TimeSpan? ackTimeout = null, bool cluster = false, TimeSpan? remoteResultTimeout = null,
         RespireCommandHook? commandHook = null, BroadcastTrace? trace = null, RespireKey pubSubPrefix = default,
-        RespireClient? sharedClient = null, Action<RespireSignalROptions>? configure = null, ILoggerProvider? logs = null)
+        RespireClient? sharedClient = null, Action<RespireSignalROptions>? configure = null, ILoggerProvider? logs = null,
+        Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connectMicrosoft = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -851,8 +860,9 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
             builder.Logging.AddConsole().SetMinimumLevel(LogLevel.Error);
         }
 
-        builder.Services.AddSingleton<IUserIdProvider, TestUserIdProvider>();
-        var signalr = builder.Services.AddSignalR().AddMessagePackProtocol();
+        var serverTimings = new ServerConnectTimings();
+        builder.Services.AddSingleton<IUserIdProvider>(serverTimings);
+        var signalr = builder.Services.AddSignalR(options => options.AddFilter(serverTimings)).AddMessagePackProtocol();
 
         if (microsoft)
         {
@@ -862,7 +872,8 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
                 EndPoints = { { options.Endpoints[0].Host, options.Endpoints[0].Port } },
                 ChannelPrefix = RedisChannel.Literal(prefix),
             };
-            MicrosoftBackplane.Add(signalr, configuration.ToString());
+            MicrosoftBackplane.Add(signalr, configuration.ToString(),
+                connectMicrosoft is null ? null : _ => connectMicrosoft(configuration));
         }
         else
         {
@@ -912,14 +923,52 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
         try
         {
             await app.StartAsync();
-            return new(app, trace);
+            var host = new BackplaneHost(app, connectionString, serverTimings, trace);
+
+            if (microsoft)
+            {
+                await WaitForMicrosoftConnectionAsync(host.Manager);
+            }
+
+            return host;
         }
         catch { await app.DisposeAsync(); throw; }
     }
 
+    // Microsoft's manager starts connecting in its constructor without awaiting it. It publishes its connection field
+    // before its subscriber field, and a client that arrives between the two skips the connection lock and fails with a
+    // NullReferenceException. No public member waits for startup, but the constructor takes the lock before it returns
+    // and holds it until every startup subscription completes.
+    // Reported as https://github.com/dotnet/aspnetcore/issues/71012.
+    private static async Task WaitForMicrosoftConnectionAsync(HubLifetimeManager<BackplaneTestHub> manager)
+    {
+        var connectionLock = (SemaphoreSlim)GetField("_connectionLock")!;
+
+        if (!await connectionLock.WaitAsync(TimeSpan.FromSeconds(30)))
+        {
+            throw new TimeoutException("Microsoft's backplane did not finish connecting to Redis.");
+        }
+
+        connectionLock.Release();
+
+        if (GetField("_bus") is null)
+        {
+            throw new InvalidOperationException("Microsoft's backplane failed to connect to Redis.");
+        }
+
+        object? GetField(string name)
+        {
+            var field = manager.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new MissingFieldException(manager.GetType().FullName, name);
+            return field.GetValue(manager);
+        }
+    }
+
     internal async Task<Peer> ConnectAsync(string user, bool messagePack)
     {
-        var builder = new HubConnectionBuilder().WithUrl("http://localhost/hub?user=" + Uri.EscapeDataString(user), options =>
+        var timings = new StepTimings();
+        var url = $"http://localhost/hub?user={Uri.EscapeDataString(user)}&{serverTimings.Track(timings)}";
+        var builder = new HubConnectionBuilder().WithUrl(url, options =>
         {
             options.Transports = HttpTransportType.LongPolling;
             options.HttpMessageHandlerFactory = _ => application.GetTestServer().CreateHandler();
@@ -941,12 +990,18 @@ internal sealed class BackplaneHost(WebApplication application, BroadcastTrace? 
 
         try
         {
-            await connection.StartAsync();
+            await timings.RunAsync("client handshake", () => connection.StartAsync());
             // The server has finished OnConnectedAsync and subscribed before exposing its ID.
-            var id = await connection.InvokeAsync<string>("Identity");
+            var id = await timings.RunAsync("first hub call", () => connection.InvokeAsync<string>("Identity"));
             return new(connection, id, messages);
         }
-        catch { await connection.DisposeAsync(); throw; }
+        catch (Exception error)
+        {
+            var description = await timings.DescribeAsync(connectionString);
+            await connection.DisposeAsync();
+            throw new InvalidOperationException(
+                $"Client '{user}' failed to connect: {error.Message}{Environment.NewLine}{description}", error);
+        }
     }
 
     public async ValueTask DisposeAsync()
