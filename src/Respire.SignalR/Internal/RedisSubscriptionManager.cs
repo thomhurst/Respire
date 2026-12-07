@@ -8,24 +8,18 @@ namespace Respire.SignalR.Internal;
 internal sealed class RedisSubscriptionManager
 {
     private readonly ConcurrentDictionary<string, HubConnectionStore> _subscriptions = new ConcurrentDictionary<string, HubConnectionStore>(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);
+    // Orders each id's changes, so one id's Redis round trip never delays another id.
+    private readonly ChannelLocks _locks = new ChannelLocks();
 
     public ICollection<string> Ids => _subscriptions.Keys;
 
-    // Runs an action ordered with subscription changes, given the id's current local connection count.
+    // Runs an action ordered with the id's subscription changes, given the id's current local connection count.
     public async Task<T> RunLockedAsync<T>(string id, Func<int, Task<T>> action)
     {
-        await _lock.WaitAsync().ConfigureAwait(false);
+        using var holder = await _locks.AcquireAsync(id).ConfigureAwait(false);
 
-        try
-        {
-            return await action(_subscriptions.TryGetValue(id, out var subscription) ? subscription.Count : 0)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _lock.Release();
-        }
+        return await action(_subscriptions.TryGetValue(id, out var subscription) ? subscription.Count : 0)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Returns a snapshot of the local connections subscribed to <paramref name="id"/>.</summary>
@@ -46,69 +40,55 @@ internal sealed class RedisSubscriptionManager
 
     public async Task AddSubscriptionAsync(string id, HubConnectionContext connection, Func<string, HubConnectionStore, Task> subscribeMethod)
     {
-        await _lock.WaitAsync().ConfigureAwait(false);
+        using var holder = await _locks.AcquireAsync(id).ConfigureAwait(false);
 
-        try
+        // Avoid adding subscription if connection is closing/closed
+        // We hold this id's lock and ConnectionAborted is triggered before OnDisconnectedAsync is called so this is guaranteed to be safe when adding while connection is closing and removing items
+        if (connection.ConnectionAborted.IsCancellationRequested)
         {
-            // Avoid adding subscription if connection is closing/closed
-            // We're in a lock and ConnectionAborted is triggered before OnDisconnectedAsync is called so this is guaranteed to be safe when adding while connection is closing and removing items
-            if (connection.ConnectionAborted.IsCancellationRequested)
-            {
-                return;
-            }
-
-            var subscription = _subscriptions.GetOrAdd(id, _ => new HubConnectionStore());
-
-            subscription.Add(connection);
-
-            // Subscribe once
-            if (subscription.Count == 1)
-            {
-                try
-                {
-                    await subscribeMethod(id, subscription).ConfigureAwait(false);
-                }
-                catch
-                {
-                    subscription.Remove(connection);
-
-                    if (subscription.Count == 0)
-                    {
-                        _subscriptions.TryRemove(id, out _);
-                    }
-
-                    throw;
-                }
-            }
+            return;
         }
-        finally
+
+        var subscription = _subscriptions.GetOrAdd(id, _ => new HubConnectionStore());
+
+        subscription.Add(connection);
+
+        // Subscribe once
+        if (subscription.Count == 1)
         {
-            _lock.Release();
+            try
+            {
+                await subscribeMethod(id, subscription).ConfigureAwait(false);
+            }
+            catch
+            {
+                subscription.Remove(connection);
+
+                if (subscription.Count == 0)
+                {
+                    _subscriptions.TryRemove(id, out _);
+                }
+
+                throw;
+            }
         }
     }
 
     public async Task RemoveSubscriptionAsync(string id, HubConnectionContext connection, object state, Func<object, string, Task> unsubscribeMethod)
     {
-        await _lock.WaitAsync().ConfigureAwait(false);
+        using var holder = await _locks.AcquireAsync(id).ConfigureAwait(false);
 
-        try
+        if (!_subscriptions.TryGetValue(id, out var subscription))
         {
-            if (!_subscriptions.TryGetValue(id, out var subscription))
-            {
-                return;
-            }
-
-            subscription.Remove(connection);
-
-            if (subscription.Count == 0)
-            {
-                _subscriptions.TryRemove(id, out _);
-                await unsubscribeMethod(state, id).ConfigureAwait(false);
-            }
+            return;
         }
-        finally
+
+        subscription.Remove(connection);
+
+        if (subscription.Count == 0)
         {
-            _lock.Release();
+            _subscriptions.TryRemove(id, out _);
+            await unsubscribeMethod(state, id).ConfigureAwait(false);
         }
     }
 }
