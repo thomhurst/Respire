@@ -134,7 +134,7 @@ public class PubSubConcurrencyTests
     {
         using var gate = new SemaphoreSlim(1, 1);
         var cleanups = 0;
-        var queue = new SubscriptionControlQueue<object>(gate, _ =>
+        var queue = new SubscriptionControlQueue<object>(gate, maxGroupSize: 2, _ =>
         {
             Interlocked.Increment(ref cleanups);
             return Task.CompletedTask;
@@ -161,6 +161,45 @@ public class PubSubConcurrencyTests
         await (await fourth.WaitAsync(Deadline)).LeaveAsync(waitForCleanup: true);
         await Assert.That(await gate.WaitAsync(Deadline)).IsTrue();
         await Assert.That(cleanups).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task FullGroupIsFollowedByAnotherGroup()
+    {
+        using var gate = new SemaphoreSlim(1, 1);
+        var queue = new SubscriptionControlQueue<object>(gate, maxGroupSize: 2, static _ => Task.CompletedTask);
+        await gate.WaitAsync();
+        var members = Enumerable.Range(0, 5).Select(_ => queue.EnterAsync(default).AsTask()).ToArray();
+        gate.Release();
+
+        foreach (var size in new[] { 2, 2, 1 })
+        {
+            var entered = members.Take(size).ToArray();
+            members = members.Skip(size).ToArray();
+            var groups = await Task.WhenAll(entered).WaitAsync(Deadline);
+            await Assert.That(groups.Distinct().Single().Size).IsEqualTo(size);
+            await Assert.That(members.Any(static member => member.IsCompleted)).IsFalse();
+
+            foreach (var group in groups)
+            {
+                await group.LeaveAsync(waitForCleanup: true);
+            }
+        }
+
+        await Assert.That(gate.CurrentCount).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task LowInflightLimitDoesNotTimeOutQueuedSubscribesOrUnsubscribes()
+    {
+        await using var server = new PipeliningServer(sharded: false, protocol: 2) { ReplyDelay = TimeSpan.FromMilliseconds(30) };
+        await using var client = server.CreateClient(maxInflightCommands: 1, commandTimeout: TimeSpan.FromSeconds(1));
+        // Each reply is prompt, but all of them together take longer than one command's timeout.
+        var subscriptions = await Task.WhenAll(Enumerable.Range(0, 60)
+            .Select(index => server.SubscribeAsync(client, "c" + index))).WaitAsync(Deadline);
+        await Task.WhenAll(subscriptions.Select(static subscription => subscription.DisposeAsync().AsTask())).WaitAsync(Deadline);
+        await Assert.That(server.SubscriptionConnections).IsEqualTo(1);
+        await Assert.That(server.Received("UNSUBSCRIBE c59")).IsEqualTo(1);
     }
 
     // One hash slot, so every sharded channel uses the same primary.
@@ -200,8 +239,15 @@ public class PubSubConcurrencyTests
 
         internal int SubscriptionConnections => ControlConnections().Distinct().Count();
 
-        internal RespireClient CreateClient() => RespireClient.Create(new RespireOptions
+        internal TimeSpan ReplyDelay
         {
+            get; init;
+        }
+
+        internal RespireClient CreateClient(int maxInflightCommands = 16 * 1024, TimeSpan? commandTimeout = null) => RespireClient.Create(new RespireOptions
+        {
+            MaxInflightCommands = maxInflightCommands,
+            CommandTimeout = commandTimeout,
             UseCluster = _sharded,
             Protocol = (RespireProtocol)_protocol,
             Connections = 1,
@@ -287,6 +333,11 @@ public class PubSubConcurrencyTests
             if (parts[0] != SubscribeVerb && parts[0] != UnsubscribeVerb)
             {
                 return null;
+            }
+
+            if (ReplyDelay > TimeSpan.Zero)
+            {
+                Thread.Sleep(ReplyDelay);
             }
 
             if (command == _blockedCommand)

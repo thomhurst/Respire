@@ -38,10 +38,12 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         this.core = core;
         _recoveryClock = timeProvider ?? TimeProvider.System;
         _gate = _clusterNotifications.Gate;
-        _subscribes = new(_controlGate, CleanUpSubscribesAsync);
-        _unsubscribes = new(_controlGate, static _ => Task.CompletedTask);
-        _shardedSubscribes = new(_shardedControlGate, CleanUpShardedSubscribesAsync);
-        _shardedUnsubscribes = new(_shardedControlGate, _ => CloseUnusedPrimariesAsync().AsTask());
+        // A command's timeout also runs while it waits for in-flight capacity, so a group never exceeds that limit.
+        var maxGroupSize = Math.Clamp(core.Options.MaxInflightCommands, 1, 512);
+        _subscribes = new(_controlGate, maxGroupSize, CleanUpSubscribesAsync);
+        _unsubscribes = new(_controlGate, maxGroupSize, static _ => Task.CompletedTask);
+        _shardedSubscribes = new(_shardedControlGate, maxGroupSize, CleanUpShardedSubscribesAsync);
+        _shardedUnsubscribes = new(_shardedControlGate, maxGroupSize, _ => CloseUnusedPrimariesAsync().AsTask());
     }
 
     private readonly Dictionary<RespireSubscription, Dictionary<RespireChannel, DateTimeOffset>> _interrupted = [];

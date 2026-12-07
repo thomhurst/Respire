@@ -10,7 +10,7 @@ namespace Respire.Internal;
 /// group and then releases the gate, so cleanup never overlaps another member's command.
 /// </remarks>
 internal sealed class SubscriptionControlQueue<TConnection>(
-    SemaphoreSlim gate, Func<SubscriptionControlQueue<TConnection>.Group, Task> cleanUp)
+    SemaphoreSlim gate, int maxGroupSize, Func<SubscriptionControlQueue<TConnection>.Group, Task> cleanUp)
     where TConnection : class
 {
     private readonly Lock _sync = new();
@@ -24,8 +24,15 @@ internal sealed class SubscriptionControlQueue<TConnection>(
 
         lock (_sync)
         {
-            created = _waiting is null;
-            group = _waiting ??= new Group(this);
+            // Further groups wait for the gate behind a full one.
+            created = _waiting is null || _waiting.Members == maxGroupSize;
+
+            if (created)
+            {
+                _waiting = new Group(this);
+            }
+
+            group = _waiting!;
             group.Members++;
         }
 
@@ -54,7 +61,11 @@ internal sealed class SubscriptionControlQueue<TConnection>(
 
         lock (_sync)
         {
-            _waiting = null;
+            if (ReferenceEquals(_waiting, group))
+            {
+                _waiting = null;
+            }
+
             group.Size = group.Members;
             group.IsOpen = true;
             abandoned = group.Members == 0;
