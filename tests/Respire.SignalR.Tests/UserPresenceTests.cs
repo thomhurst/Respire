@@ -93,6 +93,32 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task HeldPresenceUpdateDoesNotDelayOtherUsers()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        var hook = new PresenceHook();
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: hook);
+        var transitions = Observe(host);
+
+        var joining = hook.HoldNextScript(() => host.Manager.OnConnectedAsync(NewConnection("alice")));
+        await hook.Held;
+
+        try
+        {
+            var bob = NewConnection("bob");
+            await host.Manager.OnConnectedAsync(bob).WaitAsync(TimeSpan.FromSeconds(5));
+            await ExpectAsync(transitions, "bob", connected: true);
+            await host.Manager.OnDisconnectedAsync(bob).WaitAsync(TimeSpan.FromSeconds(5));
+            await ExpectAsync(transitions, "bob", connected: false);
+        }
+        finally { hook.Release(); }
+
+        await joining;
+        await ExpectAsync(transitions, "alice", connected: true);
+    }
+
+    [Test]
     public async Task SimultaneousFirstConnectionsOnTwoServersReportConnectedOnce()
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";

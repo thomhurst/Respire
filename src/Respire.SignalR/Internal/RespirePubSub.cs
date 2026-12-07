@@ -15,10 +15,12 @@ internal sealed class RespirePubSub : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly string _hub;
     private readonly ConcurrentDictionary<string, ChannelSubscription> _subscriptions = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    // Orders each channel's subscribe, unsubscribe and unsubscribe retry. Different channels do not wait for each other.
+    private readonly ChannelLocks _locks = new();
+    private readonly Lock _retryGate = new();
     private readonly CancellationTokenSource _lifetime = new();
     private readonly CancellationToken _stopping;
-    // Guarded by _gate.
+    // Guarded by _retryGate.
     private Task? _unsubscribeRetry;
     private int _disposed;
 
@@ -85,41 +87,34 @@ internal sealed class RespirePubSub : IAsyncDisposable
 
     internal async Task<ChannelSubscription> SubscribeAsync(string channel)
     {
-        await _gate.WaitAsync(Stopping).ConfigureAwait(false);
+        using var holder = await _locks.AcquireAsync(channel, Stopping).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        try
+        if (_subscriptions.TryGetValue(channel, out var existing))
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-
-            if (_subscriptions.TryGetValue(channel, out var existing))
+            if (!existing.UnsubscribeRequested)
             {
-                if (!existing.UnsubscribeRequested)
-                {
-                    return existing;
-                }
-
-                await UnsubscribeCoreAsync(channel, existing).ConfigureAwait(false);
+                return existing;
             }
 
-            var subscription = await _client.SubscribeAsync(Channel(channel),
-                new(_options.SubscriptionBufferSize, RespireSubscriptionOverflow.DropOldest), Stopping).ConfigureAwait(false);
-            var receiver = new ChannelSubscription(subscription, channel, this);
-            _subscriptions[channel] = receiver;
-            return receiver;
+            await UnsubscribeCoreAsync(channel, existing).ConfigureAwait(false);
         }
-        finally
-        {
-            _gate.Release();
-        }
+
+        var subscription = await _client.SubscribeAsync(Channel(channel),
+            new(_options.SubscriptionBufferSize, RespireSubscriptionOverflow.DropOldest), Stopping).ConfigureAwait(false);
+        var receiver = new ChannelSubscription(subscription, channel, this);
+        _subscriptions[channel] = receiver;
+        return receiver;
     }
 
     internal async Task UnsubscribeAsync(string channel)
     {
-        await _gate.WaitAsync(Stopping).ConfigureAwait(false);
         ChannelSubscription? receiver = null;
 
         try
         {
+            using var holder = await _locks.AcquireAsync(channel, Stopping).ConfigureAwait(false);
+
             if (_subscriptions.TryGetValue(channel, out receiver))
             {
                 await UnsubscribeCoreAsync(channel, receiver).ConfigureAwait(false);
@@ -127,8 +122,6 @@ internal sealed class RespirePubSub : IAsyncDisposable
         }
         finally
         {
-            _gate.Release();
-
             if (receiver is not null)
             {
                 await receiver.StopConsumerAsync().ConfigureAwait(false);
@@ -152,7 +145,10 @@ internal sealed class RespirePubSub : IAsyncDisposable
             {
                 // A rejected command hook leaves the native subscription live. Keep the
                 // handle and retry even if there is no further activity on this channel.
-                _unsubscribeRetry ??= RetryUnsubscribesAsync();
+                lock (_retryGate)
+                {
+                    _unsubscribeRetry ??= RetryUnsubscribesAsync();
+                }
             }
         }
     }
@@ -164,43 +160,41 @@ internal sealed class RespirePubSub : IAsyncDisposable
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(1), Stopping).ConfigureAwait(false);
-                await _gate.WaitAsync(Stopping).ConfigureAwait(false);
 
-                try
+                foreach (var (channel, pending) in _subscriptions)
                 {
-                    bool stillPending = false;
-
-                    // SubscribeAsync uses the same gate to replace retiring receivers.
-                    foreach (var (channel, receiver) in _subscriptions)
+                    if (!pending.UnsubscribeRequested)
                     {
-                        Stopping.ThrowIfCancellationRequested();
-
-                        if (!receiver.UnsubscribeRequested)
-                        {
-                            continue;
-                        }
-
-                        try
-                        {
-                            await UnsubscribeCoreAsync(channel, receiver).ConfigureAwait(false);
-                        }
-                        catch (Exception error)
-                        {
-                            RedisLog.UnsubscribeFailed(_logger, channel, error);
-                        }
-
-                        stillPending |= !receiver.IsUnsubscribed;
+                        continue;
                     }
 
-                    if (!stillPending)
+                    using var holder = await _locks.AcquireAsync(channel, Stopping).ConfigureAwait(false);
+
+                    // SubscribeAsync may have replaced the retiring receiver before this took the channel's lock.
+                    if (!_subscriptions.TryGetValue(channel, out var receiver) || !receiver.UnsubscribeRequested)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        await UnsubscribeCoreAsync(channel, receiver).ConfigureAwait(false);
+                    }
+                    catch (Exception error)
+                    {
+                        RedisLog.UnsubscribeFailed(_logger, channel, error);
+                    }
+                }
+
+                lock (_retryGate)
+                {
+                    // A channel can fail to unsubscribe after the loop passed it. Its failure takes this lock to start
+                    // a retry, so it is either visible here or finds no retry running and starts one.
+                    if (!_subscriptions.Any(static entry => entry.Value.UnsubscribeRequested))
                     {
                         _unsubscribeRetry = null;
                         return;
                     }
-                }
-                finally
-                {
-                    _gate.Release();
                 }
             }
         }
@@ -237,19 +231,15 @@ internal sealed class RespirePubSub : IAsyncDisposable
         }
 
         await _lifetime.CancelAsync().ConfigureAwait(false);
-        await _gate.WaitAsync().ConfigureAwait(false);
-        ChannelSubscription[] receivers;
+        // Operations that start from here see the disposed flag or the cancelled token. Join the earlier ones.
+        await _locks.DrainAsync().ConfigureAwait(false);
+        ChannelSubscription[] receivers = [.. _subscriptions.Values];
+        _subscriptions.Clear();
         Task unsubscribeRetry;
 
-        try
+        lock (_retryGate)
         {
             unsubscribeRetry = _unsubscribeRetry ?? Task.CompletedTask;
-            receivers = _subscriptions.Values.ToArray();
-            _subscriptions.Clear();
-        }
-        finally
-        {
-            _gate.Release();
         }
 
         try
