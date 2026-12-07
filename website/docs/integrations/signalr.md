@@ -293,19 +293,17 @@ Every server must run a Respire backplane that supports these operations:
 
 Regular pub/sub is the default and interoperates with
 `Microsoft.AspNetCore.SignalR.StackExchangeRedis` (.NET 10 and .NET 11, in both directions,
-including client results). JSON and MessagePack hub protocols are supported.
+including client results). JSON and MessagePack hub protocols work as usual; MessagePack needs
+`AddMessagePackProtocol` on every server.
 
-`Respire.SignalR` depends on MessagePack 4, which Microsoft's MessagePack hub protocol package does
-not support. To use the MessagePack hub protocol on a Respire server:
+`Respire.SignalR` does not depend on a MessagePack package, so you can use either package that
+provides `AddMessagePackProtocol`:
 
-1. Remove `Microsoft.AspNetCore.SignalR.Protocols.MessagePack`.
-2. Install `MessagePack.SignalR`.
-3. Import the `MessagePack.SignalR` namespace to call `AddMessagePackProtocol()`.
-
-If you keep Microsoft's package, the app still builds, but setting up the protocol throws
-`MissingMethodException` at runtime. The same applies to a .NET client that uses MessagePack 4.
-Clients on MessagePack 3, servers running Microsoft's Redis backplane, and apps that use only the
-JSON hub protocol need no change.
+- `Microsoft.AspNetCore.SignalR.Protocols.MessagePack`. It does not support MessagePack 4. If your
+  app or another dependency, such as `Respire.Serialization.MessagePack`, brings in MessagePack 4,
+  setting up the protocol throws `MissingMethodException` at runtime.
+- `MessagePack.SignalR`, for MessagePack 4. Import the `MessagePack.SignalR` namespace to call
+  `AddMessagePackProtocol()`.
 
 During a rolling migration, keep these identical on every server:
 
