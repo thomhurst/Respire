@@ -6,7 +6,7 @@
       "Role": "helper",
       "Member": "Respire.Internal.SubscriptionHub.SubscribeAsync(RespireSubscriptionKind,RespireChannel[],RespireSubscriptionOptions,CancellationToken):ValueTask<RespireSubscription>",
       "Owner": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
-      "Contract": "Start the final dispatch owner before subscription construction, admission or activation; complete after the call's own rollback. The last call in a pipelined group also joins the group's connection cleanup, which owns its failures separately."
+      "Contract": "Start the final dispatch owner before subscription construction, admission or activation; complete after the call's own rollback. The last call in a pipelined group starts the group's connection cleanup, which continues without the caller and owns its failures separately."
     },
     {
       "Name": "pubsub-borrowed-activation",

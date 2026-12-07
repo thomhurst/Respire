@@ -85,6 +85,74 @@ public class PubSubConcurrencyTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CancelledSubscribeDoesNotWaitForCleanupOnAConnectionThatStalledMidGroup(bool sharded)
+    {
+        var seen = 0;
+        await using var server = new PipeliningServer(sharded, protocol: 2);
+        await using var client = server.CreateClient();
+        using var cancellation = new CancellationTokenSource();
+        var subscribing = await server.HoldAsync(client, () => new[] { "{t}0", "{t}1" }
+            .Select(name => server.SubscribeAsync(client, name, cancellation.Token)).ToArray());
+        // The connection answers the first member, then nothing, including the cleanup's unsubscribe.
+        server.Suppress(command => command.Contains("SUBSCRIBE {t}", StringComparison.Ordinal) && Interlocked.Increment(ref seen) > 1);
+        server.Release();
+        var first = await Task.WhenAny(subscribing).WaitAsync(Deadline);
+        await first;
+        await server.WaitForAsync(server.SubscribeVerb + " {t}0");
+        await server.WaitForAsync(server.SubscribeVerb + " {t}1");
+        await cancellation.CancelAsync();
+
+        // Cleanup's own deadline is ten seconds.
+        await Assert.That(async () => await subscribing.Single(task => task != first).WaitAsync(TimeSpan.FromSeconds(3)))
+            .Throws<OperationCanceledException>();
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task MigrationDuringConcurrentShardedUnsubscribesCompletesEveryCommand(int protocol)
+    {
+        await using var server = new PipeliningServer(sharded: true, protocol);
+        await using var client = server.CreateClient();
+        var blocking = await server.SubscribeAsync(client, "{t}blocking");
+        var subscriptions = new Dictionary<string, RespireSubscription>
+        {
+            ["{t}0"] = await server.SubscribeAsync(client, "{t}0"),
+            ["{t}1"] = await server.SubscribeAsync(client, "{t}1"),
+        };
+        await using var existing = await server.SubscribeAsync(client, "{t}existing");
+        server.Block("SUNSUBSCRIBE {t}blocking");
+        var held = blocking.DisposeAsync().AsTask();
+        await server.Blocked.WaitAsync(Deadline);
+        var disposing = subscriptions.ToDictionary(static entry => entry.Key, static entry => entry.Value.DisposeAsync().AsTask());
+        server.Suppress(static command => command is "SUNSUBSCRIBE {t}0" or "SUNSUBSCRIBE {t}1");
+        server.Release();
+        await held.WaitAsync(Deadline);
+        await server.WaitForAsync("SUNSUBSCRIBE {t}0");
+        await server.WaitForAsync("SUNSUBSCRIBE {t}1");
+        var order = server.Commands.Where(static command => command is "SUNSUBSCRIBE {t}0" or "SUNSUBSCRIBE {t}1")
+            .Select(static command => command["SUNSUBSCRIBE ".Length..]).ToArray();
+
+        // Redis announces the second channel's migration before it answers either command. The frame completes the
+        // first command, so both real replies must still be matched to the one command that remains.
+        await server.SendConfirmationAsync("sunsubscribe", order[1]);
+        await disposing[order[0]].WaitAsync(Deadline);
+        await server.SendConfirmationAsync("sunsubscribe", order[0]);
+        await server.SendConfirmationAsync("sunsubscribe", order[1]);
+        await disposing[order[1]].WaitAsync(Deadline);
+
+        // The extra frame must not answer the next command, and the connection must still be in use.
+        await using var next = await server.SubscribeAsync(client, "{t}next").WaitAsync(Deadline);
+        await Assert.That(server.SubscriptionConnections).IsEqualTo(1);
+        await server.PublishAsync("{t}existing", "still live");
+        await using var reader = existing.GetAsyncEnumerator();
+        await Assert.That(await reader.MoveNextAsync().AsTask().WaitAsync(Deadline)).IsTrue();
+        await Assert.That(reader.Current.Text).IsEqualTo("still live");
+    }
+
+    [Test]
     public async Task CancellingEveryCallerOnAStalledConnectionClosesIt()
     {
         await using var server = new PipeliningServer(sharded: false, protocol: 2);
@@ -192,7 +260,8 @@ public class PubSubConcurrencyTests
     [Test]
     public async Task LowInflightLimitDoesNotTimeOutQueuedSubscribesOrUnsubscribes()
     {
-        await using var server = new PipeliningServer(sharded: false, protocol: 2) { ReplyDelay = TimeSpan.FromMilliseconds(30) };
+        await using var server = new PipeliningServer(sharded: false, protocol: 2);
+        server.DelayReplies(milliseconds: 30);
         await using var client = server.CreateClient(maxInflightCommands: 1, commandTimeout: TimeSpan.FromSeconds(1));
         // Each reply is prompt, but all of them together take longer than one command's timeout.
         var subscriptions = await Task.WhenAll(Enumerable.Range(0, 60)
@@ -239,9 +308,11 @@ public class PubSubConcurrencyTests
 
         internal int SubscriptionConnections => ControlConnections().Distinct().Count();
 
-        internal TimeSpan ReplyDelay
+        // Delays asynchronously, one command after another.
+        internal void DelayReplies(int milliseconds)
         {
-            get; init;
+            _server.DelayCommand(SubscribeVerb, milliseconds);
+            _server.DelayCommand(UnsubscribeVerb, milliseconds);
         }
 
         internal RespireClient CreateClient(int maxInflightCommands = 16 * 1024, TimeSpan? commandTimeout = null) => RespireClient.Create(new RespireOptions
@@ -293,6 +364,13 @@ public class PubSubConcurrencyTests
 
         internal void Release() => _release.Set();
 
+        internal void Suppress(Func<string, bool> predicate) => _server.SuppressReply = predicate;
+
+        internal IReadOnlyList<string> Commands => _server.ReceivedCommands;
+
+        internal Task SendConfirmationAsync(string verb, string channel)
+            => _server.SendRawAsync(Frame(verb, channel, null), ControlConnections().Last());
+
         internal int Received(string command) => _server.ReceivedCommands.Count(received => received == command);
 
         internal async Task WaitForAsync(string command)
@@ -333,11 +411,6 @@ public class PubSubConcurrencyTests
             if (parts[0] != SubscribeVerb && parts[0] != UnsubscribeVerb)
             {
                 return null;
-            }
-
-            if (ReplyDelay > TimeSpan.Zero)
-            {
-                Thread.Sleep(ReplyDelay);
             }
 
             if (command == _blockedCommand)

@@ -155,7 +155,6 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         var group = await _subscribes.EnterAsync(cancellationToken).ConfigureAwait(false);
         RespireConnection? connection = null;
         var sent = 0;
-        var activated = false;
 
         try
         {
@@ -194,7 +193,6 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             }
 
             group.MarkResponsive(connection);
-            activated = true;
         }
         catch (Exception error)
         {
@@ -225,7 +223,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
         finally
         {
-            await group.LeaveAsync(waitForCleanup: !activated).ConfigureAwait(false);
+            // Closing an uncertain connection happens before this returns. Unsubscribing can wait for a stalled
+            // connection, so it continues without the caller while the group still holds the gate.
+            await group.LeaveAsync(waitForCleanup: false).ConfigureAwait(false);
         }
     }
 

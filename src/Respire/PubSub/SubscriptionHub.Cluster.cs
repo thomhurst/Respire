@@ -31,7 +31,9 @@ internal sealed partial class SubscriptionHub
         internal RespireConnectionMultiplexer? AskSource = askSource;
         internal RespireConnection? Connection;
         internal readonly HashSet<RespireChannel> Confirmed = [];
-        // Channels whose SUNSUBSCRIBE reply is awaited. Concurrent unsubscribes can expect several.
+        // Channels whose SUNSUBSCRIBE frame has not arrived. Concurrent unsubscribes can expect several. Only the receive
+        // path removes one: a migration frame for one channel can complete another channel's command, whose own frame
+        // must then still complete a command. A failed command closes the connection instead.
         internal readonly ByteRouteDictionary<bool> ExpectedUnsubscribes = new();
     }
 
@@ -82,7 +84,8 @@ internal sealed partial class SubscriptionHub
         }
         finally
         {
-            await group.LeaveAsync(waitForCleanup: !completed).ConfigureAwait(false);
+            // Cleanup can wait for a stalled connection. A cancelled caller must not, and a retry queues behind it.
+            await group.LeaveAsync(waitForCleanup: false).ConfigureAwait(false);
         }
 
         if (completed)
@@ -759,13 +762,6 @@ internal sealed partial class SubscriptionHub
             catch { /* A user logger must not prevent uncertain socket cleanup. */ }
 
             await ClosePrimaryAsync(primary).ConfigureAwait(false);
-        }
-        finally
-        {
-            lock (_gate)
-            {
-                primary.ExpectedUnsubscribes.Remove(name);
-            }
         }
     }
 
