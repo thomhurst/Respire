@@ -88,8 +88,12 @@
 
   <PropertyGroup Condition="'$(IsPackable)' == 'true'">
     <EnablePackageValidation>true</EnablePackageValidation>
-    <!-- Set PackageValidationBaselineVersion to 2.0.0 only after that major is on NuGet.
-         Until then, validate compatible assets within each package. See CONTRIBUTING.md. -->
+    <!-- The latest stable version that every package has on NuGet. Packing fails when a public API
+         in that version is removed or changed. Advance it after each stable release; see CONTRIBUTING.md. -->
+    <PackageValidationBaselineVersion>2.1.2</PackageValidationBaselineVersion>
+    <!-- Validation rejects an assembly version below the baseline's. The pipeline passes the release's
+         version; this keeps a plain local pack from using 1.0.0.0. -->
+    <AssemblyVersion>$(PackageValidationBaselineVersion)</AssemblyVersion>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(IsRespirePackageProject)' == 'true' Or '$(MSBuildProjectName)' == 'Respire.Analyzers'">
