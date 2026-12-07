@@ -49,7 +49,7 @@ the client is missing, and the replica cannot publish the result back to the pri
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `ChannelPrefix` | `""` | Literal channel prefix; no separator is added |
-| `SubscriptionBufferSize` | 1024 | Messages buffered per channel; overflow drops the oldest |
+| `SubscriptionBufferSize` | 1024 | Messages buffered per channel; overflow drops the oldest. Group changes between servers buffer at least 65,536 |
 | `GroupAckTimeout` | 30 seconds | How long a remote group change waits for acknowledgement |
 | `RemoteClientResultTimeout` | 30 seconds | How long a receiving server keeps forwarded client-result state (up to 4,294,967,294 ms) |
 | `UseShardedPubSub` | `false` | Use sharded pub/sub (see [Cluster](#cluster-and-sharded-pubsub)) |
@@ -195,10 +195,9 @@ Apps that attach no handler pay nothing: connections make no presence requests. 
 handler, a user's first and last connection on each server each run one script, and each
 server renews its lease every 10 seconds. Every 10 minutes, each server also extends the
 Redis record of every user it holds, 256 commands at a time. Lease renewal runs on its own
-timer, so retries and these refreshes never delay it. The server runs the script while
-it holds the lock that orders user subscription changes. That lock is shared by all users on
-the server, so a burst of users connecting or leaving at once takes one extra round trip per
-user.
+timer, so retries and these refreshes never delay it. Each user's changes run in order, and
+different users do not wait for each other. After a server's lease lapses, it records its users
+again, up to 64 at a time, so handlers for different users can run at the same time.
 
 In Redis, presence uses one hash per user, holding the IDs of the servers that hold the user
 and the user's version, and one lease key per server. A user's hash expires one hour after
@@ -257,6 +256,10 @@ path, where each new connection joins the group.
 
 `SendGroupExceptUsersAsync` sends one message; each server skips its own connections of the
 excluded users. With an empty exclusion list it is an ordinary group send.
+
+Each server applies one user's membership changes in the order it receives them. It applies
+changes for different users at the same time, up to 512 at once, and buffers up to 65,536 more, or
+`SubscriptionBufferSize` if that is larger. A change dropped by an overflow times out.
 
 Each operation takes one broadcast to every server of the hub, and each server acknowledges a
 membership change. The caller waits for as many acknowledgements as the broadcast reached, which

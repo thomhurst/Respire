@@ -6,8 +6,10 @@ namespace Respire.Internal;
 /// <summary>Bounds data messages while retaining ordered, coalesced continuity markers.</summary>
 internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverflow overflow)
 {
+    private const int InitialEntries = 4;
     private readonly Lock _gate = new();
-    private readonly Entry[] _entries = CreateEntries(capacity);
+    // Grows to capacity as messages queue. Most channels of an application with one per user never queue many.
+    private Entry[] _entries = CreateEntries(capacity);
     private readonly Channel<byte> _ready = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
     {
         FullMode = BoundedChannelFullMode.DropWrite,
@@ -21,7 +23,17 @@ internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverfl
     private static Entry[] CreateEntries(int capacity)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
-        return new Entry[capacity];
+        return new Entry[Math.Min(capacity, InitialEntries)];
+    }
+
+    private void Grow()
+    {
+        var entries = new Entry[(int)Math.Min(_entries.Length * 2L, capacity)];
+        int untilEnd = _entries.Length - _head;
+        Array.Copy(_entries, _head, entries, 0, untilEnd);
+        Array.Copy(_entries, 0, entries, untilEnd, _head);
+        _entries = entries;
+        _head = 0;
     }
 
     internal RespireSubscriptionGap? Write(RespireMessage message)
@@ -35,7 +47,7 @@ internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverfl
 
             RespireSubscriptionGap? dropped = null;
 
-            if (_count == _entries.Length)
+            if (_count == capacity)
             {
                 var now = DateTimeOffset.UtcNow;
                 dropped = new(RespireSubscriptionGapReason.BufferOverflow, now, now, 1);
@@ -60,6 +72,10 @@ internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverfl
                 {
                     _entries[_head].GapBefore = RespireSubscriptionGap.Merge(before, _entries[_head].GapBefore);
                 }
+            }
+            else if (_count == _entries.Length)
+            {
+                Grow();
             }
 
             _entries[(_head + _count) % _entries.Length] = new Entry { Message = message, GapBefore = _tailGap };

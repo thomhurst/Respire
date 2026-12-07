@@ -22,6 +22,16 @@ namespace Respire.SignalR;
 /// <typeparam name="THub">The type of <see cref="Hub"/> to manage connections for.</typeparam>
 public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, IDisposable, IAsyncDisposable where THub : Hub
 {
+    // Group commands from other servers that this server applies at once, per management channel.
+    private const int MaxConcurrentGroupCommands = 512;
+
+    // A dropped group command or acknowledgement makes its caller time out, and the messages are small, so these
+    // channels buffer far more than SubscriptionBufferSize holds by default.
+    private const int GroupCommandBufferSize = 64 * 1024;
+
+    // Users reconciled at once. Each can also run the application's presence handlers.
+    private const int MaxConcurrentReconciliations = 64;
+
     private readonly HubConnectionStore _connections = new HubConnectionStore();
     private readonly RedisSubscriptionManager _groups = new RedisSubscriptionManager();
     private readonly RedisSubscriptionManager _users = new RedisSubscriptionManager();
@@ -73,6 +83,8 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             }
         }
     }
+
+    internal RedisSubscriptionManager Groups => _groups;
 
     private bool TracksPresence => Volatile.Read(ref _userPresenceChanged) is not null;
 
@@ -695,7 +707,9 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private async Task ReconcilePresenceAsync()
     {
-        foreach (string userId in _presenceToReconcile.Keys)
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = MaxConcurrentReconciliations };
+
+        await Parallel.ForEachAsync(_presenceToReconcile.Keys, parallel, async (userId, _) =>
         {
             _presenceToReconcile.TryRemove(userId, out byte uncertainJoin);
             PresenceChange? change = await _users.RunLockedAsync(_channels.User(userId),
@@ -706,7 +720,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             {
                 await RaiseUserPresenceChangedAsync(userId, transition.Connected, transition.Version).ConfigureAwait(false);
             }
-        }
+        }).ConfigureAwait(false);
     }
 
     private async Task LeavePresenceAsync()
@@ -934,8 +948,10 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private async Task SubscribeToGroupManagementChannel()
     {
-        var channel = await _bus.SubscribeAsync(_channels.GroupManagement).ConfigureAwait(false);
-        channel.OnMessage(async channelMessage =>
+        var channel = await _bus.SubscribeAsync(_channels.GroupManagement, GroupCommandBufferSize).ConfigureAwait(false);
+        // Orders each connection's commands, so one connection's Redis round trips never delay another connection.
+        var targets = new ChannelLocks();
+        channel.OnMessageConcurrently(MaxConcurrentGroupCommands, async channelMessage =>
         {
             try
             {
@@ -948,6 +964,8 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                     // user not on this server
                     return;
                 }
+
+                using var holder = await targets.AcquireAsync(groupMessage.Target, channelMessage.Stopping).ConfigureAwait(false);
 
                 if (groupMessage.Action == GroupAction.Remove)
                 {
@@ -962,7 +980,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 // Send an ack to the server that sent the original command.
                 await PublishAsync(_channels.Ack(groupMessage.ServerName), RedisProtocol.WriteAck(groupMessage.Id), channelMessage.Stopping).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !channelMessage.Stopping.IsCancellationRequested)
             {
                 RedisLog.InternalMessageFailed(_logger, ex);
             }
@@ -975,12 +993,15 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         // by the time it can receive a command.
         _bus.AddLocalSubscriber(_channels.UserGroupManagement);
         Volatile.Write(ref _localUserGroupSubscriber, 1);
-        var channel = await _bus.SubscribeAsync(_channels.UserGroupManagement).ConfigureAwait(false);
-        channel.OnMessage(async channelMessage =>
+        var channel = await _bus.SubscribeAsync(_channels.UserGroupManagement, GroupCommandBufferSize).ConfigureAwait(false);
+        // Orders each user's commands, so one user's Redis round trips never delay another user.
+        var targets = new ChannelLocks();
+        channel.OnMessageConcurrently(MaxConcurrentGroupCommands, async channelMessage =>
         {
             try
             {
                 var command = RedisProtocol.ReadGroupCommand(channelMessage.Message);
+                using var holder = await targets.AcquireAsync(command.Target, channelMessage.Stopping).ConfigureAwait(false);
 
                 foreach (var connection in _users.GetConnections(_channels.User(command.Target)))
                 {
@@ -1005,7 +1026,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
                 // Every server acknowledges, with or without local connections for the user.
                 await PublishAsync(_channels.Ack(command.ServerName), RedisProtocol.WriteAck(command.Id), channelMessage.Stopping).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException || !channelMessage.Stopping.IsCancellationRequested)
             {
                 RedisLog.InternalMessageFailed(_logger, ex);
             }
@@ -1026,7 +1047,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private async Task SubscribeToAckChannel()
     {
         // Create server specific channel in order to send an ack to a single server
-        var channel = await _bus.SubscribeAsync(_channels.Ack(_serverName)).ConfigureAwait(false);
+        var channel = await _bus.SubscribeAsync(_channels.Ack(_serverName), GroupCommandBufferSize).ConfigureAwait(false);
         channel.OnMessage(channelMessage =>
         {
             var ackId = RedisProtocol.ReadAck(channelMessage.Message);

@@ -232,10 +232,49 @@ public class PubSubGapTests
     }
 
     [Test]
+    public async Task BufferGrowsToItsCapacityInOrderFromAnyPosition()
+    {
+        const int capacity = 10;
+
+        for (int consumed = 0; consumed < capacity; consumed++)
+        {
+            var buffer = new SubscriptionBuffer(capacity, RespireSubscriptionOverflow.DropOldest);
+            await using var messages = buffer.ReadAllAsync().GetAsyncEnumerator();
+
+            // Move the first queued message away from the start of the storage before it has to grow.
+            for (int i = 0; i < consumed; i++)
+            {
+                buffer.Write(Message("consumed"));
+                await Assert.That(await messages.MoveNextAsync()).IsTrue();
+            }
+
+            for (int i = 0; i < capacity; i++)
+            {
+                await Assert.That(buffer.Write(Message(i.ToString(System.Globalization.CultureInfo.InvariantCulture)))).IsNull();
+            }
+
+            await Assert.That(buffer.Write(Message("10"))!.DroppedMessages).IsEqualTo(1);
+            buffer.Complete();
+            await Assert.That(await messages.MoveNextAsync()).IsTrue();
+            await Assert.That(messages.Current.Kind).IsEqualTo(RespireMessageKind.Gap);
+
+            for (int i = 1; i <= capacity; i++)
+            {
+                await Assert.That(await messages.MoveNextAsync()).IsTrue();
+                await Assert.That(messages.Current.Text).IsEqualTo(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+
+            await Assert.That(await messages.MoveNextAsync()).IsFalse();
+        }
+    }
+
+    [Test]
     [Arguments(1, RespireSubscriptionOverflow.DropOldest)]
     [Arguments(3, RespireSubscriptionOverflow.DropOldest)]
     [Arguments(1, RespireSubscriptionOverflow.DropNewest)]
     [Arguments(3, RespireSubscriptionOverflow.DropNewest)]
+    [Arguments(100, RespireSubscriptionOverflow.DropOldest)]
+    [Arguments(100, RespireSubscriptionOverflow.DropNewest)]
     public async Task ConcurrentBufferPreservesOrderAndAccountsForEveryMessage(int capacity, RespireSubscriptionOverflow overflow)
     {
         const int produced = 10_000;
