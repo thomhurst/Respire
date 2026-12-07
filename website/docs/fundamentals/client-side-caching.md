@@ -310,7 +310,8 @@ Cancellation and errors:
 ## Protect factories across app instances
 
 The overload with `RespireCacheAsideOptions` coordinates through Redis. It does not require
-`ClientSideCache`, and its behavior is the same on prefix and `WithoutClientCache()` views:
+`ClientSideCache`, but serves fresh entries from local memory when that is enabled
+(see [Local hits](#local-hits-for-protected-entries)):
 
 <!-- doc-test-tail-declaration: split-before=public sealed record Product -->
 ```csharp
@@ -380,8 +381,8 @@ so explicit deletion or replacement also prevents a first fill from publishing. 
 after `LockTimeout`, including when single-flight is disabled; a slower fill can return its computed
 value without caching it. Null results, failures, and cancellation remove only the caller's own empty
 marker during bounded cleanup. Each refresh
-replaces the payload and its duration atomically. Reads always go to the primary
-through Lua scripts, including hits, so this trades local-cache hit speed for shared coordination.
+replaces the payload and its duration atomically. Reads that reach Redis always go to the primary
+through Lua scripts.
 Redis ACLs must allow scripting, hash reads/writes (including HINCRBY), SET, DEL, PTTL, PEXPIRE, PEXPIREAT and TIME.
 Absolute-expiry publication uses PEXPIREAT to preserve the supplied deadline, including any stale-retention interval. The deterministic
 binary lease key shares the data key's Redis Cluster slot, including binary and prefixed keys.
@@ -398,6 +399,25 @@ caller does not cancel another caller's factory. Null results and failures are n
 caller may try again. Stale values are not a fallback for factory or Redis failures.
 If publication loses a generation race, the caller receives a fresh winner when available, otherwise
 an independent copy of its computed value. That losing result is not written back to Redis.
+
+### Local hits for protected entries
+
+With `ClientSideCache` enabled, a fresh entry read from Redis is also kept in local memory, and later
+calls return it without sending a command. No extra option is needed. A call goes to Redis when:
+
+- the key has no local entry, or `KeyPrefixes` does not cover it;
+- the entry's logical expiry or `LocalExpiration` has passed, whichever is first;
+- early refresh elects the call. Local hits take part in the election with the stored duration;
+- the call uses a `WithoutClientCache()` view, which reads Redis every time.
+
+Deleting or refreshing the key from any client evicts the local entry when the Redis invalidation
+arrives. Until then, a call can return the previous value, as with every client-side cached read.
+Use a `WithoutClientCache()` view when a read must see the latest deletion.
+
+Only values read back from Redis are kept locally. The call that runs the factory does not store its
+result in local memory, so the next call reads Redis once. A value that Redis rejected because the
+key was deleted during the factory is never served locally. Stale values are not served locally
+either: after the logical expiry, every call asks Redis.
 
 `IDistributedCache` has no factory API, and HybridCache owns its factory lifecycle. Their integrations
 keep their existing storage formats and do not automatically use these options. Call this overload

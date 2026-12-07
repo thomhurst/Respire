@@ -554,6 +554,84 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
         await Assert.That(client.ClientSideCache.GetStatistics().Hits).IsEqualTo(hits + 3);
     }
 
+    [Test]
+    [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
+    [Arguments(RespireClientTrackingMode.OptIn)]
+    [Arguments(RespireClientTrackingMode.OptOut)]
+    [Arguments(RespireClientTrackingMode.Broadcast)]
+    public async Task FreshEntriesAreServedLocallyUntilAnotherClientDeletesThem(RespireClientTrackingMode mode)
+    {
+        await using var client = await ConnectCachedAsync(mode);
+        await using var other = await ConnectAsync();
+        var key = NewKey();
+        var calls = 0;
+
+        ValueTask<string?> Factory(CancellationToken token) => ValueTask.FromResult<string?>($"value-{++calls}");
+
+        await client.GetOrSetAsync(key, Options, Factory, Ttl);
+        // The publication invalidates the key, and its notification can arrive after the next read.
+        await WaitForLocalHitAsync(client, key);
+
+        for (var index = 0; index < 20; index++)
+        {
+            await Assert.That(await client.GetOrSetAsync(key, Options, Factory, Ttl)).IsEqualTo("value-1");
+        }
+
+        await other.DeleteAsync(key);
+        await WaitForEvictionAsync(client);
+        await Assert.That(await client.GetOrSetAsync(key, Options, Factory, Ttl)).IsEqualTo("value-2");
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
+    public async Task DeletionDuringAFactoryIsNotStoredInRedisOrLocally()
+    {
+        await using var client = await ConnectCachedAsync();
+        await using var other = await ConnectAsync();
+        var key = NewKey();
+        var source = "old";
+        var calls = 0;
+
+        async ValueTask<string?> Factory(CancellationToken token)
+        {
+            var read = source;
+
+            if (++calls == 1)
+            {
+                source = "new";
+                await other.DeleteAsync(key, token);
+            }
+
+            return read;
+        }
+
+        await Assert.That(await client.GetOrSetAsync(key, Options, Factory, Ttl)).IsEqualTo("old");
+        await Assert.That(await other.ExistsAsync(key)).IsFalse();
+        await Assert.That(await client.GetOrSetAsync(key, Options, Factory, Ttl)).IsEqualTo("new");
+        await Assert.That(await client.GetOrSetAsync(key, Options, Factory, Ttl)).IsEqualTo("new");
+        await Assert.That(calls).IsEqualTo(2);
+    }
+
+    [Test]
+    [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
+    public async Task LocalHitsStillElectEarlyRefreshAndAnotherClientsRefreshEvictsThem()
+    {
+        await using var client = await ConnectCachedAsync();
+        await using var other = await ConnectCachedAsync();
+        var key = NewKey();
+        var refresh = Options with { EarlyRefreshBeta = double.MaxValue };
+        await client.GetOrSetAsync<string>(key, Options, _ => ValueTask.FromResult<string?>("first"), Ttl);
+        await WaitForLocalHitAsync(client, key);
+        await WaitForLocalHitAsync(other, key);
+        // Every sample elects a refresh, including one taken from a local hit.
+        await Assert.That(await other.GetOrSetAsync<string>(key, refresh, _ => ValueTask.FromResult<string?>("second"), Ttl))
+            .IsEqualTo("second");
+        await WaitForEvictionAsync(client);
+        await Assert.That(await client.GetOrSetAsync<string>(key, Options, _ => throw new Exception("hit"), Ttl))
+            .IsEqualTo("second");
+    }
+
     public sealed class Payload
     {
         public string? Value
@@ -580,6 +658,38 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
     private static string NewKey() => $"stampede:{Guid.NewGuid():N}:";
 
     private static TaskCompletionSource Signal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private static async Task WaitForLocalHitAsync(RespireClient client, string key)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var hits = client.ClientSideCache!.GetStatistics().Hits;
+
+        while (client.ClientSideCache.GetStatistics().Hits < hits + 5)
+        {
+            await Assert.That(Stopwatch.GetElapsedTime(started) < Limit).IsTrue();
+            await client.GetOrSetAsync<string>(key, Options, _ => throw new Exception("hit"), Ttl);
+            await Task.Delay(10);
+        }
+    }
+
+    private static async Task WaitForEvictionAsync(RespireClient client)
+    {
+        var started = Stopwatch.GetTimestamp();
+
+        while (client.ClientSideCache!.Count != 0)
+        {
+            await Assert.That(Stopwatch.GetElapsedTime(started) < Limit).IsTrue();
+            await Task.Delay(5);
+        }
+    }
+
+    private ValueTask<RespireClient> ConnectCachedAsync(RespireClientTrackingMode mode = RespireClientTrackingMode.OptIn)
+        => RespireClient.ConnectAsync(RespireOptions.Parse(fixture.IsolatedConnectionString) with
+        {
+            Connections = 1,
+            Protocol = RespireProtocol.Resp3,
+            ClientSideCache = new() { TrackingMode = mode, KeyPrefixes = ["stampede:"] },
+        });
 
     private ValueTask<RespireClient> ConnectAsync() => RespireClient.ConnectAsync(RespireOptions.Parse(fixture.IsolatedConnectionString) with { Connections = 1 });
 }
