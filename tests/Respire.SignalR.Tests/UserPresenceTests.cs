@@ -221,6 +221,45 @@ public class UserPresenceTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task ReconciliationOfOneUserDoesNotDelayAnother()
+    {
+        string prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)host.Manager;
+        var client = host.Application.Services.GetRequiredService<RespireClient>();
+        var presence = host.Application.Services.GetRequiredService<IRespireHubPresence<BackplaneTestHub>>();
+        var bothReported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        bool reconciling = false;
+        int reported = 0;
+        presence.UserPresenceChanged += async (_, cancellationToken) =>
+        {
+            if (!Volatile.Read(ref reconciling))
+            {
+                return;
+            }
+
+            if (Interlocked.Increment(ref reported) == 2)
+            {
+                bothReported.TrySetResult();
+            }
+
+            // Each user's handler finishes only once the other user has been reported too.
+            await bothReported.Task.WaitAsync(cancellationToken);
+        };
+        await manager.OnConnectedAsync(NewConnection("alice"));
+        await manager.OnConnectedAsync(NewConnection("bob"));
+        Volatile.Write(ref reconciling, true);
+
+        foreach (string user in new[] { "alice", "bob" })
+        {
+            await Assert.That(await client.Keys.DeleteAsync(Tag(prefix) + "user:" + user, CancellationToken.None)).IsEqualTo(1);
+        }
+
+        await manager.RefreshPresenceAsync();
+        await bothReported.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
     public async Task VersionsIncreaseAcrossServersAndAfterTheUserRecordExpires()
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";

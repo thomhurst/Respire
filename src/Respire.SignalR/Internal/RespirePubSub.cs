@@ -85,7 +85,8 @@ internal sealed class RespirePubSub : IAsyncDisposable
     private string PhysicalName(string channel)
         => (_options.UseShardedPubSub ? "sharded:" : "classic:") + _client.ResolveChannel(_options.ChannelPrefix + channel);
 
-    internal async Task<ChannelSubscription> SubscribeAsync(string channel)
+    // minimumBuffer raises the configured buffer for channels whose messages a caller waits on.
+    internal async Task<ChannelSubscription> SubscribeAsync(string channel, int minimumBuffer = 1)
     {
         using var holder = await _locks.AcquireAsync(channel, Stopping).ConfigureAwait(false);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -101,7 +102,7 @@ internal sealed class RespirePubSub : IAsyncDisposable
         }
 
         var subscription = await _client.SubscribeAsync(Channel(channel),
-            new(_options.SubscriptionBufferSize, RespireSubscriptionOverflow.DropOldest), Stopping).ConfigureAwait(false);
+            new(Math.Max(_options.SubscriptionBufferSize, minimumBuffer), RespireSubscriptionOverflow.DropOldest), Stopping).ConfigureAwait(false);
         var receiver = new ChannelSubscription(subscription, channel, this);
         _subscriptions[channel] = receiver;
         return receiver;
@@ -318,6 +319,45 @@ internal sealed class RespirePubSub : IAsyncDisposable
             }
 
             _consumer = ConsumeAsync(callback);
+        }
+
+        // Starts callbacks in message order and runs up to limit of them at once. A callback that must not overtake
+        // an earlier one has to queue behind it before its first await. Stopping joins the running callbacks.
+        internal void OnMessageConcurrently(int limit, Func<ChannelMessage, Task> callback)
+        {
+            if (_consumer is not null)
+            {
+                throw new InvalidOperationException("A channel already has a consumer.");
+            }
+
+            _consumer = ConsumeConcurrentlyAsync(limit, callback);
+        }
+
+        private async Task ConsumeConcurrentlyAsync(int limit, Func<ChannelMessage, Task> callback)
+        {
+            var slots = new SemaphoreSlim(limit, limit);
+
+            await ConsumeAsync(async message =>
+            {
+                await slots.WaitAsync(message.Stopping).ConfigureAwait(false);
+                _ = RunAsync(message);
+            }).ConfigureAwait(false);
+
+            for (int i = 0; i < limit; i++)
+            {
+                await slots.WaitAsync().ConfigureAwait(false);
+            }
+
+            async Task RunAsync(ChannelMessage message)
+            {
+                try
+                {
+                    await callback(message).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (message.Stopping.IsCancellationRequested) { }
+                catch (Exception error) { RedisLog.InternalMessageFailed(_owner._logger, error); }
+                finally { slots.Release(); }
+            }
         }
 
         private async Task ConsumeAsync(Func<ChannelMessage, Task> callback)

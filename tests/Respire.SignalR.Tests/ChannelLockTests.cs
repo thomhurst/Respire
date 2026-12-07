@@ -108,6 +108,51 @@ public class ChannelLockTests(RedisTestContainer fixture)
         await Assert.That(async () => await bus.SubscribeAsync("late")).Throws<OperationCanceledException>();
     }
 
+    [Test]
+    public async Task ConcurrentCallbacksAreLimitedAndJoinedByUnsubscribe()
+    {
+        await using var client = await RespireClient.ConnectAsync(fixture.ConnectionString);
+        var name = Guid.NewGuid().ToString("N");
+        await using var bus = new RespirePubSub(client, new() { ChannelPrefix = name }, NullLogger.Instance, name);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bothStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        int finished = 0;
+        var subscription = await bus.SubscribeAsync("channel");
+        subscription.OnMessageConcurrently(2, async _ =>
+        {
+            if (Interlocked.Increment(ref started) == 2)
+            {
+                bothStarted.TrySetResult();
+            }
+
+            await release.Task;
+            Interlocked.Increment(ref finished);
+        });
+
+        for (int i = 0; i < 3; i++)
+        {
+            await bus.PublishAsync("channel", [1]);
+        }
+
+        Task unsubscribing;
+
+        try
+        {
+            await bothStarted.Task.WaitAsync(Timeout);
+            unsubscribing = bus.UnsubscribeAsync("channel");
+            await Task.WhenAny(unsubscribing, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Assert.That(unsubscribing.IsCompleted).IsFalse();
+        }
+        finally { release.TrySetResult(); }
+
+        await unsubscribing.WaitAsync(Timeout);
+
+        // The third message was still waiting for a slot when the subscription stopped.
+        await Assert.That(started).IsEqualTo(2);
+        await Assert.That(finished).IsEqualTo(2);
+    }
+
     private static HubConnectionContext NewConnection()
         => new(new DefaultConnectionContext(Guid.NewGuid().ToString("N")), new(), NullLoggerFactory.Instance);
 

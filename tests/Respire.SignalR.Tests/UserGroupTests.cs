@@ -70,6 +70,47 @@ public class UserGroupTests(RedisTestContainer fixture)
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task PendingRemoteGroupChangeDelaysOnlyItsOwnTarget(bool byUser)
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await using var bob = await owner.ConnectAsync("bob", false);
+        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // Hold the owner's changes to one group, as a slow Redis subscribe would.
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)owner.Manager;
+        var holding = manager.Groups.RunLockedAsync(
+            RedisChannels.Group(typeof(BackplaneTestHub).FullName!, "slow"), _ => held.Task);
+        var adding = AddAsync("alice", alice.Id, "slow");
+        var next = AddAsync("alice", alice.Id, "room");
+
+        try
+        {
+            await AddAsync("bob", bob.Id, "room").WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Alice's second change was sent before bob's, and must not overtake her first.
+            await Assert.That(adding.IsCompleted).IsFalse();
+            await Assert.That(next.IsCompleted).IsFalse();
+        }
+        finally { held.TrySetResult(true); }
+
+        await holding;
+        await adding.WaitAsync(TimeSpan.FromSeconds(10));
+        await next.WaitAsync(TimeSpan.FromSeconds(10));
+        await caller.Manager.SendGroupAsync("room", "message", ["joined"]);
+        await alice.ExpectAsync("joined");
+        await bob.ExpectAsync("joined");
+
+        Task AddAsync(string userId, string connectionId, string group)
+            => byUser ? groups.AddUserToGroupAsync(userId, group) : caller.Manager.AddToGroupAsync(connectionId, group);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task ManagersSharingOneSubscriptionDoNotAcknowledge(bool sharded)
     {
         var prefix = Guid.NewGuid().ToString("N") + ":";
