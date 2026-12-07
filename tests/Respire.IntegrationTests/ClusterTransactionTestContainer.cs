@@ -20,7 +20,7 @@ public sealed class ClusterTransactionTestContainer : IAsyncInitializer, IAsyncD
 
     public async Task InitializeAsync()
     {
-        var container = await ContainerStartRetry.StartAsync(() => new ContainerBuilder("redis:7.0.15")
+        var container = await ContainerStartRetry.StartRedisClusterAsync(() => new ContainerBuilder("redis:7.0.15")
             .WithPortBinding(6379, true)
             .WithCommand("redis-server", "--cluster-enabled", "yes", "--cluster-config-file", "nodes.conf",
                 "--cluster-announce-ip", "127.0.0.1", "--appendonly", "no")

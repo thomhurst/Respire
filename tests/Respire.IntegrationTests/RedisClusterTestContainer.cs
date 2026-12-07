@@ -1,7 +1,6 @@
-using System.Net;
-using Docker.DotNet;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
+using Respire.Testing;
 
 namespace Respire.IntegrationTests;
 
@@ -13,71 +12,54 @@ internal sealed class RedisClusterTestContainer(IContainer container) : IAsyncDi
 
     internal int Port(int node) => container.GetMappedPublicPort(7000 + node);
 
-    // Docker picks the random host ports, but on busy runners its listener can still lose the
-    // port to another socket. Retry that bind race on a fresh container rather than failing the test.
     internal static async Task<RedisClusterTestContainer> StartAsync(
         string image = "redis:7.0.15", bool loadBloomModule = false, bool announceInternalPorts = false)
-    {
-        for (var attempt = 1; ; attempt++)
-        {
-            try
-            {
-                return await StartOnceAsync(image, loadBloomModule, announceInternalPorts);
-            }
-            catch (DockerApiException error) when (attempt < 3 && IsPortConflict(error)) { }
-        }
-    }
-
-    private static bool IsPortConflict(DockerApiException error)
-        => error.StatusCode == HttpStatusCode.InternalServerError
-            && ((error.ResponseBody ?? "").Contains("address already in use", StringComparison.OrdinalIgnoreCase)
-                || (error.ResponseBody ?? "").Contains("port is already allocated", StringComparison.OrdinalIgnoreCase));
-
-    private static async Task<RedisClusterTestContainer> StartOnceAsync(string image, bool loadBloomModule, bool announceInternalPorts)
     {
         // This fixture starts server binaries directly, bypassing Redis 8's module-loading entrypoint.
         // The optional module path matches the official redis:8-alpine image used by probabilistic tests.
         var moduleArguments = loadBloomModule ? " --loadmodule /usr/local/lib/redis/modules/redisbloom.so" : "";
-        var container = new ContainerBuilder(image)
+        RedisClusterTestContainer? cluster = null;
+        await ContainerStartRetry.StartRedisClusterAsync(() => new ContainerBuilder(image)
             .WithPortBinding(7000, true).WithPortBinding(7001, true).WithPortBinding(7002, true)
             .WithEntrypoint("sh", "-c")
             .WithCommand("for port in 7000 7001 7002; do mkdir -p /data/$port; redis-server --port $port --dir /data/$port --cluster-enabled yes --cluster-config-file nodes.conf --cluster-node-timeout 1000 --cluster-announce-ip 127.0.0.1 --appendonly no --protected-mode no" + moduleArguments + " & done; wait")
             .WithWaitStrategy(Wait.ForUnixContainer().UntilInternalTcpPortIsAvailable(7000)
                 .UntilInternalTcpPortIsAvailable(7001).UntilInternalTcpPortIsAvailable(7002))
-            .Build();
-        var cluster = new RedisClusterTestContainer(container);
+            .Build(), [7000, 7001, 7002], (container, _) =>
+            {
+                // A retry starts a fresh container, which needs its own node IDs.
+                cluster = new RedisClusterTestContainer(container);
+                return cluster.FormClusterAsync(announceInternalPorts);
+            });
 
-        try
+        return cluster!;
+    }
+
+    private async Task FormClusterAsync(bool announceInternalPorts)
+    {
+        for (var node = 0; node < 3; node++)
         {
-            await container.StartAsync();
-
-            for (var node = 0; node < 3; node++)
+            if (!announceInternalPorts)
             {
-                if (!announceInternalPorts)
-                {
-                    await cluster.CommandAsync(node, "CONFIG", "SET", "cluster-announce-port", cluster.Port(node).ToString());
-                }
-
-                await cluster.CommandAsync(node, "CLUSTER", "SET-CONFIG-EPOCH", (node + 1).ToString());
-                await cluster.CommandAsync(node, "CLUSTER", "ADDSLOTSRANGE", (node * 5461).ToString(), (node == 2 ? 16383 : (node + 1) * 5461 - 1).ToString());
-                cluster._ids[node] = (await cluster.CommandAsync(node, "CLUSTER", "MYID")).Trim();
+                await CommandAsync(node, "CONFIG", "SET", "cluster-announce-port", Port(node).ToString());
             }
 
-            await cluster.CommandAsync(0, "CLUSTER", "MEET", "127.0.0.1", "7001");
-            await cluster.CommandAsync(0, "CLUSTER", "MEET", "127.0.0.1", "7002");
-            using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-
-            for (var node = 0; node < 3; node++)
-            {
-                while (!(await cluster.CommandAsync(node, "CLUSTER", "INFO")).Contains("cluster_state:ok", StringComparison.Ordinal))
-                {
-                    await Task.Delay(100, ready.Token);
-                }
-            }
-
-            return cluster;
+            await CommandAsync(node, "CLUSTER", "SET-CONFIG-EPOCH", (node + 1).ToString());
+            await CommandAsync(node, "CLUSTER", "ADDSLOTSRANGE", (node * 5461).ToString(), (node == 2 ? 16383 : (node + 1) * 5461 - 1).ToString());
+            _ids[node] = (await CommandAsync(node, "CLUSTER", "MYID")).Trim();
         }
-        catch { await cluster.DisposeAsync(); throw; }
+
+        await CommandAsync(0, "CLUSTER", "MEET", "127.0.0.1", "7001");
+        await CommandAsync(0, "CLUSTER", "MEET", "127.0.0.1", "7002");
+        using var ready = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        for (var node = 0; node < 3; node++)
+        {
+            while (!(await CommandAsync(node, "CLUSTER", "INFO")).Contains("cluster_state:ok", StringComparison.Ordinal))
+            {
+                await Task.Delay(100, ready.Token);
+            }
+        }
     }
 
     internal async Task MoveKeysAsync(int slot, int source, int target)

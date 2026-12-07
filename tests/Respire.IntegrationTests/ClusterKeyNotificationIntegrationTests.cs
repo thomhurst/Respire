@@ -191,7 +191,7 @@ public sealed class ClusterKeyNotificationRedisCluster : IAsyncInitializer, IAsy
 
     public async Task InitializeAsync()
     {
-        _container = await ContainerStartRetry.StartAsync(CreateContainer, [7000, 7001, 7002]);
+        _container = await ContainerStartRetry.StartRedisClusterAsync(CreateContainer, [7000, 7001, 7002]);
 
         try
         {
