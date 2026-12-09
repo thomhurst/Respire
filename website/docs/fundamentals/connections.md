@@ -551,8 +551,9 @@ A standalone client treats a `READONLY` reply as a sign that its socket reached 
 
 After each attempt, whether it replaced sockets or kept them, the client waits before it tries
 again after the next `READONLY` reply. The wait starts at one second, doubles after each attempt
-up to 30 seconds, and returns to one second after 30 seconds without an attempt. `READONLY`
-replies on other sockets while an attempt runs join that attempt.
+up to 30 seconds, and returns to one second when more than 30 seconds pass after a wait ends
+without another attempt. `READONLY` replies on other sockets while an attempt runs join that
+attempt.
 
 The `READONLY` reply that started the replacement still reaches the caller. With a
 [retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
