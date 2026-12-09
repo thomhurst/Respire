@@ -145,4 +145,100 @@ public class RespireValueTests
         await Assert.That(left.All(value => value == 0xA5)).IsTrue();
         await Assert.That(right.All(value => value == 0xA5)).IsTrue();
     }
+
+    [Test]
+    [Arguments("0", true, 0L)]
+    [Arguments("5", true, 5L)]
+    [Arguments("-5", true, -5L)]
+    [Arguments("9223372036854775807", true, long.MaxValue)]
+    [Arguments("-9223372036854775808", true, long.MinValue)]
+    [Arguments("9223372036854775808", false, 0L)]
+    [Arguments("-9223372036854775809", false, 0L)]
+    [Arguments("99999999999999999999", false, 0L)]
+    [Arguments(" 5 ", false, 0L)]
+    [Arguments(" 5", false, 0L)]
+    [Arguments("5 ", false, 0L)]
+    [Arguments("\t5", false, 0L)]
+    [Arguments("+5", false, 0L)]
+    [Arguments("-0", false, 0L)]
+    [Arguments("05", false, 0L)]
+    [Arguments("00", false, 0L)]
+    [Arguments("1,000", false, 0L)]
+    [Arguments("(5)", false, 0L)]
+    [Arguments("5.0", false, 0L)]
+    [Arguments("-", false, 0L)]
+    [Arguments("", false, 0L)]
+    [Arguments("٥", false, 0L)]
+    public async Task TryGetInt64_AppliesTheSameStrictGrammarToEveryRepresentation(string text, bool expected, long expectedValue)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        RespireValue[] values = [text, bytes, RespireValue.PreEncodedOption(text, bytes)];
+
+        foreach (var candidate in values)
+        {
+            var parsed = candidate.TryGetInt64(out var value);
+
+            await Assert.That(parsed).IsEqualTo(expected);
+            await Assert.That(value).IsEqualTo(expected ? expectedValue : 0L);
+        }
+    }
+
+    [Test]
+    [Arguments("0", true)]
+    [Arguments("00", true)]
+    [Arguments("+0", true)]
+    [Arguments("-0", true)]
+    [Arguments("17", false)]
+    [Arguments(" 0", false)]
+    [Arguments("0 ", false)]
+    [Arguments("+", false)]
+    [Arguments("", false)]
+    [Arguments("٠", false)]
+    public async Task IsZeroScanCursor_AppliesTheSameGrammarToEveryRepresentation(string text, bool expected)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+        RespireValue[] values = [text, bytes, RespireValue.PreEncodedOption(text, bytes)];
+
+        foreach (var candidate in values)
+        {
+            await Assert.That(candidate.IsZeroScanCursor()).IsEqualTo(expected);
+        }
+    }
+
+    [Test]
+    [Arguments("0", "0", true)]
+    [Arguments("+", "00", true)]
+    [Arguments("+", "", false)]
+    [Arguments("0", "1", false)]
+    [Arguments("tenant:", "0", false)]
+    public async Task IsZeroScanCursor_ReadsPrefixedTextAndBytesTheSameWay(string prefix, string text, bool expected)
+    {
+        var keyPrefix = new Respire.Internal.KeyPrefix(prefix);
+        RespireValue fromText = RespireValue.Prefixed(keyPrefix, text, default);
+        RespireValue fromBytes = RespireValue.Prefixed(keyPrefix, null, System.Text.Encoding.UTF8.GetBytes(text));
+
+        await Assert.That(fromText.IsZeroScanCursor()).IsEqualTo(expected);
+        await Assert.That(fromBytes.IsZeroScanCursor()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("-", "5", true, -5L)]
+    [Arguments("1", "23", true, 123L)]
+    [Arguments("1", " 5", false, 0L)]
+    [Arguments("0", "5", false, 0L)]
+    [Arguments("tenant:", "5", false, 0L)]
+    public async Task TryGetInt64_ParsesPrefixedTextAndBytesTheSameWay(string prefix, string text, bool expected, long expectedValue)
+    {
+        var keyPrefix = new Respire.Internal.KeyPrefix(prefix);
+        RespireValue fromText = RespireValue.Prefixed(keyPrefix, text, default);
+        RespireValue fromBytes = RespireValue.Prefixed(keyPrefix, null, System.Text.Encoding.UTF8.GetBytes(text));
+
+        foreach (var candidate in new[] { fromText, fromBytes })
+        {
+            var parsed = candidate.TryGetInt64(out var value);
+
+            await Assert.That(parsed).IsEqualTo(expected);
+            await Assert.That(value).IsEqualTo(expected ? expectedValue : 0L);
+        }
+    }
 }
