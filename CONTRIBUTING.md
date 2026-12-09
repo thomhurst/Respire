@@ -138,23 +138,34 @@ Pack all target frameworks together; overriding `TargetFrameworks` would hide di
 between the net10.0 and net11.0 assets. Tests, samples, benchmarks, and the bundled analyzer
 project are not independently packable.
 
-Validation checks compatible assets within each package. To also compare against the
-first stable release, set the baseline in the package-validation property group in
-`Directory.Build.props`:
+Validation checks compatible assets within each package and compares each package with its
+published baseline version on NuGet. Packing fails when a public API in the baseline is removed
+or changed incompatibly without a [reviewed suppression](#intentional-breaks). The baseline is
+`PackageValidationBaselineVersion` in the package-validation property group in
+`Directory.Build.props`, and applies to every package in `RespirePackageProjects`. The SDK
+downloads each project's baseline package during restore, using its package ID.
+
+Keep the baseline fixed between releases. After each stable release, advance it so that APIs
+added in minor and patch releases are protected too; an older baseline misses the removal of an
+API added after it.
+
+1. Check that every package in `RespirePackageProjects` has the new stable version on NuGet.
+2. Set `PackageValidationBaselineVersion` to that version.
+3. Restore and pack every shipping project with all target frameworks.
+4. Remove suppressions that the new baseline makes obsolete, and review any new difference as
+   described in [Intentional breaks](#intentional-breaks).
+
+Do not advance the baseline to an unpublished version or change it merely to make a PR pass.
+Do not use a pre-2.0 package as the stable contract.
+
+A new package has no published baseline, so its restore fails while it inherits the shared
+version. Clear the property in the new project's `.csproj` until its first stable release:
 
 ```xml
-<PackageValidationBaselineVersion>2.0.0</PackageValidationBaselineVersion>
+<PackageValidationBaselineVersion />
 ```
 
-Restore and pack every shipping project after changing the baseline. The SDK restores each
-project's baseline package using its package ID. Keep the baseline fixed between releases.
-After each stable release, advance it to the latest published stable version so APIs added in
-minor and patch releases are protected too. For example, after publishing 2.1.0, use 2.1.0 as
-the baseline for subsequent changes; retaining 2.0.0 would miss removal of an API added in 2.1.0.
-Do not advance the baseline to an unpublished version or change it merely to make a PR pass.
-A package introduced later needs its own first published stable version as a project-level
-baseline override; advance that override after each of its stable releases as well. Do not use
-a pre-2.0 package as the stable contract.
+Remove that override when the shared baseline advances to a version that includes the package.
 
 ## Intentional breaks
 
