@@ -309,7 +309,7 @@ public class OwnerExceptionEndpointTests
     [Test]
     public async Task SentinelRoleFailureNamesDataCandidateRatherThanReporter()
     {
-        await using var primary = new FakeRespServer("-NOPERM ROLE denied\r\n"u8.ToArray());
+        await using var primary = new FakeRespServer("-ERR ROLE failed\r\n"u8.ToArray());
         var port = primary.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
         await using var sentinel = new FakeRespServer(Encoding.ASCII.GetBytes($"*2\r\n$9\r\n127.0.0.1\r\n${port.Length}\r\n{port}\r\n"));
         var error = await Assert.That(async () => await RespireClient.ConnectAsync(SentinelOptions(sentinel.Port)))
