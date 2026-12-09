@@ -18,6 +18,26 @@ public class ConnectionStringParsingTests
     }
 
     [Test]
+    [Arguments("redis://localhost?commandTimeoutMs=20000", 60_000)]
+    [Arguments("redis://localhost?connectionIdleReadTimeoutMs=-1", null)]
+    [Arguments("redis://localhost?responseTimeoutMs=%20-1%20&commandTimeoutMs=20000", null)]
+    [Arguments("localhost,asyncTimeout=20000", 60_000)]
+    [Arguments("localhost", 30_000)]
+    public async Task IdleReadWatchdogDefaultsFromCommandTimeoutUnlessConfigured(string connectionString, int? expected)
+    {
+        var options = RespireOptions.Parse(connectionString);
+        await Assert.That(options.ConnectionIdleReadTimeout)
+            .IsEqualTo(expected is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : null);
+    }
+
+    [Test]
+    [Arguments("redis://localhost?connectionIdleReadTimeoutMs=0")]
+    [Arguments("redis://localhost?connectionIdleReadTimeoutMs=-2")]
+    [Arguments("localhost,responseTimeout=-1")]
+    public async Task IdleReadWatchdogRejectsInvalidConnectionStringValues(string connectionString)
+        => await Assert.That(() => RespireOptions.Parse(connectionString)).Throws<RespireConfigurationException>();
+
+    [Test]
     [Arguments(-2)]
     [Arguments(int.MinValue)]
     [Arguments(0)]

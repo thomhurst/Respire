@@ -94,7 +94,7 @@ Timeouts:
 
 - The [server timeout](https://redis.io/docs/latest/commands/migrate/) limits idle time talking to the destination, not total transfer time.
 - Respire's `CommandTimeout` and caller cancellation apply separately. A client timeout can expire while Redis is still transferring, even if it exceeds the server timeout.
-- `RespireMigrateOptions.CommandTimeout` overrides the client response budget for this call and its connection setup (null inherits; minimum one millisecond). It does not affect other operations, `ConnectionIdleReadTimeout`, or caller cancellation.
+- `RespireMigrateOptions.CommandTimeout` overrides the client response budget for this call and its connection setup (null inherits; minimum one millisecond). It does not affect other operations or caller cancellation. When `ConnectionIdleReadTimeout` is not set, the default watchdog of this call's connection follows the override; an explicit `ConnectionIdleReadTimeout` is kept.
 - Respire never extends these budgets. Set the client timeout to cover the whole expected transfer, including large values. For example, a five-second server timeout with a thirty-second client budget works only if thirty seconds covers the transfer.
 
 Command telemetry records the operation name only, without MIGRATE arguments or destination credentials, and client diagnostics never format them. Server errors are kept intact; treat their text and server-side command logs according to the server's handling of sensitive data.

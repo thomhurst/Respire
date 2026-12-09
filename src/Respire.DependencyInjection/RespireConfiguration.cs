@@ -11,7 +11,17 @@ namespace Respire.DependencyInjection;
 internal static class RespireConfiguration
 {
     /// <summary>Overlays configuration-representable options without binding service or certificate objects.</summary>
-    internal static RespireOptions Apply(IConfigurationSection section, RespireOptions options) => options with
+    internal static RespireOptions Apply(IConfigurationSection section, RespireOptions options)
+    {
+        var applied = ApplyValues(section, options);
+
+        // Assign only a present key, so an unset timeout keeps following the configured CommandTimeout.
+        return section["ConnectionIdleReadTimeout"] is null
+            ? applied
+            : applied with { ConnectionIdleReadTimeout = OptionalTimeSpan(section, "ConnectionIdleReadTimeout", fallback: null) };
+    }
+
+    private static RespireOptions ApplyValues(IConfigurationSection section, RespireOptions options) => options with
     {
         Endpoints = Endpoints(GetArraySection(section, "Endpoints"), options.Endpoints),
         ReplicaEndpoints = Endpoints(GetArraySection(section, "ReplicaEndpoints"), options.ReplicaEndpoints),
@@ -57,7 +67,6 @@ internal static class RespireConfiguration
         ClusterTopologyRefreshInterval = OptionalTimeSpan(section, "ClusterTopologyRefreshInterval", options.ClusterTopologyRefreshInterval),
         UseTls = section.GetValue("UseTls", options.UseTls),
         TlsOptions = Tls(section.GetSection("TlsOptions"), options.TlsOptions),
-        ConnectionIdleReadTimeout = OptionalTimeSpan(section, "ConnectionIdleReadTimeout", options.ConnectionIdleReadTimeout),
         ConnectionMaxLifetime = OptionalTimeSpan(section, "ConnectionMaxLifetime", options.ConnectionMaxLifetime),
         ConnectionMaxLifetimeJitter = section.GetValue("ConnectionMaxLifetimeJitter", options.ConnectionMaxLifetimeJitter),
         GatheredWriteStallTimeout = OptionalTimeSpan(section, "GatheredWriteStallTimeout", options.GatheredWriteStallTimeout),

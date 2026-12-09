@@ -988,7 +988,11 @@ internal sealed class ClientCore : IAsyncDisposable
 
             if (commandTimeout is { } timeout)
             {
-                options = options with { CommandTimeout = timeout };
+                options = options with
+                {
+                    CommandTimeout = timeout,
+                    ResponseTimeout = Options.ConnectionIdleReadTimeoutFor(timeout),
+                };
             }
 
             var pool = new DedicatedConnectionPool(endpoint.Host, endpoint.Port, options, Logger,

@@ -184,7 +184,8 @@ await using var redis = await RespireClient.ConnectAsync(options);
 | `LibraryName` | `"Respire"` | Library identity in `CLIENT LIST` / `CLIENT INFO`. Set `null` to disable library metadata. |
 | `Protocol` | `Auto` | See [Protocol negotiation](#protocol-negotiation). |
 | `AllowAdmin` | `false` | Set `true` only for callers allowed to run high-risk commands such as `FLUSHDB`, `FLUSHALL`, and `CONFIG SET`. |
-| `ConnectionIdleReadTimeout`, `GatheredWriteStallTimeout` | `null` | See [Independent liveness bounds](#independent-liveness-bounds). |
+| `ConnectionIdleReadTimeout` | 3 × `CommandTimeout`, at least 30 s | Closes and reconnects a connection that receives nothing while replies are pending. See [Independent liveness bounds](#independent-liveness-bounds). |
+| `GatheredWriteStallTimeout` | `null` (inherits `ConnectionIdleReadTimeout`) | See [Independent liveness bounds](#independent-liveness-bounds). |
 | `MaintenanceNotifications` | `Disabled` | See [Maintenance notifications](#maintenance-notifications). |
 | `ClusterTopologyRefreshInterval` | 60 s | See [Cluster topology refresh](#cluster-topology-refresh). |
 | `ReadFrom` | `Primary` | See [Read from replicas](#read-from-replicas). |
@@ -403,7 +404,7 @@ redis://localhost:6379/0?clientName=checkout-api&connections=4&allowAdmin=false
 | `connections` | `Connections` |
 | `connectTimeoutMs` | `ConnectTimeout` |
 | `commandTimeoutMs` | `CommandTimeout` |
-| `connectionIdleReadTimeoutMs` (or `responseTimeoutMs`) | `ConnectionIdleReadTimeout` |
+| `connectionIdleReadTimeoutMs` (or `responseTimeoutMs`) | `ConnectionIdleReadTimeout`; `-1` disables it |
 | `gatheredWriteStallTimeoutMs` | `GatheredWriteStallTimeout` (`-1` disables it) |
 | `protocol` | `Protocol`: `auto`, `2`/`resp2`, or `3`/`resp3`, case-insensitive |
 | `db` | `Database` (overrides the `/database` path segment) |
@@ -683,11 +684,17 @@ commands already accepted by a node. Do not blindly retry an entire failed write
 
 ## Independent liveness bounds
 
-`ConnectionIdleReadTimeout` aborts a connection when replies are pending and no bytes arrive (`null` disables it). `GatheredWriteStallTimeout` bounds how long a large binary SET that sends caller memory directly can stall.
+`ConnectionIdleReadTimeout` aborts a connection when replies are pending and no bytes arrive. The connection then reconnects like after any other transport failure. This catches connections that look open but are dead: a half-open TCP connection, a flow silently dropped by a NAT or load balancer, or a stalled proxy. Without it, every command on such a connection times out until the operating system notices, which can take minutes.
+
+The watchdog is on by default. When you do not set it, it is three times `CommandTimeout`, and at least 30 seconds; the default `CommandTimeout` of 10 seconds gives 30 seconds. Disabling `CommandTimeout` (`null`) also disables the default watchdog. Set `ConnectionIdleReadTimeout` to a value to override the default, or to `null` to turn it off.
+
+The watchdog only runs while replies are pending, so idle connections and Pub/Sub subscribers are not affected. Blocking commands (`BLPOP`-style waits), `WAIT`/`WAITAOF`, and paused stream consumers do not trip it. A single non-blocking command that keeps the server busy for longer than the bound, such as a long script or a `FLUSHALL` on a large database, does trip it: the connection closes, and its other pending commands fail. Raise the bound, or `CommandTimeout`, if your workload sends such commands. A per-call `CommandTimeout` on a server-node command, such as `RespireMigrateOptions.CommandTimeout`, scales the default watchdog of that call's connection.
+
+`GatheredWriteStallTimeout` bounds how long a large binary SET that sends caller memory directly can stall.
 
 | GatheredWriteStallTimeout | Borrowed-write behavior |
 | --- | --- |
-| `null` (default) | Inherits `ConnectionIdleReadTimeout`; both null disables both bounds. |
+| `null` (default) | Inherits `ConnectionIdleReadTimeout`, including its default; both null disables both bounds. |
 | Finite, at least 1 ms | Uses this write budget regardless of the receive budget. |
 | `Timeout.InfiniteTimeSpan` | Disables only the write bound. |
 
@@ -823,7 +830,7 @@ await using var redis = await RespireClient.ConnectAsync(
 **Failover:**
 
 - A disconnect, `READONLY` (also inside EXEC, script, and fire-and-forget replies), or replica `ROLE` retires the primary; the next operation rediscovers and revalidates.
-- With maintenance notifications disabled, the old group's current connections stop accepting new work and drain accepted commands without a fixed deadline. `CommandTimeout` can end the caller's wait while its reply is still pending. A transport failure or a configured [response watchdog](#independent-liveness-bounds) can still close the socket.
+- With maintenance notifications disabled, the old group's current connections stop accepting new work and drain accepted commands without a fixed deadline. `CommandTimeout` can end the caller's wait while its reply is still pending. A transport failure or the [response watchdog](#independent-liveness-bounds) can still close the socket.
 - On connections that negotiated maintenance notifications, a retirement `PING` barrier gives pending notifications a chance to reach the client. The barrier has a `ConnectTimeout` budget. If it fails, Respire gives accepted commands a drain grace period of `CommandTimeout` (30 seconds when command timeouts are disabled), extended to at least `MaintenanceRelaxedTimeout`. A streamed reply can continue past this grace period while its reader makes progress.
 - Ambiguous writes and WATCH state are never replayed. Start a new watched transaction.
 - Interrupted cached MGET/HMGET reads refetch from the new primary. Subscriptions reconnect and report a delivery gap; missed messages are lost. Explicit server connections stay pinned.

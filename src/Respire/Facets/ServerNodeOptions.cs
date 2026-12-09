@@ -65,7 +65,8 @@ public sealed record RespireMigrateOptions
 
     /// <summary>Optional client response budget for this migration and its dedicated connection setup.
     /// Must be at least one millisecond. Null inherits RespireOptions.CommandTimeout.
-    /// Does not change the server idle timeout, connection idle-read timeout, or caller cancellation.</summary>
+    /// Does not change the server idle timeout or caller cancellation. When RespireOptions.ConnectionIdleReadTimeout
+    /// is not set, the dedicated connection's default idle-read timeout follows this budget.</summary>
     public TimeSpan? CommandTimeout
     {
         get; init;

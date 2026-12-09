@@ -662,5 +662,5 @@ The `Respire` OpenTelemetry meter emits:
   sends `ASKING`, `CLIENT CACHING YES`, and the read together, so the migration target tracks the key.
 - Like every server-assisted client cache, Respire cannot see invalidations across an undetected
   network partition. `LocalExpiration` adds a staleness bound but does not replace tracking. For
-  bounded failure detection, configure `TcpKeepAliveTime` or `ConnectionIdleReadTimeout`, and keep a
-  finite `LocalExpiration`.
+  bounded failure detection on idle connections, configure `TcpKeepAliveTime`, keep
+  `ConnectionIdleReadTimeout` enabled, and keep a finite `LocalExpiration`.
