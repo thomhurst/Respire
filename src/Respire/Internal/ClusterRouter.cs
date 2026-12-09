@@ -2435,7 +2435,14 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             retained.UnionWith(protectedNodes);
         }
 
-        var retirements = DetachGenerationsLocked(_identities.DetachInactive(retained, _seeds));
+        // A configured seed that matches no published node (a load balancer, a Kubernetes service
+        // or a cloud configuration endpoint) keeps only its address in _seeds for rediscovery.
+        // Its transport closes, so key-less routing moves to a real primary. Until a published
+        // primary has connected, the seed transport stays: it may be the client's only live
+        // connection, and closing it would report the client as disconnected.
+        IReadOnlyList<RespireEndpoint> retainedSeeds =
+            _options.RetainClusterSeedTransports || !HasConnectedMasterLocked() ? _seeds : [];
+        var retirements = DetachGenerationsLocked(_identities.DetachInactive(retained, retainedSeeds));
 
         if (Volatile.Read(ref _seed) is { } seed)
         {
@@ -2443,6 +2450,20 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         }
 
         return retirements;
+    }
+
+    // Caller holds _nodesGate.
+    private bool HasConnectedMasterLocked()
+    {
+        foreach (var master in _masters)
+        {
+            if (master.IsConnected && !master.IsRetired)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     internal RespireConnectionMultiplexer? Seed => Volatile.Read(ref _seed);
@@ -3054,7 +3075,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
                 var alias = metadata[pairIndex + 1].AsString();
 
-                if (!string.IsNullOrEmpty(alias) && alias != "?")
+                if (!string.IsNullOrEmpty(alias) && alias != "?" && !RedirectEndpoint.IsUnspecifiedAddress(alias))
                 {
                     aliases.Add(new RespireEndpoint(alias, port));
                 }
@@ -3109,7 +3130,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
                 var alias = metadata[pairIndex + 1].AsString();
 
-                if (string.IsNullOrEmpty(alias) || alias == "?")
+                if (string.IsNullOrEmpty(alias) || alias == "?" || RedirectEndpoint.IsUnspecifiedAddress(alias))
                 {
                     continue;
                 }
@@ -3125,7 +3146,8 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             }
         }
 
-        if (string.IsNullOrEmpty(host))
+        // An unspecified address (0.0.0.0 or ::) is treated like an empty host.
+        if (string.IsNullOrEmpty(host) || RedirectEndpoint.IsUnspecifiedAddress(host))
         {
             host = hostname ?? ip ?? fallbackHost;
         }
@@ -3214,6 +3236,14 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                     {
                         _logger?.ClusterUnknownEndpointSkipped(start, end);
                         continue;
+                    }
+
+                    // An unspecified address (0.0.0.0 or ::) is a node misconfiguration. Treat it like an
+                    // empty host: on Linux, dialling it reaches localhost, which can be a different Redis.
+                    if (!string.IsNullOrEmpty(host) && RedirectEndpoint.IsUnspecifiedAddress(host))
+                    {
+                        _logger?.ClusterUnspecifiedAddressReplaced(host, port, connection.Host);
+                        host = null;
                     }
 
                     var preferred = new RespireEndpoint(string.IsNullOrEmpty(host) ? connection.Host : host, (int)port);

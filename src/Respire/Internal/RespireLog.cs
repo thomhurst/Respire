@@ -199,6 +199,12 @@ internal static partial class RespireLog
     internal static void ClusterUnknownEndpointSkipped(this ILogger logger, long start, long end)
         => ClusterUnknownEndpointSkippedMessage(logger, start, end, null);
 
+    [LoggerMessage(144, LogLevel.Warning, "Redis Cluster node announced the unspecified address {Host}:{Port}; using {ConnectionHost}, the host that answered. Set cluster-announce-ip or cluster-announce-hostname on the node.", EventName = "ClusterUnspecifiedAddressReplaced")]
+    private static partial void ClusterUnspecifiedAddressReplacedMessage(ILogger logger, string host, long port, string connectionHost, Exception? exception);
+
+    internal static void ClusterUnspecifiedAddressReplaced(this ILogger logger, string host, long port, string connectionHost)
+        => ClusterUnspecifiedAddressReplacedMessage(logger, host, port, connectionHost, null);
+
     [LoggerMessage(32, LogLevel.Warning, "Cluster discovery observer threw", EventName = "ClusterDiscoveryObserverFailed")]
     private static partial void ClusterDiscoveryObserverFailedMessage(ILogger logger, Exception? exception);
 

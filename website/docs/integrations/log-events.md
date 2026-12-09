@@ -166,6 +166,7 @@ See [observability](observability.md#logging) for logger configuration.
 | `Respire` | 141 | `IgnoredConnectionStringOption` | Warning |
 | `Respire` | 142 | `ConnectionRecycled` | Information |
 | `Respire` | 143 | `MultipathTcpFallback` | Information |
+| `Respire` | 144 | `ClusterUnspecifiedAddressReplaced` | Warning |
 | `Respire` | 146 | `SentinelPrimaryRoleUnverified` | Warning |
 | `Respire` | 4001 | `CredentialRefreshFailed` | Warning |
 | `Respire` | 4101 | `CoordinationCleanupAbandoned` | Warning |

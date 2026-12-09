@@ -66,7 +66,7 @@ internal sealed class ClusterNodeIdentityIndex
         return node.Options.ReadOnly ? _replicas.IsCurrent(node) : _nodes.ContainsValue(node);
     }
 
-    /// <summary>Detaches departed generations, retaining configured seed addresses for discovery.</summary>
+    /// <summary>Detaches departed generations, retaining the transports of the given seed addresses.</summary>
     /// <remarks>The caller includes newer protected redirects in activeNodes and retires returned
     /// transports outside its gate. Forget releases ownership only after their cleanup completes.</remarks>
     internal RespireConnectionMultiplexer[] DetachInactive(
