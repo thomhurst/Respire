@@ -388,14 +388,22 @@ public class TimeoutDiagnosticsTests
     [Test]
     public async Task TimeoutMessageStaysStableWhenCountersChange()
     {
-        var first = new RespireTimeoutException("GET", TimeSpan.FromSeconds(1), null,
-            RespireTimeoutDiagnostics.Capture(RespireCommandStage.AwaitingReply, new RespireEndpoint("10.0.0.1", 6379),
-                connectionId: 3, inflightCount: 7, inflightBytes: 120, pendingWriteBytes: 0,
-                timeSinceLastRead: TimeSpan.FromMilliseconds(12), timeSinceLastWrite: TimeSpan.FromMilliseconds(4)));
-        var second = new RespireTimeoutException("GET", TimeSpan.FromSeconds(1), null,
-            RespireTimeoutDiagnostics.Capture(RespireCommandStage.AwaitingReply, new RespireEndpoint("10.0.0.2", 6380),
-                connectionId: 41, inflightCount: 913, inflightBytes: 52_000, pendingWriteBytes: 0,
-                timeSinceLastRead: TimeSpan.FromMilliseconds(870), timeSinceLastWrite: TimeSpan.FromMilliseconds(65)));
+        var firstSnapshot = RespireTimeoutDiagnostics.Capture(RespireCommandStage.AwaitingReply,
+            new RespireEndpoint("10.0.0.1", 6379), connectionId: 3, inflightCount: 7, inflightBytes: 120,
+            pendingWriteBytes: 0, timeSinceLastRead: TimeSpan.FromMilliseconds(12),
+            timeSinceLastWrite: TimeSpan.FromMilliseconds(4));
+        var secondSnapshot = RespireTimeoutDiagnostics.Capture(RespireCommandStage.AwaitingReply,
+            new RespireEndpoint("10.0.0.2", 6380), connectionId: 41, inflightCount: 913, inflightBytes: 52_000,
+            pendingWriteBytes: 0, timeSinceLastRead: TimeSpan.FromMilliseconds(870),
+            timeSinceLastWrite: TimeSpan.FromMilliseconds(65));
+
+        // Fix the pool observations so other work in the process cannot cross the starvation threshold
+        // between the two samples; the counters still differ, as they would between real timeouts.
+        SetThreadPoolObservation(firstSnapshot, pendingWorkItems: 0, busyWorkers: 2, minWorkers: 8);
+        SetThreadPoolObservation(secondSnapshot, pendingWorkItems: 30, busyWorkers: 5, minWorkers: 8);
+
+        var first = new RespireTimeoutException("GET", TimeSpan.FromSeconds(1), null, firstSnapshot);
+        var second = new RespireTimeoutException("GET", TimeSpan.FromSeconds(1), null, secondSnapshot);
 
         await Assert.That(first.Diagnostics.Hint).IsEqualTo(second.Diagnostics.Hint);
         await Assert.That(first.Message).IsEqualTo(second.Message);
@@ -407,6 +415,14 @@ public class TimeoutDiagnosticsTests
         var messageEnd = text.IndexOf(second.Message, StringComparison.Ordinal) + second.Message.Length;
         await Assert.That(text.IndexOf("Timeout diagnostics: endpoint=10.0.0.2:6380; connection=41; in-flight=913;", StringComparison.Ordinal))
             .IsEqualTo(messageEnd + Environment.NewLine.Length);
+    }
+
+    private static void SetThreadPoolObservation(RespireTimeoutDiagnostics snapshot, long pendingWorkItems,
+        int busyWorkers, int minWorkers)
+    {
+        typeof(RespireTimeoutDiagnostics).GetProperty(nameof(snapshot.PendingWorkItems))!.SetValue(snapshot, pendingWorkItems);
+        typeof(RespireTimeoutDiagnostics).GetProperty(nameof(snapshot.BusyWorkerThreads))!.SetValue(snapshot, busyWorkers);
+        typeof(RespireTimeoutDiagnostics).GetProperty(nameof(snapshot.MinWorkerThreads))!.SetValue(snapshot, minWorkers);
     }
 
     [Test]

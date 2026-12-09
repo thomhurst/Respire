@@ -187,7 +187,7 @@ await using var provider = services.BuildServiceProvider();
 - `Create` owns one lazy native client per database. `GetDatabase()` uses the configured default; `GetDatabase(n)` creates a separate client for `n`.
 - `RespireConnectionMultiplexer.Wrap(client)` borrows an existing client and never disposes it unless you pass `ownsClient: true`. It accepts only that client's database.
 - `Configuration` shows endpoints and the default database without credentials. It is not a reconnectable connection string.
-- `IncludeDetailInExceptions` can be read and set but has no effect. Respire exceptions never include keys, values, credentials, or command arguments. Timeout messages leave out the endpoint and counters; `RespireTimeoutException.ToString()` and its `Diagnostics` property carry them.
+- `IncludeDetailInExceptions` can be read and set but has no effect on exception text. Timeout messages and diagnostics hold no keys, values, credentials, or command arguments. Server error replies, such as an error raised by a Lua script, appear in `RespireServerException.Message` as the server sent them and can contain command data. Timeout messages leave out the endpoint and counters; `RespireTimeoutException.ToString()` and its `Diagnostics` property carry them.
 
 ### Supported commands
 
