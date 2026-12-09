@@ -281,7 +281,11 @@ internal sealed partial class RespireConnectionMultiplexer
         {
             lock (_lifecycleGate)
             {
-                _lifetimeDrains?.Remove(original);
+                // Lifetime and READONLY workers can race on one socket; only the publisher drains it.
+                if (published)
+                {
+                    _lifetimeDrains?.Remove(original);
+                }
 
                 if (--_activeReconnects == 0)
                 {

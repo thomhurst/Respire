@@ -543,14 +543,18 @@ A standalone client treats a `READONLY` reply as a sign that its socket reached 
 1. In the background, it opens a new connection to the configured endpoint. The connection
    resolves the host name again and repeats TLS, authentication and tracking setup.
 2. It sends `ROLE` on the new connection. If the server reports `master`, or refuses `ROLE`, the
-   new connection replaces the old socket. Commands already sent on the old socket finish there.
+   new connection replaces the old socket. With more than one connection (`Connections`), every
+   other socket opened before the failover is replaced the same way, because each still reaches
+   the demoted primary. Commands already sent on an old socket finish there.
 3. If the new connection still reaches a replica, or it cannot connect, the client keeps the old
    socket, which still serves reads. It waits before it tries again after the next `READONLY`
    reply. The wait starts at one second and doubles after each failed attempt, up to 30 seconds.
+   `READONLY` replies on other sockets while an attempt runs join that attempt.
 
 The `READONLY` reply that started the replacement still reaches the caller. With a
 [retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
-replacement and then runs on the new socket. Without one, later commands use the new socket.
+replacement and then runs on a new socket; this applies to batches too. Without one, later
+commands use the new sockets.
 
 Respire logs the Warning event `ConnectionReplacedAfterReadOnly` (147) for each replacement, and
 `ReadOnlyReplacementDeferred` (145) when the endpoint still reaches a replica or the new

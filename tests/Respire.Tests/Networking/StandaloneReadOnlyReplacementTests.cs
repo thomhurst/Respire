@@ -29,7 +29,7 @@ public class StandaloneReadOnlyReplacementTests
             await Assert.That(demoted.GetErrorMessage()).StartsWith("READONLY");
         }
 
-        await original.ReadOnlyReplacement!.WaitAsync(Limit);
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
         var replacement = multiplexer.GetConnection();
         await Assert.That(replacement).IsNotSameReferenceAs(original);
         await original.Closed.WaitAsync(Limit);
@@ -48,28 +48,75 @@ public class StandaloneReadOnlyReplacementTests
         var original = multiplexer.GetConnection();
 
         await WriteRejectedAsync(original);
-        await original.ReadOnlyReplacement!.WaitAsync(Limit);
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
         await Assert.That(multiplexer.GetConnection()).IsSameReferenceAs(original);
         await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(1);
 
         // Inside the one-second backoff, another rejection starts no connection attempt.
-        var first = original.ReadOnlyReplacement;
+        var first = multiplexer.ReadOnlyReplacement;
         clock.Advance(TimeSpan.FromMilliseconds(999));
         await WriteRejectedAsync(original);
-        await Assert.That(original.ReadOnlyReplacement).IsSameReferenceAs(first);
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsSameReferenceAs(first);
 
         clock.Advance(TimeSpan.FromMilliseconds(1));
         await WriteRejectedAsync(original);
-        await Assert.That(original.ReadOnlyReplacement).IsNotSameReferenceAs(first);
-        await original.ReadOnlyReplacement!.WaitAsync(Limit);
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsNotSameReferenceAs(first);
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
         await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(2);
         await Assert.That(multiplexer.GetConnection()).IsSameReferenceAs(original);
 
         // The second failure doubles the backoff to two seconds.
-        var second = original.ReadOnlyReplacement;
+        var second = multiplexer.ReadOnlyReplacement;
         clock.Advance(TimeSpan.FromMilliseconds(1999));
         await WriteRejectedAsync(original);
-        await Assert.That(original.ReadOnlyReplacement).IsSameReferenceAs(second);
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsSameReferenceAs(second);
+    }
+
+    [Test]
+    public async Task OneReadOnlyReplyReplacesEverySocketThatReachesTheDemotedPrimary()
+    {
+        await using var server = FailoverServer(promotedRole: "master", demotedConnections: 3);
+        await using var multiplexer = await CreateMultiplexer(server, new ManualClock(), connectionCount: 3);
+        var originals = AcceptingConnections(multiplexer);
+        await Assert.That(originals.Count).IsEqualTo(3);
+
+        await WriteRejectedAsync(originals.First());
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+
+        // A retry that rotates to another slot must not find a socket to the demoted primary.
+        var current = AcceptingConnections(multiplexer);
+        await Assert.That(current.Count).IsEqualTo(3);
+        await Assert.That(current.Overlaps(originals)).IsFalse();
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(3);
+
+        foreach (var connection in current)
+        {
+            using var written = await connection.SendAsync(new RawCommand(SetFrame));
+            await Assert.That(written.AsString()).IsEqualTo("OK");
+        }
+    }
+
+    [Test]
+    public async Task ConcurrentReadOnlyRepliesShareOneAttemptAndOneBackoff()
+    {
+        var clock = new ManualClock();
+        await using var server = FailoverServer(promotedRole: "slave", demotedConnections: 3);
+        server.DelayCommand("ROLE", 300);
+        await using var multiplexer = await CreateMultiplexer(server, clock, connectionCount: 3);
+        var originals = AcceptingConnections(multiplexer);
+
+        await Task.WhenAll(originals.Select(WriteRejectedAsync));
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(1);
+        await Assert.That(AcceptingConnections(multiplexer).SetEquals(originals)).IsTrue();
+
+        // One rejected attempt sets the first one-second backoff, not one doubling per socket.
+        var first = multiplexer.ReadOnlyReplacement;
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await WriteRejectedAsync(originals.First());
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsNotSameReferenceAs(first);
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(2);
     }
 
     [Test]
@@ -81,7 +128,7 @@ public class StandaloneReadOnlyReplacementTests
         var original = multiplexer.GetConnection();
 
         await WriteRejectedAsync(original);
-        await Assert.That(original.ReadOnlyReplacement).IsNull();
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsNull();
         await Assert.That(multiplexer.GetConnection()).IsSameReferenceAs(original);
         await Assert.That(server.ReceivedCommands).DoesNotContain("ROLE");
     }
@@ -102,6 +149,7 @@ public class StandaloneReadOnlyReplacementTests
             Connections = 1,
             RetryPolicy = new() { InitialBackoff = TimeSpan.Zero, MaxCommandRetryCategory = maximum },
         });
+
 #pragma warning restore RESP010
 
         if (retries)
@@ -125,24 +173,60 @@ public class StandaloneReadOnlyReplacementTests
         }
     }
 
+    [Test]
+    public async Task StandaloneReadOnlyBatchRetryWritesThroughTheReplacementSocket()
+    {
+        await using var server = FailoverServer(promotedRole: "master");
+        // Immediate batch retries would exhaust on the demoted socket unless they wait for its replacement.
+        server.DelayCommand("ROLE", 300);
+#pragma warning disable RESP010 // Test-owned client isolates the scripted failover and retry policy for this scenario.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            RetryPolicy = new() { InitialBackoff = TimeSpan.Zero, MaxCommandRetryCategory = RespireCommandRetryCategory.WriteLastWins },
+        });
+#pragma warning restore RESP010
+
+        using var batch = client.CreateBatch();
+        var written = batch.Set("key", "value");
+        await batch.ExecuteAsync();
+        await Assert.That(written.Result).IsTrue();
+
+        var sets = server.ReceivedCommands.Zip(server.ReceivedConnectionIds)
+            .Where(entry => entry.First == "SET key value").Select(entry => entry.Second).ToArray();
+        await Assert.That(sets.Length).IsEqualTo(2);
+        await Assert.That(sets[0]).IsEqualTo(0);
+        await Assert.That(sets[1]).IsNotEqualTo(0);
+    }
+
     private static async Task WriteRejectedAsync(RespireConnection connection)
     {
         using var reply = await connection.SendAsync(new RawCommand(SetFrame));
         await Assert.That(reply.GetErrorMessage()).StartsWith("READONLY");
     }
 
-    private static FakeRespServer FailoverServer(string promotedRole) => new(16, FakeRespServer.OkReply)
+    private static HashSet<RespireConnection> AcceptingConnections(RespireConnectionMultiplexer multiplexer)
+    {
+        var connections = new HashSet<RespireConnection>(ReferenceEqualityComparer.Instance);
+        multiplexer.HasConnection(connection => !connections.Add(connection));
+        return connections;
+    }
+
+    // The first demotedConnections accepted sockets reach the demoted primary.
+    private static FakeRespServer FailoverServer(string promotedRole, int demotedConnections = 1) => new(16, FakeRespServer.OkReply)
     {
         ReplyOverride = (connection, command) => command switch
         {
-            "SET key value" when connection == 0 => ReadOnlyError,
-            "ROLE" => RoleReply(connection == 0 ? "slave" : promotedRole),
+            "SET key value" when connection < demotedConnections => ReadOnlyError,
+            "ROLE" => RoleReply(connection < demotedConnections ? "slave" : promotedRole),
             _ => null,
         },
     };
 
-    private static Task<RespireConnectionMultiplexer> CreateMultiplexer(FakeRespServer server, ManualClock clock)
-        => RespireConnectionMultiplexer.CreateAsync("127.0.0.1", server.Port, options: new RespireConnectionOptions
+    private static Task<RespireConnectionMultiplexer> CreateMultiplexer(FakeRespServer server, ManualClock clock, int connectionCount = 1)
+        => RespireConnectionMultiplexer.CreateAsync("127.0.0.1", server.Port, connectionCount, options: new RespireConnectionOptions
         {
             Protocol = RespireProtocol.Resp2,
             ReplaceOnReadOnlyReply = true,

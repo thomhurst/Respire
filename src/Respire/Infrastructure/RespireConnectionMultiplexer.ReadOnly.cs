@@ -12,33 +12,116 @@ internal sealed partial class RespireConnectionMultiplexer
     private static readonly TimeSpan InitialReadOnlyReplacementBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumReadOnlyReplacementBackoff = TimeSpan.FromSeconds(30);
 
-    // Lifecycle-gated. A failed attempt doubles it; a published replacement resets it.
+    // Lifecycle-gated. A rejected attempt doubles it; a published replacement resets it.
     private TimeSpan _readOnlyReplacementBackoff = InitialReadOnlyReplacementBackoff;
     private long _readOnlyReplacementNotBefore = long.MinValue;
+    private Task? _readOnlyReplacement;
+
+    private enum ReadOnlyReplacementResult
+    {
+        // The socket is no longer current, or the multiplexer is stopping.
+        Skipped,
+        Replaced,
+        // The fresh connection failed or still reached a replica.
+        Rejected,
+    }
+
+    /// <summary>
+    /// The replacement started after a socket answered <c>READONLY</c>, if any. It completes once
+    /// every socket has been replaced or kept, before replaced sockets drain.
+    /// </summary>
+    internal Task? ReadOnlyReplacement => Volatile.Read(ref _readOnlyReplacement);
 
     /// <summary>
     /// Called on the receive loop before a <c>READONLY</c> reply completes its caller. Starts at
-    /// most one replacement per socket, so a retry of that reply can wait for the new socket.
+    /// most one replacement for the whole multiplexer, so a retry of that reply can wait for it
+    /// and sockets that answer <c>READONLY</c> while it runs do not open extra connections.
     /// </summary>
     internal void ObserveReadOnlyReply(RespireConnection connection)
     {
-        if (!IsOperational || connection.ReadOnlyReplacement is { IsCompleted: false }
+        var current = Volatile.Read(ref _readOnlyReplacement);
+
+        if (!IsOperational || current is { IsCompleted: false }
             || _options.ConnectionLifetimeTimeProvider.GetTimestamp() < Volatile.Read(ref _readOnlyReplacementNotBefore))
         {
             return;
         }
 
-        // Completes when the socket is replaced or kept, before the old socket drains.
         var decided = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        if (connection.TryBeginReadOnlyReplacement(decided.Task))
+        if (ReferenceEquals(Interlocked.CompareExchange(ref _readOnlyReplacement, decided.Task, current), current))
         {
             // Connecting, ROLE validation and publication never run on the receive loop.
-            _ = Task.Run(() => ReplaceReadOnlyConnectionAsync(connection, decided));
+            _ = Task.Run(() => ReplaceReadOnlyConnectionsAsync(connection, decided));
         }
     }
 
-    private async Task ReplaceReadOnlyConnectionAsync(RespireConnection original, TaskCompletionSource decided)
+    private async Task ReplaceReadOnlyConnectionsAsync(RespireConnection first, TaskCompletionSource decided)
+    {
+        try
+        {
+            var endpoint = Volatile.Read(ref _activeEndpoint);
+            RespireConnection?[] others;
+
+            lock (_lifecycleGate)
+            {
+                others = (RespireConnection?[])_connections.Clone();
+            }
+
+            var (result, error) = await StartReadOnlyReplacement(first, endpoint).ConfigureAwait(false);
+
+            if (result == ReadOnlyReplacementResult.Replaced && others.Length > 1)
+            {
+                // The name now reaches a primary, so every other socket opened before the failover
+                // still reaches the demoted server. Replace them all before a retry selects one.
+                var pending = new List<Task<(ReadOnlyReplacementResult, Exception?)>>(others.Length);
+
+                foreach (var other in others)
+                {
+                    if (other is not null && !ReferenceEquals(other, first))
+                    {
+                        pending.Add(StartReadOnlyReplacement(other, endpoint));
+                    }
+                }
+
+                foreach (var other in pending)
+                {
+                    var (otherResult, otherError) = await other.ConfigureAwait(false);
+
+                    if (otherResult == ReadOnlyReplacementResult.Rejected && result != ReadOnlyReplacementResult.Rejected)
+                    {
+                        (result, error) = (otherResult, otherError);
+                    }
+                }
+            }
+
+            if (result == ReadOnlyReplacementResult.Rejected)
+            {
+                // One deferral per burst, however many sockets were rejected.
+                DeferReadOnlyReplacement(endpoint, error);
+            }
+        }
+        catch (Exception error)
+        {
+            // Never leak a fire-and-forget failure or make diagnostic observers part of ownership.
+            RespireTelemetry.RecordError(error, internallyHandled: true);
+        }
+        finally
+        {
+            decided.TrySetResult();
+        }
+    }
+
+    // The returned task completes when the socket is replaced or kept, before the old socket drains.
+    private Task<(ReadOnlyReplacementResult, Exception?)> StartReadOnlyReplacement(RespireConnection original, ActiveEndpoint endpoint)
+    {
+        var decided = new TaskCompletionSource<(ReadOnlyReplacementResult, Exception?)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = ReplaceReadOnlyConnectionAsync(original, endpoint, decided);
+        return decided.Task;
+    }
+
+    private async Task ReplaceReadOnlyConnectionAsync(RespireConnection original, ActiveEndpoint endpoint,
+        TaskCompletionSource<(ReadOnlyReplacementResult, Exception?)> decided)
     {
         var slot = original.MultiplexerSlot;
 
@@ -47,7 +130,7 @@ internal sealed partial class RespireConnectionMultiplexer
             if (!IsOperational || (uint)slot >= (uint)_connections.Length
                 || !ReferenceEquals(original, _connections[slot]) || !original.IsAcceptingCommands)
             {
-                decided.TrySetResult();
+                decided.TrySetResult((ReadOnlyReplacementResult.Skipped, null));
                 return;
             }
             // Share reconnect ownership so retirement and disposal join this worker.
@@ -60,8 +143,6 @@ internal sealed partial class RespireConnectionMultiplexer
 
         try
         {
-            var endpoint = Volatile.Read(ref _activeEndpoint);
-
             try
             {
                 // A fresh connect resolves the endpoint name again.
@@ -71,14 +152,14 @@ internal sealed partial class RespireConnectionMultiplexer
                 if (!await ReachesPrimaryAsync(replacement).ConfigureAwait(false))
                 {
                     // The name still points at a replica (stale DNS, or a deliberate replica endpoint).
-                    // Keep the original, which still serves reads, and back off.
-                    DeferReadOnlyReplacement(endpoint, error: null);
+                    // Keep the original, which still serves reads.
+                    decided.TrySetResult((ReadOnlyReplacementResult.Rejected, null));
                     return;
                 }
             }
             catch (Exception error) when (!_stopConnecting.IsCancellationRequested)
             {
-                DeferReadOnlyReplacement(endpoint, error);
+                decided.TrySetResult((ReadOnlyReplacementResult.Rejected, error));
                 return;
             }
 
@@ -104,13 +185,14 @@ internal sealed partial class RespireConnectionMultiplexer
 
             if (!published)
             {
-                DeferReadOnlyReplacement(endpoint, error: null);
+                decided.TrySetResult((ReadOnlyReplacementResult.Rejected, null));
                 return;
             }
 
             _logger?.ConnectionReplacedAfterReadOnly(endpoint.Host, endpoint.Port);
             drain = CompleteReplacementPublication(slot, original, replacement, cacheEvictions);
             replacement = null;
+            decided.TrySetResult((ReadOnlyReplacementResult.Replaced, null));
         }
         catch (OperationCanceledException) when (_stopConnecting.IsCancellationRequested || _abortCancellation.IsCancellationRequested) { }
         catch (Exception error)
@@ -120,15 +202,16 @@ internal sealed partial class RespireConnectionMultiplexer
         }
         finally
         {
-            decided.TrySetResult();
+            decided.TrySetResult((ReadOnlyReplacementResult.Skipped, null));
             await FinishReplacementAsync(original, published ? null : replacement, published, drain).ConfigureAwait(false);
         }
     }
 
     private async Task<bool> ReachesPrimaryAsync(RespireConnection connection)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_stopConnecting.Token);
-        timeout.CancelAfter(_options.CommandTimeout ?? _options.ConnectTimeout);
+        // Supports every allowed CommandTimeout, including those beyond the timer limit.
+        using var timeout = CommandTimeoutCancellation.CreateForTimeout(
+            _stopConnecting.Token, _options.CommandTimeout ?? _options.ConnectTimeout);
         using var role = await connection.SendAsync(new Cmd(Verbs.Role), timeout.Token).ConfigureAwait(false);
         // A server that refuses ROLE cannot prove its role; the new socket still resolved the name again.
         return role.IsError || SentinelRouter.Generation.IsPrimary(in role);
@@ -143,7 +226,7 @@ internal sealed partial class RespireConnectionMultiplexer
         {
             var now = clock.GetTimestamp();
             var previous = Volatile.Read(ref _readOnlyReplacementNotBefore);
-            // A demotion long after the last failed attempt starts again at the shortest delay.
+            // A demotion long after the last rejected attempt starts again at the shortest delay.
             if (previous != long.MinValue && clock.GetElapsedTime(previous, now) > MaximumReadOnlyReplacementBackoff)
             {
                 _readOnlyReplacementBackoff = InitialReadOnlyReplacementBackoff;
