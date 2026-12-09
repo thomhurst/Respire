@@ -209,6 +209,9 @@ public class AdapterTests(RedisTestContainer fixture)
         await using var connection = RespireConnectionMultiplexer.Wrap(client);
         Assert.Equal("compat-owned", connection.ClientName);
         Assert.Equal(12000, connection.TimeoutMilliseconds);
+        Assert.False(connection.IncludeDetailInExceptions);
+        connection.IncludeDetailInExceptions = true;
+        Assert.True(connection.IncludeDetailInExceptions);
         var database = connection.GetDatabase();
         Assert.False(await database.HashSetAsync("forget", "field", "value", flags: CommandFlags.FireAndForget));
         Assert.Equal("value", (string?)database.HashGet("forget", "field"));

@@ -50,8 +50,6 @@ partial class RespireConnectionMultiplexer
     public void ResetStormLog()
         => throw Compatibility.Unsupported("ResetStormLog");
     /// <inheritdoc />
-    public global::System.Boolean IncludeDetailInExceptions { get => throw Compatibility.Unsupported("IncludeDetailInExceptions"); set => throw Compatibility.Unsupported("IncludeDetailInExceptions"); }
-    /// <inheritdoc />
     public global::System.Boolean IsConnecting { get => throw Compatibility.Unsupported("IsConnecting"); }
     /// <inheritdoc />
     public global::System.Int64 OperationCount { get => throw Compatibility.Unsupported("OperationCount"); }

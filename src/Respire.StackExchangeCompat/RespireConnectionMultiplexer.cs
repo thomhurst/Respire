@@ -105,6 +105,15 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
     /// <inheritdoc />
     public override string ToString() => Configuration;
 
+    /// <summary>
+    /// Accepted for StackExchange.Redis compatibility and has no effect. Respire exceptions never
+    /// include keys, values, credentials, or command arguments, whatever this property holds.
+    /// </summary>
+    public bool IncludeDetailInExceptions
+    {
+        get; set;
+    }
+
     /// <inheritdoc />
     public int TimeoutMilliseconds => _configuration.CommandTimeout is { } timeout
         ? (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue) : Timeout.Infinite;

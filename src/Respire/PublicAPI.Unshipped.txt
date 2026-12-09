@@ -1402,3 +1402,4 @@ static Respire.RespireSortedSetScanPage.operator ==(Respire.RespireSortedSetScan
 Respire.IRespireKeyScanPageCommands
 Respire.IRespireSetScanPageCommands
 Respire.IRespireSortedSetScanPageCommands
+override Respire.RespireTimeoutException.ToString() -> string!
