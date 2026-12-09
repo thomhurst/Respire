@@ -18,7 +18,7 @@ namespace Respire;
 /// Single-shot and not thread-safe: build, commit once, discard. Always commit or dispose a
 /// transaction so its buffer is released. Concrete transactions expose different commit results:
 /// <see cref="RespireTransaction"/> supports optional EXEC conditions, while <see cref="RespireWatchedTransaction"/>
-/// reports a WATCH abort.
+/// reports a WATCH abort and also supports numeric and JSON path conditions.
 /// </remarks>
 public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespireCommandQueue, IPendingSink
 {
@@ -309,6 +309,13 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         {
             ArgumentNullException.ThrowIfNull(condition);
 
+            if (condition.IsGuard)
+            {
+                throw new ArgumentException(
+                    "Numeric and JSON path conditions require a watched transaction. Create one with CreateTransactionAsync.",
+                    nameof(conditions));
+            }
+
             if (_client.Core.Cluster is not null)
             {
                 ValidateClusterKey(condition.Key, ref slot);
@@ -327,7 +334,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
             foreach (var condition in conditions)
             {
-                writer.WriteBulkString(condition.Token);
+                writer.WriteBulkString(condition.Token!);
                 _client.Key(condition.Key).WriteTo(ref writer);
 
                 if (condition.HasOperand)
@@ -344,6 +351,139 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
         return CommitCoreAsync(cancellationToken);
     }
+
+    // Numeric and JSON path conditions are read on the WATCH connection after watching their keys.
+    // A change to an evaluated key after the read makes EXEC abort, so a stale decision never commits.
+    private protected ValueTask<bool> CommitGuardedAsync(ReadOnlySpan<RespireCondition> conditions, CancellationToken cancellationToken)
+    {
+        ThrowIfCompleted();
+        ArgumentOutOfRangeException.ThrowIfZero(conditions.Length);
+        int? slot = _hasClusterSlot ? _clusterSlot : null;
+        var guards = new List<RespireCondition>(conditions.Length);
+        var serverConditions = new List<RespireCondition>(conditions.Length);
+
+        foreach (var condition in conditions)
+        {
+            ArgumentNullException.ThrowIfNull(condition);
+
+            if (_client.Core.Cluster is not null)
+            {
+                ValidateClusterKey(condition.Key, ref slot);
+            }
+
+            (condition.IsGuard ? guards : serverConditions).Add(condition);
+        }
+
+        if (guards.Count == 0)
+        {
+            return CommitConditionalAsync(conditions, cancellationToken);
+        }
+
+        if (_watchConnection is null)
+        {
+            throw new InvalidOperationException(
+                "Numeric and JSON path conditions require a transaction created with at least one WATCH key.");
+        }
+
+        return CommitGuardedCoreAsync([.. guards], [.. serverConditions], cancellationToken);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+    private async ValueTask<bool> CommitGuardedCoreAsync(RespireCondition[] guards, RespireCondition[] serverConditions,
+        CancellationToken cancellationToken)
+    {
+        var matched = true;
+
+        try
+        {
+            var keys = new RespireValue[guards.Length];
+
+            for (var index = 0; index < guards.Length; index++)
+            {
+                keys[index] = _client.Key(guards[index].Key);
+            }
+
+            using (await SendGuardAsync("WATCH", new CmdN(Verbs.Watch, keys), cancellationToken).ConfigureAwait(false))
+            {
+            }
+
+            for (var index = 0; index < guards.Length && matched; index++)
+            {
+                var guard = guards[index];
+                using var reply = guard.Guard == RespireCondition.GuardKind.Number
+                    ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), cancellationToken).ConfigureAwait(false)
+                    : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), cancellationToken)
+                        .ConfigureAwait(false);
+                matched = !reply.IsNull && guard.Matches(reply.AsSpan());
+            }
+        }
+        catch (Exception error)
+        {
+            // The commit fails as a whole. A canceled or failed read can leave an unread reply on the socket.
+            _completed = true;
+
+            foreach (var operation in _ops)
+            {
+                operation.Fail(error);
+            }
+
+            try
+            {
+                await ReleaseAsync(returnWatchConnection: false).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // The pool reports cleanup failures. Preserve the condition failure.
+            }
+            finally
+            {
+                foreach (var operation in _ops)
+                {
+                    operation.AllowErrorInspection();
+                }
+            }
+
+            throw;
+        }
+
+        if (matched)
+        {
+            return serverConditions.Length == 0
+                ? await CommitCoreAsync(cancellationToken).ConfigureAwait(false)
+                : await CommitConditionalAsync(serverConditions, cancellationToken).ConfigureAwait(false);
+        }
+
+        _completed = true;
+
+        foreach (var operation in _ops)
+        {
+            operation.Abort();
+        }
+
+        var reusable = false;
+
+        try
+        {
+            // UNWATCH clears the WATCH state so the dedicated connection can return to its pool.
+            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), CancellationToken.None).ConfigureAwait(false))
+            {
+            }
+
+            reusable = true;
+        }
+        catch (Exception)
+        {
+            // Discard the connection below instead of reusing uncertain WATCH state.
+        }
+
+        await ReleaseAsync(reusable).ConfigureAwait(false);
+        return false;
+    }
+
+    private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CancellationToken cancellationToken)
+        => _client.SendOnConnectionAsync(operation, _watchConnection!, new ProtocolCommand<CmdN>(command), cancellationToken,
+            sendAsking: WatchRequiresAsking, allowStreamingConnectionReroute: false, pinToConnection: true);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -1482,7 +1622,8 @@ public sealed class RespireTransaction : RespireTransactionBase
 
     /// <summary>Executes only when the condition matches; false aborts all pendings as with WATCH.</summary>
     /// <remarks>Requires Valkey 9.2+ and INFO SERVER permission. All keys must share a Cluster slot.
-    /// Does not use WATCH or automatic command retries. Hash import sessions are not supported.</remarks>
+    /// Does not use WATCH or automatic command retries. Hash import sessions are not supported.
+    /// Numeric and JSON path conditions throw <see cref="ArgumentException"/>; use a watched transaction for them.</remarks>
     public ValueTask<bool> CommitAsync(RespireCondition condition, CancellationToken cancellationToken = default)
         => CommitConditionalAsync([condition], cancellationToken);
 
@@ -1548,6 +1689,19 @@ public sealed class RespireWatchedTransaction : RespireTransactionBase
     /// </summary>
     public ValueTask<bool> CommitAsync(CancellationToken cancellationToken = default)
         => CommitCoreAsync(cancellationToken);
+
+    /// <summary>Executes only when the condition matches; false aborts all pendings, as a WATCH abort does.</summary>
+    /// <remarks>Numeric and JSON path conditions add their keys to WATCH and read them on the transaction's connection
+    /// before EXEC: one WATCH plus one GET or JSON.GET round trip per condition. A change to those keys after the read
+    /// aborts EXEC. Key and value conditions still require Valkey 9.2+ conditional EXEC. False means a condition failed
+    /// or a watched key changed. The transaction must have been created with at least one WATCH key.</remarks>
+    public ValueTask<bool> CommitAsync(RespireCondition condition, CancellationToken cancellationToken = default)
+        => CommitGuardedAsync([condition], cancellationToken);
+
+    /// <summary>Executes only when every condition matches. At least one condition is required.</summary>
+    /// <inheritdoc cref="CommitAsync(RespireCondition, CancellationToken)" path="/remarks"/>
+    public ValueTask<bool> CommitAsync(ReadOnlySpan<RespireCondition> conditions, CancellationToken cancellationToken = default)
+        => CommitGuardedAsync(conditions, cancellationToken);
 
     // A read-only retry callback still needs EXEC to validate its decision against WATCH.
     internal ValueTask<bool> CommitWithWatchValidationAsync(CancellationToken cancellationToken)

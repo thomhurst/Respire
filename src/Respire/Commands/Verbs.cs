@@ -277,6 +277,10 @@ internal static class Verbs
 
     // Transactions
     public static readonly Verb Watch = new("WATCH");
+    public static readonly Verb Unwatch = new("UNWATCH");
+
+    // Transaction conditions
+    public static readonly Verb JsonGet = new("JSON.GET");
 
     // Server
     public static readonly Verb ReadOnly = new("READONLY");

@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 483 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 486 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 78
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -444,10 +444,11 @@ Respire.RespireTransaction | constructor RespireTransaction(RespireClient, Respi
 Respire.RespireTransaction | method CommitAsync(CancellationToken) : ValueTask
 Respire.RespireTransaction | method CommitAsync(ReadOnlySpan<RespireCondition>, CancellationToken) : ValueTask<bool>
 Respire.RespireTransaction | method CommitAsync(RespireCondition, CancellationToken) : ValueTask<bool>
-# Count: Respire.RespireTransactionBase | 56
+# Count: Respire.RespireTransactionBase | 57
 Respire.RespireTransactionBase | constructor RespireTransactionBase(RespireClient, RespireConnection?, int?, RespireHashImportSession?)
 Respire.RespireTransactionBase | method CommitConditionalAsync(ReadOnlySpan<RespireCondition>, CancellationToken) : ValueTask<bool>
 Respire.RespireTransactionBase | method CommitCoreAsync(CancellationToken, bool) : ValueTask<bool>
+Respire.RespireTransactionBase | method CommitGuardedAsync(ReadOnlySpan<RespireCondition>, CancellationToken) : ValueTask<bool>
 Respire.RespireTransactionBase | method Decrement(RespireKey, long) : RespirePending<long>
 Respire.RespireTransactionBase | method Delete(params ReadOnlySpan<RespireKey>) : RespirePending<long>
 Respire.RespireTransactionBase | method DisposeAsync() : ValueTask
@@ -503,10 +504,12 @@ Respire.RespireTransactionBase | property WatchPool [private protected; get] : D
 Respire.RespireTransactionBase | property HasOptOutBypass [internal; get] : bool
 # Designated borrowed view; source keys retain readonly/ref and compiled metadata checks stack-only visibility.
 Respire.RespireTransactionBase | readonly ref struct TestInspection(RespireTransactionBase)
-# Count: Respire.RespireWatchedTransaction | 9
+# Count: Respire.RespireWatchedTransaction | 11
 Respire.RespireWatchedTransaction | constructor RespireWatchedTransaction(RespireClient, bool)
 Respire.RespireWatchedTransaction | constructor RespireWatchedTransaction(RespireClient, RespireConnection, DedicatedConnectionPool, int?, bool)
 Respire.RespireWatchedTransaction | method CommitAsync(CancellationToken) : ValueTask<bool>
+Respire.RespireWatchedTransaction | method CommitAsync(ReadOnlySpan<RespireCondition>, CancellationToken) : ValueTask<bool>
+Respire.RespireWatchedTransaction | method CommitAsync(RespireCondition, CancellationToken) : ValueTask<bool>
 Respire.RespireWatchedTransaction | method CommitWithWatchValidationAsync(CancellationToken) : ValueTask<bool>
 Respire.RespireWatchedTransaction | property HelperRetryContext [internal; get, set] : WatchedTransactionRetryContext?
 Respire.RespireWatchedTransaction | property RetryContext [private protected; get] : WatchedTransactionRetryContext?

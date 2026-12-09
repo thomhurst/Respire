@@ -1714,7 +1714,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     /// <summary>
     /// Starts a transaction that WATCHes keys first: if any watched key changes before commit,
-    /// <see cref="RespireWatchedTransaction.CommitAsync"/> returns false. Runs on a dedicated
+    /// <see cref="RespireWatchedTransaction.CommitAsync(CancellationToken)"/> returns false. Runs on a dedicated
     /// connection for correct WATCH isolation; always commit or dispose the transaction.
     /// For read-modify-write loops, prefer a Lua script (<see cref="Scripts"/>) — one round
     /// trip, no retry loop.
