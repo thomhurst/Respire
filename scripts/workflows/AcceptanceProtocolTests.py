@@ -22,7 +22,7 @@ class AcceptanceProtocolTests(unittest.TestCase):
         suites = (
             ('Respire.StackExchangeCompat.Tests', 'stackexchange', 219),
             ('Respire.Hangfire.Acceptance.Tests', 'hangfire', 95),
-            ('Respire.Orleans.Acceptance.Tests', 'orleans', 29),
+            ('Respire.Orleans.Acceptance.Tests', 'orleans', 30),
         )
         for (project, results, minimum), framework, failures in itertools.product(
                 suites, job['strategy']['matrix']['framework'], ('', '2', '3', '2 3')):
