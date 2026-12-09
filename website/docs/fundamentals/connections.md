@@ -385,6 +385,8 @@ The one-endpoint rule also applies to `RespireOptions.Endpoints` (throws `Respir
 | `sentinelTls` | Sentinel TLS mode. |
 | `sentinelSslHost` | Sentinel TLS target only. Enables Sentinel TLS unless `sentinelTls=false`; protocol and revocation settings stay inherited. |
 
+- Values are trimmed and end at the next comma. To keep commas or leading and trailing spaces, double-quote the value: `password="p,ss word "`. Inside quotes, write a literal quote as `""`. A value that starts with `"` is always read as quoted, so an unquoted password cannot start with a quote.
+- An endpoint directly after an unquoted `password` or `sentinelPassword` is rejected, because it is usually the rest of a password that contains a comma. Quote the password, or list endpoints before options. In a `redis://` URI, percent-encode the comma instead (`%2C`).
 - `sslProtocols` takes pipe-separated enum names (`Tls12|Tls13`) or a numeric mask of defined bits (`15360`).
 - `sslProtocols` and `checkCertificateRevocation` do not enable TLS and do nothing on plaintext.
 - In Cluster mode, `sslHost` applies to every node. Use it only when every certificate covers that name.
