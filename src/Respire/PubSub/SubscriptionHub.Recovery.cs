@@ -98,12 +98,7 @@ internal sealed partial class SubscriptionHub
                 throw exhausted;
             }
 
-            if (_configuredRecoveryPhase == ConfiguredRecoveryPhase.Recovering)
-            {
-                throw new PubSubRecoveryPendingException(
-                    "Pub/sub recovery is in progress. Subscribe again after recovery completes.",
-                    _configuredRecoveryDrained?.Task ?? Task.CompletedTask);
-            }
+            ThrowIfConfiguredRecoveryPendingLocked();
 
             if (_configuredConnection is not { } connection)
             {
@@ -118,6 +113,29 @@ internal sealed partial class SubscriptionHub
             // immediately afterward, the caller fails on that socket; only its watcher may
             // replace it and restore existing routes with the configured delay and budget.
             return connection;
+        }
+    }
+
+    private void ThrowIfConfiguredRecoveryPending()
+    {
+        if (core.Options.ReconnectPolicy is null)
+        {
+            return;
+        }
+
+        lock (_reconnectStateGate)
+        {
+            ThrowIfConfiguredRecoveryPendingLocked();
+        }
+    }
+
+    private void ThrowIfConfiguredRecoveryPendingLocked()
+    {
+        if (_configuredRecoveryPhase == ConfiguredRecoveryPhase.Recovering)
+        {
+            throw new PubSubRecoveryPendingException(
+                "Pub/sub recovery is in progress. Subscribe again after recovery completes.",
+                _configuredRecoveryDrained?.Task ?? Task.CompletedTask);
         }
     }
 

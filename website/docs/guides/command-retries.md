@@ -117,7 +117,8 @@ for the same entry receive one result.
 under the `Connection` category. A failed attempt releases its routes and channels before the
 next attempt subscribes again, and each attempt delivers to a fresh buffer. The selected failures
 and `MaxAttempts` apply as above. Each control command keeps its own `CommandTimeout`; the
-caller's cancellation token bounds every attempt and backoff. Recovery of existing
+caller's cancellation token bounds every attempt and backoff. Disposing the client ends a
+pending backoff with `ObjectDisposedException`. Recovery of existing
 subscriptions after a reconnect uses `ReconnectPolicy`, not `RetryPolicy`; see
 [connection recovery](reconnect-policy.md#pubsub-reconnection-and-resubscription).
 

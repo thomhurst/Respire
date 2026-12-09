@@ -130,19 +130,49 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             return SubscribeOnceAsync(kind, names, options, cancellationToken, observation);
         }
 
-        // A failed activation removes its routes and cleans up uncertain channels, so the whole
-        // subscription can be repeated. Each control command keeps its own timeout; the caller's
-        // token bounds every attempt and backoff.
-        return LogicalCommandRetry.RunAsync(
-            policy,
-            SubscribeOperation(kind),
-            RespireCommandRetryCategory.Connection,
-            commandTimeout: null,
-            (Hub: this, Kind: kind, Names: names, Options: options, Observation: observation),
-            static (state, attempt) => state.Hub.SubscribeOnceAsync(
-                state.Kind, state.Names, state.Options, attempt.Token, state.Observation),
-            observation,
-            cancellationToken);
+        return SubscribeWithRetryAsync(policy, kind, names, options, cancellationToken, observation);
+    }
+
+    // A failed activation removes its routes and cleans up uncertain channels, so the whole
+    // subscription can be repeated. Each control command keeps its own timeout. The caller's token
+    // and the hub's lifetime bound every attempt and backoff, so disposal ends a pending backoff.
+    private async ValueTask<RespireSubscription> SubscribeWithRetryAsync(
+        CommandRetryPolicy policy,
+        RespireSubscriptionKind kind,
+        RespireChannel[] names,
+        RespireSubscriptionOptions options,
+        CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetimeCancellation.Token);
+
+        try
+        {
+            return await LogicalCommandRetry.RunAsync(
+                policy,
+                SubscribeOperation(kind),
+                RespireCommandRetryCategory.Connection,
+                commandTimeout: null,
+                (Hub: this, Kind: kind, Names: names, Options: options, Observation: observation),
+                static (state, attempt) => state.Hub.SubscribeOnceAsync(
+                    state.Kind, state.Names, state.Options, attempt.Token, state.Observation),
+                observation,
+                linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested)
+        {
+            if (error.CancellationToken == cancellationToken)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException(error.Message, error, cancellationToken);
+        }
+        catch (OperationCanceledException) when (_lifetimeCancellation.IsCancellationRequested)
+        {
+            throw new ObjectDisposedException(GetType().FullName);
+        }
     }
 
     // One RetryPolicy attempt. Waiting for an active recovery episode does not spend an attempt.
@@ -222,6 +252,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             return;
         }
 
+        // Configured recovery holds the control gate while it restores routes. Fail before joining
+        // that queue, so the caller waits for the episode within its recovery wait budget.
+        ThrowIfConfiguredRecoveryPending();
         var group = await _subscribes.EnterAsync(cancellationToken).ConfigureAwait(false);
         RespireConnection? connection = null;
         var sent = 0;

@@ -128,4 +128,77 @@ public class PubSubInitialSubscribeRetryTests
 
         await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE ch")).IsEqualTo(1);
     }
+
+    [Test]
+    public async Task DisposalStopsRetryBackoff()
+    {
+        await using var server = new FakeRespServer(2, Confirmation) { ReplyOverride = FailFirst(int.MaxValue, Loading) };
+        await using var client = CreateClient(server, Retry(attempts: 100) with
+        {
+            InitialBackoff = TimeSpan.FromSeconds(60),
+            MaxBackoff = TimeSpan.FromSeconds(60),
+            Jitter = 0,
+        });
+        using var deadline = new CancellationTokenSource(Deadline);
+        var subscribing = client.SubscribeAsync("ch", cancellationToken: deadline.Token).AsTask();
+
+        while (server.ReceivedCommands.Count(command => command == "SUBSCRIBE ch") == 0)
+        {
+            await Task.Delay(5, deadline.Token);
+        }
+
+        await client.DisposeAsync();
+
+        // Disposal ends the 60-second backoff instead of leaving the caller waiting for it.
+        await Assert.That(async () => await subscribing.WaitAsync(deadline.Token)).Throws<ObjectDisposedException>();
+        await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE ch")).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task SubscribeDuringStalledRestoreIsBoundedByRecoveryWait()
+    {
+        await using var server = new FakeRespServer(2, Confirmation);
+        var options = new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            ReconnectPolicy = new()
+            {
+                InitialDelay = TimeSpan.FromMilliseconds(10),
+                MaxDelay = TimeSpan.FromMilliseconds(10),
+                JitterRatio = 0,
+                MaxAttempts = 2,
+            },
+            CommandTimeout = null,
+            ConnectTimeout = TimeSpan.FromMilliseconds(500),
+        };
+        // A test-owned client isolates its subscription connection from shared fixtures.
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(options);
+#pragma warning restore RESP010
+        using var deadline = new CancellationTokenSource(Deadline);
+        await using var existing = await client.SubscribeAsync("ch", cancellationToken: deadline.Token);
+        var restoring = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.GateCommand("SUBSCRIBE ch", release.Task, () => restoring.TrySetResult());
+
+        try
+        {
+            server.CloseConnections();
+            // Recovery now holds the control gate while its SUBSCRIBE waits for a reply that
+            // never comes, and no CommandTimeout ends that wait.
+            await restoring.Task.WaitAsync(deadline.Token);
+
+            await Assert.That(async () => await client.SubscribeAsync("new", cancellationToken: deadline.Token)
+                    .AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
+                .ThrowsExactly<RespireConnectionException>();
+            await Assert.That(server.ReceivedCommands.Contains("SUBSCRIBE new")).IsFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+            await client.DisposeAsync();
+        }
+    }
 }
