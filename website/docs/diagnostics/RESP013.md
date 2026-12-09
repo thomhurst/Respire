@@ -6,10 +6,13 @@ description: Pass changing values through KEYS and ARGV instead of building Lua 
 # RESP013: create scripts from constant source
 
 The bundled analyzer warns when `RespireScript.Create` receives Lua source that
-is built at run time. Redis caches every distinct script body it runs and keeps
-it until `SCRIPT FLUSH` or a restart. A source that changes per call loads a new
-script each time, so server memory grows without bound and every call pays for
-`EVAL` instead of a cached `EVALSHA`.
+is built at run time. The server compiles and caches every distinct script body
+it runs. A source that changes per call loads a new script each time, so every
+call pays for `EVAL` and a compile instead of a cached `EVALSHA`. Before Redis
+7.4, the server keeps every one of those scripts until `SCRIPT FLUSH` or a
+restart, so memory grows without bound. Redis 7.4 and later evict the least
+recently used scripts loaded through `EVAL` once there are more than 500, which
+bounds the memory but also pushes out the scripts your application reuses.
 
 The analyzer flags these source expressions when they are not compile-time
 constants:

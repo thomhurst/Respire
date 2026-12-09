@@ -13,8 +13,9 @@ public sealed class DynamicScriptSourceAnalyzer : DiagnosticAnalyzer
         DiagnosticIds.DynamicScriptSource, "Create scripts from constant source",
         "Script source is built from run-time values; pass changing values through KEYS and ARGV and create the script once",
         DiagnosticIds.Category, DiagnosticSeverity.Warning, isEnabledByDefault: true,
-        description: "Each distinct script source is cached by the server until SCRIPT FLUSH. Building the source per call, "
-            + "for example with interpolation or concatenation, loads a new script every time and grows server memory without bound.",
+        description: "The server compiles and caches each distinct script source. Building the source per call, "
+            + "for example with interpolation or concatenation, loads and compiles a new script every time. Before Redis 7.4 "
+            + "this grows server memory until SCRIPT FLUSH; later versions evict least recently used scripts, including reused ones.",
         helpLinkUri: "https://respire.tomlonghurst.dev/docs/diagnostics/RESP013");
 
     public override ImmutableArray<DiagnosticDescriptor> SupportedDiagnostics
