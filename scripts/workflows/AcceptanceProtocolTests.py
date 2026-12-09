@@ -24,9 +24,9 @@ class AcceptanceProtocolTests(unittest.TestCase):
             ('Respire.Hangfire.Acceptance.Tests', 'hangfire', 95),
             ('Respire.Orleans.Acceptance.Tests', 'orleans', 30),
         )
-        for (project, results, minimum), framework, failures in itertools.product(
-                suites, job['strategy']['matrix']['framework'], ('', '2', '3', '2 3')):
-            with self.subTest(project=project, framework=framework, failures=failures):
+        frameworks = ('net10.0', 'net11.0')
+        for (project, results, minimum), failures in itertools.product(suites, ('', '2', '3', '2 3')):
+            with self.subTest(project=project, failures=failures):
                 step, = [step for step in job['steps']
                          if f'--project tests/{project} ' in step.get('run', '')
                          and '--no-build' in step['run']]
@@ -63,22 +63,27 @@ dotnet() {
   return 0
 }
 '''
-                script = stub + step['run'].replace('${{ matrix.framework }}', framework)
+                self.assertIn(f"for framework in {' '.join(frameworks)}; do", step['run'])
+                script = stub + step['run']
                 with TemporaryDirectory() as directory:
                     completed = subprocess.run(
                         [bash, '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script],
                         cwd=directory, capture_output=True, text=True, timeout=15,
                         env={**os.environ, 'FAIL_PROTOCOLS': failures, 'EXPECTED_MINIMUM': str(minimum)},
                     )
+                    # Every framework and protocol runs; the step returns the last failure's code.
                     expected_status = 17 if '3' in failures else 9 if failures else 0
                     self.assertEqual(completed.returncode, expected_status, completed.stderr)
-                    self.assertEqual((Path(directory) / 'invocations').read_text().splitlines(), ['2', '3'])
-                    for protocol in failures.split():
-                        self.assertIn(f'RESP{protocol} failed with exit code', completed.stdout)
-                    reports = Path(directory) / 'TestResults' / results / framework
+                    self.assertEqual((Path(directory) / 'invocations').read_text().splitlines(),
+                                     ['2', '3'] * len(frameworks))
+                    for framework in frameworks:
+                        for protocol in failures.split():
+                            self.assertIn(f'{framework} RESP{protocol} failed with exit code', completed.stdout)
+                    reports = Path(directory) / 'TestResults' / results
                     self.assertEqual(sorted(str(path.relative_to(reports)).replace('\\', '/')
                                             for path in reports.rglob('*.trx')),
-                                     ['resp2/result.trx', 'resp3/result.trx'])
+                                     [f'{framework}/resp{protocol}/result.trx'
+                                      for framework in frameworks for protocol in (2, 3)])
 
 
 if __name__ == '__main__':

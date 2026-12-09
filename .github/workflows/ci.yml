@@ -3,19 +3,32 @@ name: CI
 # The single PR test workflow. Each job builds only the projects it runs, for one framework;
 # the Modular Pipeline workflow compiles the whole solution for every framework and verifies the packages.
 #   - net11.0 runs the full suite (RESP3), split into parallel unit-shard, integration, component and analyzer
-#     jobs; "Build and Test (net11.0)" gates on them and, outside pull requests, merges coverage.
+#     jobs; outside pull requests the Coverage job merges their coverage.
 #     A second job reruns Respire.IntegrationTests on RESP2 so the
 #     shared typed scenarios parse both reply shapes; tests that pin a protocol already cover the
 #     other suites' protocol-specific behavior, so those suites run once.
 #   - net10.0 runs a smoke set: the framework-conditional code paths, the fake-server
 #     client path, and the public samples, including one against a real Redis container, plus the
-#     Debug-build invariants in a parallel job. "Build and Test (net10.0)" gates on both.
+#     Debug-build invariants, all in one job.
+#   - Smaller checks that cover both frameworks run each framework in turn inside one job.
+#   `CI Passed` needs every pull request job.
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+    # Documentation-only commits pushed straight to main skip CI. The filter is on push only:
+    # on pull_request it would leave the required `CI Passed` check missing. Later entries win,
+    # so the files that tests read are listed again after the exclusions.
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - '!website/**'
+      - 'website/docs/integrations/log-events.md'
+      - 'website/static/benchmarks/**'
+      - 'docs/TRANSPORT_WRITE_EVIDENCE.md'
   pull_request:
     branches:
       - main
@@ -65,32 +78,15 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  public-api-lifecycle:
-    name: Shipping API lifecycle (${{ matrix.framework }})
+  # Each job below runs both frameworks one after the other instead of one job per framework:
+  # most of a small job is runner setup and restore, and a public repository gets about 20
+  # concurrent runners, so fewer jobs means less queueing. Later steps use !cancelled() so one
+  # framework's failure still lets the other report.
+  native-aot:
+    name: VectorData contracts and Native AOT samples
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: ./.github/actions/setup-dotnet
-      - name: Validate deprecation metadata in every shipping assembly
-        run: >-
-          dotnet run --project tests/Respire.PublicApi.Tests -c Release -f ${{ matrix.framework }} --
-          --minimum-expected-tests 15
-
-  vector-data:
-    name: VectorData contracts and NativeAOT (${{ matrix.framework }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
+    timeout-minutes: 30
     services:
       redis:
         image: mirror.gcr.io/library/redis:8.12-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
@@ -104,68 +100,127 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-dotnet
-      - name: Run hash, JSON and hybrid collection contracts on RESP2 and RESP3
-        run: >-
-          dotnet run --project tests/Respire.VectorData.Tests -c Release -f ${{ matrix.framework }} --
-          --minimum-expected-tests 219 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/vector-data"
-      - name: Run semantic cache and chat history contracts on RESP2 and RESP3
-        run: >-
-          dotnet run --project tests/Respire.AI.Tests -c Release -f ${{ matrix.framework }} --
-          --minimum-expected-tests 70 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/semantic-cache"
-      - name: Run Redis multi-turn chat history sample
-        run: >-
-          dotnet run --project samples/Respire.Samples.ChatHistory -c Release -f ${{ matrix.framework }} --
-          redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
-      - name: Run pinned official hash and JSON conformance on RESP2 and RESP3
-        if: matrix.framework == 'net11.0'
+      # The job context is not available in job-level env, so the service address is exported here.
+      - name: Record SDK, runtime toolchain and Redis service address
         env:
-          RESPIRE_VECTOR_CONFORMANCE_CONNECTION: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
-        run: >-
-          dotnet run --project tests/Respire.VectorData.Conformance.Tests -c Release -f net11.0 --
-          --filter-not-trait 'Unsupported=*' --minimum-expected-tests 495 --fail-skips on --report-xunit-trx
-          --results-directory "$GITHUB_WORKSPACE/TestResults/vector-data-official"
+          REDIS_PORT: ${{ job.services.redis.ports['6379'] }}
+          REDIS_ID: ${{ job.services.redis.id }}
+        run: |
+          dotnet --info
+          echo "REDIS_URL=redis://127.0.0.1:$REDIS_PORT" >> "$GITHUB_ENV"
+          echo "REDIS_CONTAINER=$REDIS_ID" >> "$GITHUB_ENV"
+      - name: Install NativeAOT prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+      - name: Run hash, JSON and hybrid collection contracts on RESP2 and RESP3
+        shell: bash
+        run: |
+          status=0
+          for framework in net10.0 net11.0; do
+            dotnet run --project tests/Respire.VectorData.Tests -c Release -f "$framework" -- \
+              --minimum-expected-tests 219 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/vector-data/$framework" || {
+                status=$?
+                echo "::error::VectorData contracts failed on $framework with exit code $status"
+              }
+          done
+          exit "$status"
+      - name: Run semantic cache and chat history contracts on RESP2 and RESP3
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=0
+          for framework in net10.0 net11.0; do
+            dotnet run --project tests/Respire.AI.Tests -c Release -f "$framework" -- \
+              --minimum-expected-tests 70 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/semantic-cache/$framework" || {
+                status=$?
+                echo "::error::Semantic cache contracts failed on $framework with exit code $status"
+              }
+          done
+          exit "$status"
+      - name: Run Redis multi-turn chat history sample
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          status=0
+          for framework in net10.0 net11.0; do
+            docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
+            dotnet run --project samples/Respire.Samples.ChatHistory -c Release -f "$framework" -- "$REDIS_URL" || {
+              status=$?
+              echo "::error::Chat history sample failed on $framework with exit code $status"
+            }
+          done
+          exit "$status"
+      - name: Run pinned official hash and JSON conformance on RESP2 and RESP3
+        if: ${{ !cancelled() }}
+        run: |
+          export RESPIRE_VECTOR_CONFORMANCE_CONNECTION="$REDIS_URL"
+          docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
+          dotnet run --project tests/Respire.VectorData.Conformance.Tests -c Release -f net11.0 -- \
+            --filter-not-trait 'Unsupported=*' --minimum-expected-tests 495 --fail-skips on --report-xunit-trx \
+            --results-directory "$GITHUB_WORKSPACE/TestResults/vector-data-official"
       - name: Enforce official suite completeness and reviewed backend exclusions
-        if: matrix.framework == 'net11.0'
+        if: ${{ !cancelled() }}
         run: >-
           dotnet run --project tests/Respire.VectorData.Conformance.Tests -c Release -f net11.0 --no-build --
           --filter-class '*ConformanceCoverageTests' --minimum-expected-tests 9 --fail-skips on
-      - name: Install NativeAOT prerequisites
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
-      - name: Publish native sample with trimming warnings as errors
-        run: >-
-          dotnet publish samples/Respire.Samples.VectorData -c Release -f ${{ matrix.framework }}
-          -r linux-x64 -o "$GITHUB_WORKSPACE/artifacts/vector-data"
-      - name: Run native hash, generated nested JSON, batch CRUD, Flat/HNSW and hybrid smoke on both protocols
-        run: >-
-          ./artifacts/vector-data/Respire.Samples.VectorData
-          redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
+      - name: Publish and run the VectorData native sample with trimming warnings as errors
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          # Hash, generated nested JSON, batch CRUD, Flat/HNSW and hybrid smoke on both protocols.
+          status=0
+          for framework in net10.0 net11.0; do
+            docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
+            output="$GITHUB_WORKSPACE/artifacts/vector-data/$framework"
+            { dotnet publish samples/Respire.Samples.VectorData -c Release -f "$framework" -r linux-x64 -o "$output" &&
+              "$output/Respire.Samples.VectorData" "$REDIS_URL"; } || {
+                status=$?
+                echo "::error::VectorData native sample failed on $framework with exit code $status"
+              }
+          done
+          exit "$status"
+      - name: Publish and run the trimmed Native AOT mapper sample
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          # Hash, JSON and Search conformance with RESP2 and RESP3.
+          status=0
+          for framework in net10.0 net11.0; do
+            docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
+            output="artifacts/mapper-aot/$framework"
+            { dotnet publish samples/Respire.Samples.Mappers -c Release -f "$framework" -r linux-x64 -o "$output" &&
+              "$output/Respire.Samples.Mappers" "$REDIS_URL"; } || {
+                status=$?
+                echo "::error::Mapper Native AOT sample failed on $framework with exit code $status"
+              }
+          done
+          exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: vector-data-contracts-${{ matrix.framework }}
+          name: vector-data-contracts
           path: |
             TestResults/vector-data
             TestResults/vector-data-official
             TestResults/semantic-cache
 
   stackexchange-interop:
-    name: StackExchange compatibility (${{ matrix.framework }})
+    name: StackExchange, Hangfire and Orleans compatibility
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
+    timeout-minutes: 30
     env:
       TUNIT_DISABLE_HTML_REPORTER: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-dotnet
-      - name: Build compatibility boundary
-        run: dotnet build tests/Respire.StackExchangeCompat.Tests -c Release -f ${{ matrix.framework }}
+      - name: Build compatibility boundary and pinned upstream acceptance suites
+        run: |
+          for framework in net10.0 net11.0; do
+            dotnet build tests/Respire.StackExchangeCompat.Tests -c Release -f "$framework"
+            dotnet build tests/Respire.Hangfire.Acceptance.Tests -c Release -f "$framework"
+            dotnet build tests/Respire.Orleans.Acceptance.Tests -c Release -f "$framework"
+          done
       - name: Verify unsupported-member scaffold
-        if: matrix.framework == 'net11.0'
         shell: pwsh
         run: |
           $assets = Get-Content tests/Respire.StackExchangeCompat.Tests/obj/project.assets.json -Raw | ConvertFrom-Json
@@ -175,97 +230,69 @@ jobs:
           ./tools/Generate-StackExchangeCompat.ps1 -AssemblyPath $assembly
           git diff --exit-code -- 'src/Respire.StackExchangeCompat/*.Unsupported.g.cs'
       - name: Test RESP2 and RESP3 conversion, cache and DataProtection against Redis
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           status=0
-          for protocol in 2 3; do
-            RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.StackExchangeCompat.Tests -c Release \
-              -f ${{ matrix.framework }} --no-build -- --minimum-expected-tests 219 --report-trx \
-              --results-directory "$GITHUB_WORKSPACE/TestResults/stackexchange/${{ matrix.framework }}/resp$protocol" || {
-                status=$?
-                echo "::error::StackExchange RESP$protocol failed with exit code $status"
-              }
+          for framework in net10.0 net11.0; do
+            for protocol in 2 3; do
+              RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.StackExchangeCompat.Tests -c Release \
+                -f "$framework" --no-build -- --minimum-expected-tests 219 --report-trx \
+                --results-directory "$GITHUB_WORKSPACE/TestResults/stackexchange/$framework/resp$protocol" || {
+                  status=$?
+                  echo "::error::StackExchange $framework RESP$protocol failed with exit code $status"
+                }
+            done
           done
           exit "$status"
-      - name: Build pinned Hangfire upstream acceptance
-        run: dotnet build tests/Respire.Hangfire.Acceptance.Tests -c Release -f ${{ matrix.framework }}
       - name: Test pinned Hangfire suite and worker lifecycle on RESP2 and RESP3
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           # 95 cases: 93 ported upstream facts and 2 worker lifecycle cases.
           status=0
-          for protocol in 2 3; do
-            RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.Hangfire.Acceptance.Tests -c Release \
-              -f ${{ matrix.framework }} --no-build -- --minimum-expected-tests 95 --report-trx \
-              --results-directory "$GITHUB_WORKSPACE/TestResults/hangfire/${{ matrix.framework }}/resp$protocol" || {
-                status=$?
-                echo "::error::Hangfire RESP$protocol failed with exit code $status"
-              }
+          for framework in net10.0 net11.0; do
+            for protocol in 2 3; do
+              RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.Hangfire.Acceptance.Tests -c Release \
+                -f "$framework" --no-build -- --minimum-expected-tests 95 --report-trx \
+                --results-directory "$GITHUB_WORKSPACE/TestResults/hangfire/$framework/resp$protocol" || {
+                  status=$?
+                  echo "::error::Hangfire $framework RESP$protocol failed with exit code $status"
+                }
+            done
           done
           exit "$status"
-      - name: Build pinned Orleans provider acceptance
-        run: dotnet build tests/Respire.Orleans.Acceptance.Tests -c Release -f ${{ matrix.framework }}
       - name: Test Orleans providers, topology recovery and silo death on RESP2 and RESP3
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           status=0
-          for protocol in 2 3; do
-            RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.Orleans.Acceptance.Tests -c Release \
-              -f ${{ matrix.framework }} --no-build -- --minimum-expected-tests 30 --report-trx \
-              --results-directory "$GITHUB_WORKSPACE/TestResults/orleans/${{ matrix.framework }}/resp$protocol" || {
-                status=$?
-                echo "::error::Orleans RESP$protocol failed with exit code $status"
-              }
+          for framework in net10.0 net11.0; do
+            for protocol in 2 3; do
+              RESPIRE_TEST_PROTOCOL="$protocol" dotnet run --project tests/Respire.Orleans.Acceptance.Tests -c Release \
+                -f "$framework" --no-build -- --minimum-expected-tests 30 --report-trx \
+                --results-directory "$GITHUB_WORKSPACE/TestResults/orleans/$framework/resp$protocol" || {
+                  status=$?
+                  echo "::error::Orleans $framework RESP$protocol failed with exit code $status"
+                }
+            done
           done
           exit "$status"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: stackexchange-compatibility-${{ matrix.framework }}
+          name: stackexchange-compatibility
           path: TestResults/stackexchange
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: hangfire-acceptance-${{ matrix.framework }}
+          name: hangfire-acceptance
           path: TestResults/hangfire
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: orleans-assessment-${{ matrix.framework }}
+          name: orleans-assessment
           path: TestResults/orleans
-
-  mapper-native-aot:
-    name: Generated mapper Native AOT (${{ matrix.framework }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
-    services:
-      redis:
-        image: mirror.gcr.io/library/redis:8.12-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
-        ports:
-          - 6379/tcp
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 1s
-          --health-timeout 3s
-          --health-retries 30
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-dotnet
-      - name: Record SDK and runtime toolchain
-        run: dotnet --info
-      - name: Publish trimmed Native AOT mapper sample
-        run: >-
-          dotnet publish samples/Respire.Samples.Mappers -c Release -f ${{ matrix.framework }}
-          -r linux-x64 -o artifacts/mapper-aot/${{ matrix.framework }}
-      - name: Execute hash, JSON and Search conformance with RESP2 and RESP3
-        run: >-
-          artifacts/mapper-aot/${{ matrix.framework }}/Respire.Samples.Mappers
-          redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
 
   benchmark-policy:
     name: Workflow policy checks
@@ -330,64 +357,11 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "$test failed" }
           }
 
-  observability-sample:
-    name: Prometheus dashboard smoke (${{ matrix.framework }})
+  samples:
+    name: Shipping API lifecycle and sample smoke
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-dotnet
-      - name: Export measurements and evaluate pinned dashboard queries
-        shell: pwsh
-        run: >-
-          & samples/Respire.Samples.Observability/Smoke.ps1
-          -Framework '${{ matrix.framework }}'
-          -OutputDirectory '${{ runner.temp }}/observability'
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: observability-${{ matrix.framework }}
-          path: ${{ runner.temp }}/observability
-
-  aspire-integration:
-    name: Aspire Redis and Valkey integration
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      TUNIT_DISABLE_HTML_REPORTER: 'true'
-    steps:
-      - uses: actions/checkout@v7
-      - uses: ./.github/actions/setup-dotnet
-      - name: Build .NET 11 Aspire sample and test host
-        run: |
-          dotnet build samples/Respire.Samples.Aspire.Api -c Release -f net11.0
-          dotnet build samples/Respire.Samples.Aspire.AppHost -c Release -f net11.0 -warnaserror:ASPIRE010
-          dotnet build tests/Respire.Aspire.IntegrationTests -c Release -f net11.0 -warnaserror:ASPIRE010
-      - name: Verify injected clients and HTTP caches
-        run: >-
-          dotnet run --project tests/Respire.Aspire.IntegrationTests -c Release --no-build --
-          --minimum-expected-tests 1 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/aspire"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: aspire-integration
-          path: TestResults/aspire
-
-  aspnet-sample:
-    name: ASP.NET Core sample (${{ matrix.framework }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        framework: [net10.0, net11.0]
+    timeout-minutes: 30
     services:
       redis:
         image: mirror.gcr.io/library/redis:8.12-alpine@sha256:2bde1a2433be5f310d1be735ac9024348caee9e03de84e20f17bc324d8c04177
@@ -398,56 +372,124 @@ jobs:
           --health-interval 1s
           --health-timeout 3s
           --health-retries 30
+    env:
+      TUNIT_DISABLE_HTML_REPORTER: 'true'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-dotnet
-      - name: Build sample
-        run: dotnet build samples/Respire.Samples.AspNetCore -c Release -f ${{ matrix.framework }}
-      - name: Verify HTTP caches against Redis
+
+      - name: Validate deprecation metadata in every shipping assembly
+        shell: bash
+        run: |
+          status=0
+          for framework in net10.0 net11.0; do
+            dotnet run --project tests/Respire.PublicApi.Tests -c Release -f "$framework" -- --minimum-expected-tests 15 || {
+              status=$?
+              echo "::error::Shipping API lifecycle failed on $framework with exit code $status"
+            }
+          done
+          exit "$status"
+
+      - name: Export measurements and evaluate pinned Prometheus dashboard queries
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          # Smoke.ps1 throws on failure; catch it so the other framework still runs.
+          $failed = $false
+          foreach ($framework in 'net10.0', 'net11.0') {
+            try {
+              & samples/Respire.Samples.Observability/Smoke.ps1 -Framework $framework `
+                -OutputDirectory "${{ runner.temp }}/observability/$framework"
+            }
+            catch {
+              $failed = $true
+              Write-Output "::error::Prometheus dashboard smoke failed on ${framework}: $_"
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Build .NET 11 Aspire sample and test host
+        id: aspire-build
+        if: ${{ !cancelled() }}
+        run: |
+          dotnet build samples/Respire.Samples.Aspire.Api -c Release -f net11.0
+          dotnet build samples/Respire.Samples.Aspire.AppHost -c Release -f net11.0 -warnaserror:ASPIRE010
+          dotnet build tests/Respire.Aspire.IntegrationTests -c Release -f net11.0 -warnaserror:ASPIRE010
+
+      - name: Verify Aspire Redis and Valkey injected clients and HTTP caches
+        if: ${{ !cancelled() && steps.aspire-build.outcome == 'success' }}
+        run: >-
+          dotnet run --project tests/Respire.Aspire.IntegrationTests -c Release --no-build --
+          --minimum-expected-tests 1 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/aspire"
+
+      - name: Verify ASP.NET Core sample HTTP caches against Redis
+        if: ${{ !cancelled() }}
         shell: bash
         env:
           ConnectionStrings__Redis: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
           Sample__KeyPrefix: 'respire:ci:aspnet:'
           REDIS_CONTAINER: ${{ job.services.redis.id }}
         run: |
-          set -euo pipefail
-          dotnet samples/Respire.Samples.AspNetCore/bin/Release/${{ matrix.framework }}/Respire.Samples.AspNetCore.dll \
-            --urls http://127.0.0.1:0 > aspnet-sample.log 2>&1 &
-          sample_pid=$!
-          cleanup() { kill "$sample_pid" 2>/dev/null || true; wait "$sample_pid" 2>/dev/null || true; }
-          trap cleanup EXIT
-          ready=false
-          for attempt in {1..60}; do
-            base_url=$(sed -nE 's/.*Now listening on: (http:\/\/127\.0\.0\.1:[0-9]+).*/\1/p' aspnet-sample.log | head -n 1)
-            if [[ -n "$base_url" ]] && curl --max-time 5 --fail --silent "$base_url/health" > /dev/null; then ready=true; break; fi
-            kill -0 "$sample_pid" || { cat aspnet-sample.log; exit 1; }
-            sleep 1
+          # GitHub runs bash with -e; turn it off here so one framework's failure still runs the other.
+          set +e -uo pipefail
+          smoke() (
+            set -e
+            framework=$1 log="aspnet-sample-$1.log"
+            docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
+            dotnet build samples/Respire.Samples.AspNetCore -c Release -f "$framework"
+            dotnet "samples/Respire.Samples.AspNetCore/bin/Release/$framework/Respire.Samples.AspNetCore.dll" \
+              --urls http://127.0.0.1:0 > "$log" 2>&1 &
+            sample_pid=$!
+            cleanup() { kill "$sample_pid" 2>/dev/null || true; wait "$sample_pid" 2>/dev/null || true; }
+            trap cleanup EXIT
+            ready=false
+            for attempt in {1..60}; do
+              base_url=$(sed -nE 's/.*Now listening on: (http:\/\/127\.0\.0\.1:[0-9]+).*/\1/p' "$log" | head -n 1)
+              if [[ -n "$base_url" ]] && curl --max-time 5 --fail --silent "$base_url/health" > /dev/null; then ready=true; break; fi
+              kill -0 "$sample_pid" || { cat "$log"; exit 1; }
+              sleep 1
+            done
+            if [[ "$ready" != true ]]; then cat "$log"; exit 1; fi
+            # An unrelated, older demonstration entry must not make a smoke run fail.
+            curl --max-time 5 --fail --silent "$base_url/hybrid" > /dev/null
+            # HybridCache can finish HTTP generation before its background L2 write reaches Redis.
+            # PEXPIRE both observes the entry and expires it atomically, avoiding an EXISTS race.
+            expired=false
+            deadline=$((SECONDS + 15))
+            while (( SECONDS < deadline )); do
+              result=$(timeout 5s docker exec "$REDIS_CONTAINER" redis-cli PEXPIRE respire:ci:aspnet:cache:hybrid-time 1000)
+              if [[ "$result" == 1 ]]; then expired=true; break; fi
+              sleep 0.1
+            done
+            if [[ "$expired" != true ]]; then echo 'HybridCache entry did not reach Redis within 15 seconds.'; cat "$log"; exit 1; fi
+            pwsh -NoProfile -File samples/Respire.Samples.AspNetCore/Smoke.ps1 -BaseUrl "$base_url"
+            pwsh -NoProfile -File samples/Respire.Samples.AspNetCore/Smoke.ps1 -BaseUrl "$base_url"
+            # Each smoke waits six seconds for L1 expiry; the console metric exporter runs every second.
+            grep -q 'Metric Name: db.client.operation.duration' "$log"
+            grep -q 'Activity.DisplayName:' "$log"
+          )
+          # Call smoke outside an `||` list: bash ignores set -e inside a function whose status is tested.
+          status=0
+          for framework in net10.0 net11.0; do
+            smoke "$framework"
+            result=$?
+            if (( result != 0 )); then
+              status=$result
+              echo "::error::ASP.NET Core sample failed on $framework with exit code $result"
+            fi
           done
-          if [[ "$ready" != true ]]; then cat aspnet-sample.log; exit 1; fi
-          # An unrelated, older demonstration entry must not make a smoke run fail.
-          curl --max-time 5 --fail --silent "$base_url/hybrid" > /dev/null
-          # HybridCache can finish HTTP generation before its background L2 write reaches Redis.
-          # PEXPIRE both observes the entry and expires it atomically, avoiding an EXISTS race.
-          expired=false
-          deadline=$((SECONDS + 15))
-          while (( SECONDS < deadline )); do
-            result=$(timeout 5s docker exec "$REDIS_CONTAINER" redis-cli PEXPIRE respire:ci:aspnet:cache:hybrid-time 1000)
-            if [[ "$result" == 1 ]]; then expired=true; break; fi
-            sleep 0.1
-          done
-          if [[ "$expired" != true ]]; then echo 'HybridCache entry did not reach Redis within 15 seconds.'; cat aspnet-sample.log; exit 1; fi
-          pwsh -NoProfile -File samples/Respire.Samples.AspNetCore/Smoke.ps1 -BaseUrl "$base_url"
-          pwsh -NoProfile -File samples/Respire.Samples.AspNetCore/Smoke.ps1 -BaseUrl "$base_url"
-          # Each smoke waits six seconds for L1 expiry; the console metric exporter runs every second.
-          grep -q 'Metric Name: db.client.operation.duration' aspnet-sample.log
-          grep -q 'Activity.DisplayName:' aspnet-sample.log
+          exit "$status"
+
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: aspnet-sample-${{ matrix.framework }}
-          path: aspnet-sample.log
+          name: sample-smoke
+          path: |
+            ${{ runner.temp }}/observability
+            TestResults/aspire
+            aspnet-sample-*.log
 
-  # The net11.0 suite runs as parallel jobs; "Build and Test (net11.0)" below gates on all of them.
+  # The net11.0 suite runs as parallel jobs; `CI Passed` gates on each of them.
   net11-unit:
     name: Unit Tests (net11.0, ${{ matrix.shard.name }})
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
@@ -726,14 +768,14 @@ jobs:
           path: '**/TestResults/**/*-report.html'
           retention-days: 14
 
-  build-and-test-net11:
-    # Passes only when every net11.0 job passed, and on main merges their coverage into
-    # one report. `CI Passed` (the required check) needs this job.
-    name: Build and Test (net11.0)
+  coverage:
+    # Merges the net11.0 coverage into one report on main and manual runs. Pull requests collect
+    # no coverage, so this job does not run for them: `CI Passed` gates the test jobs directly.
+    name: Coverage (net11.0)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [net11-unit, net11-integration, net11-components, net11-analyzers, public-api-lifecycle]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+    needs: [net11-unit, net11-integration, net11-components, net11-analyzers]
+    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 
     steps:
       - name: Require every net11.0 job to pass
@@ -745,26 +787,21 @@ jobs:
             if [ "$result" != success ]; then exit 1; fi
           done
 
-      # Pull requests collect no coverage, so the rest of this job runs only on main and manual runs.
       - name: Checkout code
-        if: env.COLLECT_COVERAGE == 'true'
         uses: actions/checkout@v7
 
       - name: Set up .NET
-        if: env.COLLECT_COVERAGE == 'true'
         uses: ./.github/actions/setup-dotnet
         with:
           net10: 'false'
 
       - name: Download coverage
-        if: env.COLLECT_COVERAGE == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: coverage-net11.0-*
           path: TestResults
 
       - name: Generate Code Coverage Report
-        if: env.COLLECT_COVERAGE == 'true'
         run: |
           dotnet tool install -g dotnet-reportgenerator-globaltool
           reportgenerator \
@@ -777,7 +814,6 @@ jobs:
           fi
 
       - name: Upload coverage report
-        if: env.COLLECT_COVERAGE == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: coverage-report
@@ -785,7 +821,6 @@ jobs:
           retention-days: 30
 
       - name: Upload coverage to Codecov
-        if: env.COLLECT_COVERAGE == 'true'
         uses: codecov/codecov-action@v7
         with:
           files: CoverageReport/Cobertura.xml
@@ -845,7 +880,7 @@ jobs:
           retention-days: 14
 
   net10-smoke:
-    name: Smoke Tests (net10.0)
+    name: Smoke Tests and Debug Invariants (net10.0)
     if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -909,50 +944,15 @@ jobs:
           suite aspire-client TUNIT_DISABLE_HTML_REPORTER=true tests Respire.Aspire.Tests --minimum-expected-tests 25
           finish_suites
 
-      - name: Upload net10.0 regression reports
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: net10-regressions
-          path: net10-regressions/
-          retention-days: 14
-
-      - name: Run samples
-        uses: ./.github/actions/run-samples
-        with:
-          framework: net10.0
-
-      - name: Upload TUnit HTML reports
-        uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: tunit-reports-net10.0
-          path: '**/TestResults/*-report.html'
-          retention-days: 14
-
-  net10-debug-invariants:
-    # Debug builds enable the publication guards these suites assert, so they need their own build.
-    name: Debug Invariants (net10.0)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      TUNIT_DISABLE_HTML_REPORTER: 'true'
-
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-
-      - name: Set up .NET
-        uses: ./.github/actions/setup-dotnet
-
-      - name: Build
-        run: dotnet build tests/Respire.Tests -c Debug -f net10.0 $TEST_BUILD_ARGS
-
+      # Debug builds enable the publication guards these suites assert, so they need their own build.
       # Reserved writer invariants, aggregate progress and parser ownership share one process.
       # The minimum is the writer minimum plus the 42 aggregate progress tests.
-      - name: Verify reserved writer invariants, aggregate progress and ownership (net10.0)
+      - name: Verify Debug-build reserved writer invariants, aggregate progress and ownership
+        if: ${{ !cancelled() }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
         run: |
+          dotnet build tests/Respire.Tests -c Debug -f net10.0 $TEST_BUILD_ARGS
           writer="$(cat .github/writer-invariants-filter.txt)"
           dotnet tests/Respire.Tests/bin/Debug/net10.0/Respire.Tests.dll \
             --treenode-filter "${writer%/\*}|(AggregateProgressTransferTests)|(AggregateProgressWireTests)|(AggregatePayloadTests)|(AggregateStorageTests)|(RespParseStateTests)|(RespParserTests)|(ParserContextTests)/*" \
@@ -966,29 +966,32 @@ jobs:
           name: writer-invariants-net10.0
           path: writer-invariants-net10.0/
 
-  build-and-test-net10:
-    # Passes only when every net10.0 job passed; net10.0 is a smoke run, and net11.0 carries
-    # the full suite. `CI Passed` (the required check) needs this job.
-    name: Build and Test (net10.0)
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    needs: [net10-smoke, net10-debug-invariants, public-api-lifecycle]
-    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
+      - name: Upload net10.0 regression reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net10-regressions
+          path: net10-regressions/
+          retention-days: 14
 
-    steps:
-      - name: Require every net10.0 job to pass
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "net10.0 job results: $RESULTS"
-          for result in $RESULTS; do
-            if [ "$result" != success ]; then exit 1; fi
-          done
+      - name: Run samples
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/run-samples
+        with:
+          framework: net10.0
+
+      - name: Upload TUnit HTML reports
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: tunit-reports-net10.0
+          path: '**/TestResults/*-report.html'
+          retention-days: 14
 
   performance-validation:
     name: Performance Validation
     runs-on: ubuntu-latest
-    needs: build-and-test-net11
+    needs: coverage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
 
     steps:
@@ -1065,7 +1068,7 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    needs: [public-api-lifecycle, vector-data, stackexchange-interop, mapper-native-aot, benchmark-policy, repository-tooling, observability-sample, aspire-integration, aspnet-sample, net11-unit, net11-integration, net11-components, net11-analyzers, build-and-test-net11, integration-tests-resp2, net10-smoke, net10-debug-invariants, build-and-test-net10]
+    needs: [native-aot, stackexchange-interop, benchmark-policy, repository-tooling, samples, net11-unit, net11-integration, net11-components, net11-analyzers, integration-tests-resp2, net10-smoke]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
       contents: read
