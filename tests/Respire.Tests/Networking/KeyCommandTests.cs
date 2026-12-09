@@ -63,6 +63,42 @@ public class KeyCommandTests
     }
 
     [Test]
+    public async Task Scan_ResumesWithOpaqueProxyCursorsUntilZero()
+    {
+        // Proxies may encode the backend node in the cursor, so it is not always an integer.
+        await using var server = new FakeRespServer(
+            "*2\r\n$9\r\nnode-a:17\r\n*1\r\n$5\r\nfirst\r\n"u8.ToArray(),
+            "*2\r\n$20\r\n18446744073709551616\r\n*1\r\n$6\r\nsecond\r\n"u8.ToArray(),
+            "*2\r\n$1\r\n0\r\n*1\r\n$5\r\nthird\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var keys = await CollectAsync(client.Keys.ScanAsync(countHint: 5));
+
+        await Assert.That(keys).IsEquivalentTo(new[] { "first", "second", "third" });
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(new[]
+        {
+            "SCAN 0 COUNT 5",
+            "SCAN node-a:17 COUNT 5",
+            "SCAN 18446744073709551616 COUNT 5",
+        });
+    }
+
+    [Test]
+    [Arguments("*2\r\n$0\r\n\r\n*0\r\n")]
+    [Arguments("*2\r\n$-1\r\n*0\r\n")]
+    [Arguments("*2\r\n:5\r\n*0\r\n")]
+    [Arguments("*2\r\n$1\r\n5\r\n$1\r\nx\r\n")]
+    [Arguments("*1\r\n$1\r\n0\r\n")]
+    public async Task Scan_RejectsMissingCursorOrKeyArray(string reply)
+    {
+        await using var server = new FakeRespServer(Encoding.UTF8.GetBytes(reply));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await Assert.That(async () => await CollectAsync(client.Keys.ScanAsync()))
+            .Throws<RespireProtocolException>();
+    }
+
+    [Test]
     public async Task Scan_RejectsInvalidHintsAndTypesBeforeSending()
     {
         await using var server = new FakeRespServer();
