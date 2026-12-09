@@ -73,6 +73,49 @@ public class StandaloneReadOnlyReplacementTests
     }
 
     [Test]
+    public async Task ReplicaThatRefusesRoleIsReplacedAtMostOncePerBackoff()
+    {
+        var clock = new ManualClock();
+        // Every socket reaches a replica whose ACL denies ROLE, so each replacement is accepted
+        // and its first write answers READONLY again.
+        await using var server = new FakeRespServer(16, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "SET key value" => ReadOnlyError,
+                "ROLE" => "-NOPERM this user has no permissions to run the 'role' command\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        await using var multiplexer = await CreateMultiplexer(server, clock);
+
+        await WriteRejectedAsync(multiplexer.GetConnection());
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+        var first = multiplexer.ReadOnlyReplacement;
+        var replacement = multiplexer.GetConnection();
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(1);
+
+        // Inside the one-second backoff, the replacement's own READONLY starts no connection.
+        clock.Advance(TimeSpan.FromMilliseconds(999));
+        await WriteRejectedAsync(replacement);
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsSameReferenceAs(first);
+        await Assert.That(multiplexer.GetConnection()).IsSameReferenceAs(replacement);
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await WriteRejectedAsync(replacement);
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+        var second = multiplexer.ReadOnlyReplacement;
+        await Assert.That((object?)second).IsNotSameReferenceAs(first);
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(2);
+
+        // The next wait doubles to two seconds.
+        clock.Advance(TimeSpan.FromMilliseconds(1999));
+        await WriteRejectedAsync(multiplexer.GetConnection());
+        await Assert.That((object?)multiplexer.ReadOnlyReplacement).IsSameReferenceAs(second);
+        await Assert.That(server.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task OneReadOnlyReplyReplacesEverySocketThatReachesTheDemotedPrimary()
     {
         await using var server = FailoverServer(promotedRole: "master", demotedConnections: 3);

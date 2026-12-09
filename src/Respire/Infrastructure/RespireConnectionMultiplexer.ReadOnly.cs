@@ -12,7 +12,9 @@ internal sealed partial class RespireConnectionMultiplexer
     private static readonly TimeSpan InitialReadOnlyReplacementBackoff = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan MaximumReadOnlyReplacementBackoff = TimeSpan.FromSeconds(30);
 
-    // Lifecycle-gated. A rejected attempt doubles it; a published replacement resets it.
+    // Lifecycle-gated. Every attempt doubles it, whether it replaced or kept the
+    // socket, so an endpoint that keeps answering READONLY after a replacement (a replica that
+    // refuses ROLE, or a flapping failover) cannot cause reconnect churn. A quiet period resets it.
     private TimeSpan _readOnlyReplacementBackoff = InitialReadOnlyReplacementBackoff;
     private long _readOnlyReplacementNotBefore = long.MinValue;
     private Task? _readOnlyReplacement;
@@ -40,8 +42,12 @@ internal sealed partial class RespireConnectionMultiplexer
     internal void ObserveReadOnlyReply(RespireConnection connection)
     {
         var current = Volatile.Read(ref _readOnlyReplacement);
+        var slot = connection.MultiplexerSlot;
+        var connections = _connections;
 
+        // A late reply on a socket that was already replaced starts no work.
         if (!IsOperational || current is { IsCompleted: false }
+            || (uint)slot >= (uint)connections.Length || !ReferenceEquals(connection, Volatile.Read(ref connections[slot]))
             || _options.ConnectionLifetimeTimeProvider.GetTimestamp() < Volatile.Read(ref _readOnlyReplacementNotBefore))
         {
             return;
@@ -95,10 +101,15 @@ internal sealed partial class RespireConnectionMultiplexer
                 }
             }
 
-            if (result == ReadOnlyReplacementResult.Rejected)
+            if (result != ReadOnlyReplacementResult.Skipped)
             {
-                // One deferral per burst, however many sockets were rejected.
-                DeferReadOnlyReplacement(endpoint, error);
+                // One backoff step per attempt, however many sockets it covered.
+                var delay = ScheduleNextReadOnlyReplacement();
+
+                if (result == ReadOnlyReplacementResult.Rejected)
+                {
+                    _logger?.ReadOnlyReplacementDeferred(endpoint.Host, endpoint.Port, delay, error);
+                }
             }
         }
         catch (Exception error)
@@ -179,7 +190,6 @@ internal sealed partial class RespireConnectionMultiplexer
                 {
                     cacheEvictions = PublishReplacementLocked(slot, original, replacement);
                     published = true;
-                    _readOnlyReplacementBackoff = InitialReadOnlyReplacementBackoff;
                 }
             }
 
@@ -217,27 +227,27 @@ internal sealed partial class RespireConnectionMultiplexer
         return role.IsError || SentinelRouter.Generation.IsPrimary(in role);
     }
 
-    private void DeferReadOnlyReplacement(ActiveEndpoint endpoint, Exception? error)
+    // Sets the earliest time of the next attempt and returns the wait. The backoff and its
+    // deadline change together under the gate.
+    private TimeSpan ScheduleNextReadOnlyReplacement()
     {
         var clock = _options.ConnectionLifetimeTimeProvider;
-        TimeSpan delay;
 
         lock (_lifecycleGate)
         {
             var now = clock.GetTimestamp();
             var previous = Volatile.Read(ref _readOnlyReplacementNotBefore);
-            // A demotion long after the last rejected attempt starts again at the shortest delay.
+            // A demotion long after the last attempt's wait ended starts again at the shortest delay.
             if (previous != long.MinValue && clock.GetElapsedTime(previous, now) > MaximumReadOnlyReplacementBackoff)
             {
                 _readOnlyReplacementBackoff = InitialReadOnlyReplacementBackoff;
             }
 
-            delay = _readOnlyReplacementBackoff;
+            var delay = _readOnlyReplacementBackoff;
             var next = delay + delay;
             _readOnlyReplacementBackoff = next < MaximumReadOnlyReplacementBackoff ? next : MaximumReadOnlyReplacementBackoff;
             Volatile.Write(ref _readOnlyReplacementNotBefore, now + (long)(delay.TotalSeconds * clock.TimestampFrequency));
+            return delay;
         }
-
-        _logger?.ReadOnlyReplacementDeferred(endpoint.Host, endpoint.Port, delay, error);
     }
 }

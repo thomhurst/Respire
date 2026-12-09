@@ -547,9 +547,12 @@ A standalone client treats a `READONLY` reply as a sign that its socket reached 
    other socket opened before the failover is replaced the same way, because each still reaches
    the demoted primary. Commands already sent on an old socket finish there.
 3. If the new connection still reaches a replica, or it cannot connect, the client keeps the old
-   socket, which still serves reads. It waits before it tries again after the next `READONLY`
-   reply. The wait starts at one second and doubles after each failed attempt, up to 30 seconds.
-   `READONLY` replies on other sockets while an attempt runs join that attempt.
+   socket, which still serves reads.
+
+After each attempt, whether it replaced sockets or kept them, the client waits before it tries
+again after the next `READONLY` reply. The wait starts at one second, doubles after each attempt
+up to 30 seconds, and returns to one second after 30 seconds without an attempt. `READONLY`
+replies on other sockets while an attempt runs join that attempt.
 
 The `READONLY` reply that started the replacement still reaches the caller. With a
 [retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
@@ -567,7 +570,10 @@ Limitations:
   are updated, writes keep failing and each attempt only logs `ReadOnlyReplacementDeferred`.
 - A standalone client pointed at a replica on purpose gets `READONLY` for every write. It opens
   at most one extra connection per backoff interval to check `ROLE`; while writes keep failing,
-  that interval grows to 30 seconds.
+  that interval grows to 30 seconds. If the replica refuses `ROLE`, the client replaces its socket
+  at the same bounded rate.
+- A second failover that follows a replacement within the current wait is handled only once the
+  wait ends; until then writes fail with `READONLY`.
 - Dedicated connections (blocking commands, transactions and uploads) are not replaced, and a
   watched transaction is never retried. Pub/sub connections receive no `READONLY` replies.
 - Sentinel and Cluster clients use their own discovery instead: see [Redis Sentinel](#redis-sentinel)
