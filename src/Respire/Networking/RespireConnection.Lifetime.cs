@@ -5,6 +5,18 @@ namespace Respire.Networking;
 internal sealed partial class RespireConnection
 {
     private TimeProvider? _connectionLifetimeClock;
+    private Task? _readOnlyReplacement;
+
+    /// <summary>The replacement started after this socket answered <c>READONLY</c>, if any.</summary>
+    internal Task? ReadOnlyReplacement => Volatile.Read(ref _readOnlyReplacement);
+
+    /// <summary>Claims this socket for one replacement at a time; a finished attempt can be repeated.</summary>
+    internal bool TryBeginReadOnlyReplacement(Task replacement)
+    {
+        var current = Volatile.Read(ref _readOnlyReplacement);
+        return current is not { IsCompleted: false }
+            && ReferenceEquals(Interlocked.CompareExchange(ref _readOnlyReplacement, replacement, current), current);
+    }
 
     internal long? LifetimeExpiresAt
     {

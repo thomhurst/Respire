@@ -182,8 +182,13 @@ internal sealed class ClientCore : IAsyncDisposable
             CredentialCacheInvalidation = clientCache is null ? null : clientCache.FlushForContinuityLossWithoutMetrics,
             CredentialCacheRetirementFence = clientCache is null ? null : clientCache.FlushForMovingRetirementFence,
         };
+        // Cluster and Sentinel route around a demoted primary themselves.
+        var standalonePrimary = connectionOptions with
+        {
+            ReplaceOnReadOnlyReply = !options.UseCluster && string.IsNullOrWhiteSpace(options.SentinelPrimaryName),
+        };
         _multiplexer = RespireConnectionMultiplexer.Create(
-            endpoint.Host, endpoint.Port, options.Connections, connectionOptions, Logger);
+            endpoint.Host, endpoint.Port, options.Connections, standalonePrimary, Logger);
         ReadRouter = new ReadEndpointRouter(this);
         Circuits = options.CircuitBreaker is { } circuitOptions
             ? new(circuitOptions, () => Multiplexer.ActiveConnectionEndpoint,

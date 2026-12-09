@@ -191,6 +191,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private int _responseTimeoutSuppressions;
     private Exception? _abortReason;
     private readonly IConnectionGeneration? _generation;
+    private readonly bool _replaceOnReadOnlyReply;
     private BulkStreamPendingResponseSource? _activeBulkStreamSource;
     private long _activeBulkStreamPosition = -1;
 
@@ -403,6 +404,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             host, port, OperationMetricNamespace, _networkPeerAddress, _networkPeerPort);
         _logger = logger;
         _generation = options.Generation;
+        _replaceOnReadOnlyReply = options.ReplaceOnReadOnlyReply;
         _cacheMutationAdmission = options.CacheMutationAdmission;
         _pushHandler = options.PushHandler;
         _subscriptionPushFilter = options.SubscriptionPushFilter;
@@ -4269,6 +4271,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         // full-ring waiter must observe retirement at admission, not enqueue onto the old primary.
         _generation?.ObserveResponse(this, discardedOperation ?? source.CommandName, in value);
 
+        if (_replaceOnReadOnlyReply && ReadOnlyReplies.Indicates(discardedOperation ?? source.CommandName, in value))
+        {
+            // Queue the replacement before the caller sees the reply, so a retry can wait for it.
+            Multiplexer?.ObserveReadOnlyReply(this);
+        }
+
         MarkReplyReceived();
 
         if (_maintenanceStatus == MaintenanceNegotiating)
@@ -5472,6 +5480,15 @@ internal sealed record RespireConnectionOptions
     public static readonly RespireConnectionOptions Default = new();
 
     internal IConnectionGeneration? Generation
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Replaces a multiplexed socket that answers <c>READONLY</c>, for standalone primaries whose
+    /// address can move to another server after a failover.
+    /// </summary>
+    internal bool ReplaceOnReadOnlyReply
     {
         get; init;
     }

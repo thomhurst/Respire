@@ -190,16 +190,8 @@ internal sealed partial class RespireConnectionMultiplexer
 
                     if (replacement.IsAcceptingCommands)
                     {
-                        lock (_moving.Gate)
-                        {
-                            cacheEvictions = _options.CredentialCacheInvalidation?.Invoke();
-                            replacement.MultiplexerSlot = slot;
-                            replacement.MovingPublicationGeneration = Interlocked.Increment(ref _movingPublicationGenerations[slot]);
-                            replacement.Multiplexer = this;
-                            (_lifetimeDrains ??= []).Add(original);
-                            Volatile.Write(ref _connections[slot], replacement);
-                            published = true;
-                        }
+                        cacheEvictions = PublishReplacementLocked(slot, original, replacement);
+                        published = true;
                     }
                 }
 
@@ -212,20 +204,10 @@ internal sealed partial class RespireConnectionMultiplexer
                     retryCap = await DelayLifetimeRetryAsync(original, retryCap).ConfigureAwait(false);
                     continue;
                 }
-                // Retire uses the write gate: a caller holding the old selection either has
-                // already accepted its frame or is rerouted by the existing retired-socket path.
+
                 original.RecordConnectionRecycle();
-                drain = original.RetireAsync();
-                ObservePublishedConnection(slot, replacement);
+                drain = CompleteReplacementPublication(slot, original, replacement, cacheEvictions);
                 replacement = null;
-                // Fence cache fills that overlapped publication, as with maintenance handoffs.
-                _options.CredentialCacheRetirementFence?.Invoke();
-
-                if (cacheEvictions is { } removed)
-                {
-                    ClientSideCacheCoordinator.PublishContinuityFlushMetrics(removed);
-                }
-
                 return;
             }
         }
@@ -235,34 +217,75 @@ internal sealed partial class RespireConnectionMultiplexer
             // Never leak a fire-and-forget failure or make diagnostic observers part of ownership.
             RespireTelemetry.RecordError(error, internallyHandled: true);
         }
+        finally { await FinishReplacementAsync(original, published ? null : replacement, published, drain).ConfigureAwait(false); }
+    }
+
+    /// <summary>
+    /// Publishes a validated replacement in the original's slot. The caller holds the lifecycle
+    /// gate and has checked that both sockets accept commands and the original is still current.
+    /// </summary>
+    private int? PublishReplacementLocked(int slot, RespireConnection original, RespireConnection replacement)
+    {
+        lock (_moving.Gate)
+        {
+            var cacheEvictions = _options.CredentialCacheInvalidation?.Invoke();
+            replacement.MultiplexerSlot = slot;
+            replacement.MovingPublicationGeneration = Interlocked.Increment(ref _movingPublicationGenerations[slot]);
+            replacement.Multiplexer = this;
+            (_lifetimeDrains ??= []).Add(original);
+            Volatile.Write(ref _connections[slot], replacement);
+            return cacheEvictions;
+        }
+    }
+
+    private Task CompleteReplacementPublication(int slot, RespireConnection original, RespireConnection replacement, int? cacheEvictions)
+    {
+        // Retire uses the write gate: a caller holding the old selection either has
+        // already accepted its frame or is rerouted by the existing retired-socket path.
+        var drain = original.RetireAsync();
+        ObservePublishedConnection(slot, replacement);
+        // Fence cache fills that overlapped publication, as with maintenance handoffs.
+        _options.CredentialCacheRetirementFence?.Invoke();
+
+        if (cacheEvictions is { } removed)
+        {
+            ClientSideCacheCoordinator.PublishContinuityFlushMetrics(removed);
+        }
+
+        return drain;
+    }
+
+    /// <summary>
+    /// Disposes an unpublished replacement or drains a replaced original, then releases the
+    /// reconnect ownership the worker took before it started.
+    /// </summary>
+    private async Task FinishReplacementAsync(RespireConnection original, RespireConnection? unpublished, bool published, Task? drain)
+    {
+        try
+        {
+            if (unpublished is not null)
+            {
+                await unpublished.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (published)
+            {
+                await DrainRecycledConnectionAsync(original, drain ?? original.RetireAsync()).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error)
+        {
+            RespireTelemetry.RecordError(error, internallyHandled: true);
+        }
         finally
         {
-            try
+            lock (_lifecycleGate)
             {
-                if (!published && replacement is not null)
-                {
-                    await replacement.DisposeAsync().ConfigureAwait(false);
-                }
+                _lifetimeDrains?.Remove(original);
 
-                if (published)
+                if (--_activeReconnects == 0)
                 {
-                    await DrainRecycledConnectionAsync(original, drain ?? original.RetireAsync()).ConfigureAwait(false);
-                }
-            }
-            catch (Exception error)
-            {
-                RespireTelemetry.RecordError(error, internallyHandled: true);
-            }
-            finally
-            {
-                lock (_lifecycleGate)
-                {
-                    _lifetimeDrains?.Remove(original);
-
-                    if (--_activeReconnects == 0)
-                    {
-                        _reconnectsDrained?.TrySetResult();
-                    }
+                    _reconnectsDrained?.TrySetResult();
                 }
             }
         }

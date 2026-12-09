@@ -22,6 +22,15 @@ public sealed partial class RespireClient
             && !CursorCommandMetadata.IsServerCursorContinuation(in command)
             && command.RetryCategory != RespireCommandRetryCategory.Never;
 
+    /// <summary>
+    /// A standalone socket that answers <c>READONLY</c> starts its replacement before the reply
+    /// completes. Wait for it so the retry selects the new socket rather than the demoted one.
+    /// </summary>
+    private static Task WaitForReadOnlyReplacementAsync(Exception error, RespireConnection? connection, CancellationToken token)
+        => error is RespireServerException { Code: RespireErrorCodes.ReadOnly }
+            && connection?.ReadOnlyReplacement is { IsCompleted: false } replacement
+                ? replacement.WaitAsync(token) : Task.CompletedTask;
+
     // This method starts synchronously: caller memory is copied before any asynchronous selection.
     // The original command retains admission callbacks and its logical fence; only serialization
     // uses the snapshot. Each transport source still retains its own fence until FIFO retirement.
@@ -209,6 +218,7 @@ public sealed partial class RespireClient
                         await Task.Delay(delay, token).ConfigureAwait(false);
                     }
 
+                    await WaitForReadOnlyReplacementAsync(error, connection, token).ConfigureAwait(false);
                     ThrowIfRetryStopped(operation, token, deadline);
                     state.AcceptedAttempt = false;
                 }
@@ -524,6 +534,7 @@ public sealed partial class RespireClient
                         await Task.Delay(delay, token).ConfigureAwait(false);
                     }
 
+                    await WaitForReadOnlyReplacementAsync(error, connection, token).ConfigureAwait(false);
                     ThrowIfRetryStopped(operation, token, deadline);
                     state.AcceptedAttempt = false;
                 }
