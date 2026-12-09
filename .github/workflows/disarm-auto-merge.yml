@@ -30,7 +30,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
+          # Runs can finish out of order. A run for an older push must not turn off auto-merge
+          # that was armed for a newer, reviewed head; the newer push has its own run. When the
+          # head cannot be read, disarm anyway.
+          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || head=
+          if [ -n "$head" ] && [ "$head" != "$EVENT_HEAD" ]; then
+            echo "::notice::Head moved to $head after this push; its own run handles auto-merge."
+            exit 0
+          fi
+
           # The event is a snapshot: auto-merge may already be off, for example after a second
           # push. Fail only when it is still on, or when its state cannot be read.
           if ! gh pr merge "$PR" --disable-auto; then
