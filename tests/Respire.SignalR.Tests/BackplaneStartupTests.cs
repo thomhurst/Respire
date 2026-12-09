@@ -17,19 +17,17 @@ public partial class BackplaneStartupTests(RedisTestContainer fixture)
         var starting = BackplaneHost.StartAsync(fixture.ConnectionString, Guid.NewGuid().ToString("N") + ":", true, false,
             connectMicrosoft: gate.ConnectAsync);
 
-        try
-        {
-            // The manager has stored its connection but not its subscriber: a client arriving now would fail.
-            await gate.Entered.WaitAsync(TimeSpan.FromSeconds(30));
-            await Task.WhenAny(starting, Task.Delay(TimeSpan.FromMilliseconds(500)));
-            await Assert.That(starting.IsCompleted).IsFalse();
-        }
-        finally
-        {
-            gate.Open();
-        }
+        // The manager has stored its connection but not its subscriber: a client arriving now would fail.
+        // Nothing here throws before the gate opens, so the host is always awaited and disposed below.
+        var entered = await Task.WhenAny(gate.Entered, Task.Delay(TimeSpan.FromSeconds(30))) == gate.Entered;
+        await Task.WhenAny(starting, Task.Delay(TimeSpan.FromMilliseconds(500)));
+        var completedBeforeSubscriber = starting.IsCompleted;
+        gate.Open();
 
         await using var host = await starting;
+        await Assert.That(entered).IsTrue();
+        await Assert.That(completedBeforeSubscriber).IsFalse();
+
         await using var peer = await host.ConnectAsync("user", false);
         await host.Manager.SendAllAsync("message", ["started"]);
         await peer.ExpectAsync("started");
