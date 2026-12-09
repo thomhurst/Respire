@@ -157,7 +157,7 @@ public class AvailabilityZoneRoutingTests
             using var reply = mode switch
             {
                 4 => await selected.SendValidatedPrefixedAsync(caching, command, preferredZone: "local"),
-                5 => await ClusterRouter.SendTrackedAskingAsync(selected, command, default, preferredZone: "local"),
+                5 => await ClusterRouter.SendAskingAsync(selected, command, default, preferredZone: "local"),
                 _ => await client.SendOnConnectionAsync("GET", selected, command, default, sendAsking: mode == 1),
             };
             return reply.AsString();

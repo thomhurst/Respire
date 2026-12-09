@@ -17,18 +17,11 @@ public sealed partial class RespireClient
     {
         var preferredZone = GetTransportReadZone(in command);
 
-        if (ShouldSkipTracking(operation, in command) && connection.ClientTrackingEnabled)
+        // CLIENT CACHING would clear the ASKING flag, so an ASK resend sends ASKING alone.
+        // The target may then track this uncached read, which only costs a spare invalidation.
+        if (!sendAsking && ShouldSkipTracking(operation, in command) && connection.ClientTrackingEnabled)
         {
             var caching = new ClientCachingCommand(optOut: true);
-
-            if (sendAsking)
-            {
-                var asking = new ProtocolCommand<Cmd>(new Cmd(new Verb(-1, "ASKING")));
-                return connection.SendPrefixedBulkStreamAsync(
-                    in asking, in caching, in command, cancellationToken, operation, onFrameCompleted,
-                    preferredZone, observation, pinToConnection, commandDeadline);
-            }
-
             return connection.SendPrefixedBulkStreamAsync(
                 in caching, in command, cancellationToken, operation, onFrameCompleted,
                 preferredZone, observation, pinToConnection, commandDeadline);

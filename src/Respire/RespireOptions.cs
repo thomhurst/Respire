@@ -1141,12 +1141,9 @@ public sealed record RespireOptions
         if (ClientSideCache is { } cache)
         {
             int requiredInflightCommands = GetMinimumTrackingInflightCommands(cache.TrackingMode);
-            var requirement = requiredInflightCommands switch
-            {
-                3 => "must be at least three for OPTIN/OPTOUT caching with Cluster ASK redirects",
-                2 => "must be at least two for OPTIN/OPTOUT caching or Cluster ASK redirects",
-                _ => "must be at least one",
-            };
+            var requirement = requiredInflightCommands == 2
+                ? "must be at least two for OPTIN/OPTOUT caching or Cluster ASK redirects"
+                : "must be at least one";
             Require(
                 MaxInflightCommands >= requiredInflightCommands,
                 nameof(MaxInflightCommands),
@@ -1223,10 +1220,10 @@ public sealed record RespireOptions
 
     internal int GetMinimumTrackingInflightCommands(RespireClientTrackingMode trackingMode)
     {
-        // Reserve one slot for the read, plus ASKING in Cluster and CACHING for OPTIN/OPTOUT.
-        int redirectSlots = UseCluster ? 1 : 0;
-        int trackingSlots = trackingMode == RespireClientTrackingMode.Broadcast ? 0 : 1;
-        return 1 + redirectSlots + trackingSlots;
+        // Reserve one slot for the read, plus one prefix: ASKING in Cluster or CACHING for
+        // OPTIN/OPTOUT. An ASK resend never carries CACHING, because CACHING clears ASKING.
+        var needsPrefix = UseCluster || trackingMode != RespireClientTrackingMode.Broadcast;
+        return needsPrefix ? 2 : 1;
     }
 
     private void ValidateEndpoint(RespireEndpoint endpoint, string optionName)

@@ -1775,28 +1775,6 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         return reply;
     }
 
-    internal static ValueTask<Respire.Protocol.RespValue> SendTrackedAskingAsync<TCommand>(
-        RespireConnection connection,
-        in TCommand command,
-        CancellationToken cancellationToken,
-        string commandName = "(command)", string? preferredZone = null,
-        RespireTelemetry.ErrorObservation observation = default,
-        bool pinToConnection = false, CommandDeadline commandDeadline = default, bool optOut = false)
-        where TCommand : struct, Respire.Protocol.IRespCommand
-    {
-        if (command is StreamedSetCommand)
-        {
-            // Streamed SET is a write; CLIENT CACHING only applies to a subsequent read.
-            return SendAskingAsync(connection, in command, cancellationToken, commandName,
-                commandDeadline, pinToConnection: pinToConnection, observation: observation);
-        }
-
-        var caching = new ClientCachingCommand(optOut);
-        return connection.SendValidatedPrefixedAsync(
-            in Asking, in caching, in command, cancellationToken, commandName, preferredZone, observation,
-            pinToConnection, commandDeadline);
-    }
-
     internal static ValueTask<Stream?> SendAskingBulkStreamAsync<TCommand>(
         RespireConnection connection,
         in TCommand command,
