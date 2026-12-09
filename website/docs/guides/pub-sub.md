@@ -150,8 +150,8 @@ Recovery:
 
 - Sharded subscriptions share one recovery episode and attempt budget, separate from regular and pattern subscriptions.
 - Every affected primary stays unhealthy until the episode ends. Success clears them all; exhaustion marks them disconnected.
-- New sharded subscriptions fail while an episode is active, even for healthy primaries, with or without a `ReconnectPolicy`. Subscribe again after recovery. Existing subscriptions keep their buffers and routes.
-- With a null policy, recovery retries forever: an immediate attempt, then exponential waits from 250 ms, capped at five seconds. New subscriptions keep failing promptly during a long outage. Set `ReconnectPolicy.MaxAttempts` to bound recovery.
+- New sharded subscriptions wait while an episode is active, even for healthy primaries, with or without a `ReconnectPolicy`. The wait is bounded by the caller's token and by `CommandTimeout` (or `ConnectTimeout`), after which the subscription fails with `RespireConnectionException`. Existing subscriptions keep their buffers and routes.
+- With a null policy, recovery retries forever: an immediate attempt, then exponential waits from 250 ms, capped at five seconds. During a long outage, new subscriptions fail once their wait runs out. Set `ReconnectPolicy.MaxAttempts` to bound recovery.
 - Exhaustion completes all sharded subscriptions with `ReconnectExhausted`. Regular subscriptions keep working. Recreate the client to create sharded subscriptions again.
 
 Keyspace notifications in Cluster use their own connections and recovery; see [Keyspace notifications](keyspace-notifications.md#redis-cluster).
@@ -174,7 +174,8 @@ Subscriptions resubscribe after reconnection. `RespireOptions.ReconnectPolicy` c
 
 - The budget resets only after all live routes are acknowledged.
 - Exhaustion ends live subscriptions; recreate the client to subscribe again.
-- New subscriptions during configured recovery fail instead of skipping its delay.
+- New subscriptions during configured recovery wait for it to end instead of skipping its delay, bounded by the caller's token and `CommandTimeout`.
+- `RespireOptions.RetryPolicy` retries a failed initial subscription; see [subscription retries](command-retries.md#subscriptions).
 - With no policy (default `null`): an immediate attempt, then exponential waits from 250 ms, capped at five seconds.
 
 See [connection recovery](reconnect-policy.md#pubsub-reconnection-and-resubscription) for attempts, cancellation, events, and telemetry.

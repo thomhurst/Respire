@@ -118,25 +118,95 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
     internal RespireCommandHook? CommandHook => core.Options.CommandHook;
 
-    internal async ValueTask<RespireSubscription> SubscribeUnhookedAsync(
+    internal ValueTask<RespireSubscription> SubscribeUnhookedAsync(
         RespireSubscriptionKind kind,
         RespireChannel[] names,
         RespireSubscriptionOptions options,
         CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation)
     {
-        var subscription = CreateSubscription(kind, names, options);
-
-        if (IsClusterSharded(kind))
+        if (core.CommandRetries is not { IsEnabled: true } policy)
         {
-            await ActivateShardedAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
-        }
-        else
-        {
-            await ActivateAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+            return SubscribeOnceAsync(kind, names, options, cancellationToken, observation);
         }
 
-        return subscription;
+        // A failed activation removes its routes and cleans up uncertain channels, so the whole
+        // subscription can be repeated. Each control command keeps its own timeout; the caller's
+        // token bounds every attempt and backoff.
+        return LogicalCommandRetry.RunAsync(
+            policy,
+            SubscribeOperation(kind),
+            RespireCommandRetryCategory.Connection,
+            commandTimeout: null,
+            (Hub: this, Kind: kind, Names: names, Options: options, Observation: observation),
+            static (state, attempt) => state.Hub.SubscribeOnceAsync(
+                state.Kind, state.Names, state.Options, attempt.Token, state.Observation),
+            observation,
+            cancellationToken);
+    }
+
+    // One RetryPolicy attempt. Waiting for an active recovery episode does not spend an attempt.
+    private async ValueTask<RespireSubscription> SubscribeOnceAsync(
+        RespireSubscriptionKind kind,
+        RespireChannel[] names,
+        RespireSubscriptionOptions options,
+        CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+    {
+        var waitStarted = 0L;
+
+        while (true)
+        {
+            var subscription = CreateSubscription(kind, names, options);
+
+            try
+            {
+                if (IsClusterSharded(kind))
+                {
+                    await ActivateShardedAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+                }
+                else
+                {
+                    await ActivateAsync(subscription, cancellationToken, observation).ConfigureAwait(false);
+                }
+
+                return subscription;
+            }
+            catch (PubSubRecoveryPendingException pending)
+            {
+                if (waitStarted == 0)
+                {
+                    waitStarted = TimeProvider.System.GetTimestamp();
+                }
+
+                await WaitForRecoveryAsync(pending, waitStarted, cancellationToken).ConfigureAwait(false);
+                ObjectDisposedException.ThrowIf(_disposed, this);
+            }
+        }
+    }
+
+    // Recovery owns the connection until its episode ends, so a new subscription waits here, outside the
+    // control gate. One wait budget covers back-to-back episodes. The episode's result decides the next
+    // activation: a restored connection accepts it, and an exhausted episode rejects it.
+    private async ValueTask WaitForRecoveryAsync(
+        PubSubRecoveryPendingException pending, long waitStarted, CancellationToken cancellationToken)
+    {
+        var remaining = (core.Options.CommandTimeout ?? core.Options.ConnectTimeout)
+            - TimeProvider.System.GetElapsedTime(waitStarted);
+
+        if (remaining <= TimeSpan.Zero)
+        {
+            throw new RespireConnectionException(pending.Message);
+        }
+
+        try
+        {
+            await pending.Recovery.WaitAsync(remaining, cancellationToken).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            throw new RespireConnectionException(pending.Message);
+        }
     }
 
     /// <summary>

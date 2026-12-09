@@ -195,7 +195,7 @@ lets borrowed operations finish, disposal aborts them.
 
 - **Null policy**: an immediate replacement attempt, then on failure 250 ms exponential waits capped at five seconds.
 - **With a policy**: the first replacement waits `InitialDelay`. Each failed connection or resubscription uses one attempt from the same episode.
-- Initial subscription setup is a single attempt bounded by the caller's cancellation.
+- Initial subscription setup uses `RetryPolicy`, not `ReconnectPolicy`. Without a `RetryPolicy` it is a single attempt bounded by the caller's cancellation. See [subscription retries](command-retries.md#subscriptions).
 - Successful resubscription of every registered route resets the count. A socket that connects but fails while resubscribing does not.
 - In Cluster mode, sharded subscriptions recover separately from channel and pattern subscriptions. Exhausting one leaves the other usable.
 
@@ -204,9 +204,11 @@ Redis cannot replay messages missed during an interruption. Gap markers stay ord
 messages received after each route's acknowledgement.
 :::
 
-While recovery is active, new subscriptions fail with `RespireConnectionException`. Retry after
-a lifecycle event with `ReconnectSource = PubSub` and `SourceState = Connected`. You can remove
-subscriptions during backoff.
+While recovery is active, a new subscription waits for the episode to end, then subscribes on
+the restored connection. The wait is bounded by the caller's cancellation token and by
+`CommandTimeout` (or `ConnectTimeout` when `CommandTimeout` is null). When the wait runs out,
+the subscription fails with `RespireConnectionException`; with a `RetryPolicy` that selects
+connection loss, it waits again on the next attempt. You can remove subscriptions during backoff.
 
 When the limit is exhausted:
 

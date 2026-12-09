@@ -586,13 +586,25 @@ public class PubSubReconnectPolicyTests
             var timer = await clock.Created.Task.WaitAsync(deadline.Token);
             await Assert.That(timer.DueTime).IsEqualTo(TimeSpan.FromMilliseconds(500));
             await removed.DisposeAsync();
-            await Assert.That(async () => await Subscribe("new")).ThrowsExactly<RespireConnectionException>();
+            server.ReplyOverride = (_, command) => command == "SUBSCRIBE new"
+                ? "*3\r\n$9\r\nsubscribe\r\n$3\r\nnew\r\n:2\r\n"u8.ToArray()
+                : null;
+            // A subscription started during recovery waits for the episode instead of failing
+            // or sending before the configured backoff.
+            var added = Subscribe("new").AsTask();
+            await Task.Delay(50, deadline.Token);
+            await Assert.That(added.IsCompleted).IsFalse();
             await Assert.That(server.CommandsSeen).IsEqualTo(3);
             await Assert.That(recovered.Task.IsCompleted).IsFalse();
             timer.Fire();
             await recovered.Task.WaitAsync(deadline.Token);
+            // Hub disposal ends it; the scripted server does not confirm unsubscribes.
+            var subscribed = await added.WaitAsync(deadline.Token);
+            await Assert.That(subscribed.IsDisposed).IsFalse();
             await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE ch")).IsEqualTo(3);
-            await Assert.That(server.ReceivedCommands.Contains("SUBSCRIBE new")).IsFalse();
+            await Assert.That(server.ReceivedCommands.Count(command => command == "SUBSCRIBE new")).IsEqualTo(1);
+            await Assert.That(server.ReceivedCommands.ToList().IndexOf("SUBSCRIBE new"))
+                .IsGreaterThan(server.ReceivedCommands.ToList().LastIndexOf("SUBSCRIBE ch"));
             await Assert.That(await removed.Completion).IsEqualTo(RespireSubscriptionEndReason.Disposed);
             await Assert.That(retained.IsDisposed).IsFalse();
         }

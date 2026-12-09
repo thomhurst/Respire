@@ -100,7 +100,9 @@ internal sealed partial class SubscriptionHub
 
             if (_configuredRecoveryPhase == ConfiguredRecoveryPhase.Recovering)
             {
-                throw new RespireConnectionException("Pub/sub recovery is in progress. Subscribe again after recovery completes.");
+                throw new PubSubRecoveryPendingException(
+                    "Pub/sub recovery is in progress. Subscribe again after recovery completes.",
+                    _configuredRecoveryDrained?.Task ?? Task.CompletedTask);
             }
 
             if (_configuredConnection is not { } connection)
