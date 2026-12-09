@@ -153,6 +153,10 @@ Review these before you switch; they can change application behavior.
   reference. In-flight calls on the old deployment are not replayed.
 - **Key scans cover the whole deployment.** `server.KeysAsync` scans one server. `Keys.ScanAsync`
   scans the client's configured database, and every primary in Cluster mode.
+- **TLS revocation checking is off by default.** StackExchange.Redis checks certificate
+  revocation unless `checkCertificateRevocation=false`; Respire uses the .NET default and does not.
+  Add `checkCertificateRevocation=true` or set `TlsOptions.CertificateRevocationCheckMode` to keep
+  the check. See [certificate revocation](./fundamentals/connections#certificate-revocation).
 - **Subscriptions report delivery gaps.** A subscription stream yields `RespireMessageKind.Gap`
   items after a reconnect or buffer overflow. Check `message.Kind` before reading the payload.
 

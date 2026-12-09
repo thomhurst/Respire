@@ -676,6 +676,11 @@ public sealed record RespireOptions
     }
 
     /// <summary>Optional TLS authentication and certificate-validation settings.</summary>
+    /// <remarks>
+    /// Null uses the endpoint host as the TLS target and the .NET defaults, which do not check certificate
+    /// revocation. Set <see cref="SslClientAuthenticationOptions.CertificateRevocationCheckMode"/> to
+    /// <see cref="System.Security.Cryptography.X509Certificates.X509RevocationMode.Online"/> to check it.
+    /// </remarks>
     public SslClientAuthenticationOptions? TlsOptions
     {
         get; init;

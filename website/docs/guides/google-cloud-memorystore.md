@@ -61,7 +61,8 @@ against the downloaded CA; normal certificate identity validation remains enable
 address differs from the certificate identity, set `TlsOptions.TargetHost` to the documented certificate
 name. Keep the CA alive until the client is disposed, and replace the downloaded CA when the service rotates it.
 The example disables revocation lookup for the private CA; it still checks the certificate chain,
-expiry, and endpoint identity. Never use a callback that accepts every server certificate.
+expiry, and endpoint identity. Never use a callback that accepts every server certificate. See
+[TLS](../fundamentals/connections.md#tls) for revocation defaults and private CA trust in general.
 
 The provider requests `https://www.googleapis.com/auth/cloud-platform` and supplies the token as the
 default Redis user's password. It supports Google user, service account, Compute Engine, impersonated,

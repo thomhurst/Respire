@@ -313,6 +313,84 @@ Use `respire.dedicated_pool.size` to observe occupied capacity and
 connections. Capacity waits and connection setup contribute to `db.client.connection.wait_time`.
 See [connection metric semantics](../integrations/observability.md#dedicated-pool-metrics).
 
+## TLS
+
+Enable TLS with `UseTls = true`, a `rediss://` URI, or `ssl=true` in a StackExchange.Redis
+connection string. Set `TlsOptions` to change certificate validation, protocols, or client
+certificates. Without `TlsOptions`, Respire uses the endpoint hostname as the TLS target and
+.NET's defaults for everything else.
+
+### Certificate revocation
+
+Respire does not check certificate revocation by default. The connection still validates the
+certificate chain, expiry, and hostname, but it does not ask the certificate authority whether the
+certificate was revoked. This is the .NET default (`X509RevocationMode.NoCheck`).
+
+StackExchange.Redis checks revocation by default. Code moved from StackExchange.Redis does not
+keep that check unless you turn it on.
+
+Respire leaves it off because an online check contacts the certificate authority's CRL or OCSP
+endpoint during the TLS handshake. That adds connect latency. When the endpoint cannot be reached,
+for example in an isolated network or with a private CA that publishes no revocation data, the
+handshake fails and the client cannot connect.
+
+Turn the check on when the server uses a public CA and the application can reach its revocation
+endpoints. Most managed Redis services use public CAs. In code:
+
+```csharp
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+var options = new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("cache.example.com", 6380) },
+    UseTls = true,
+    TlsOptions = new SslClientAuthenticationOptions
+    {
+        CertificateRevocationCheckMode = X509RevocationMode.Online,
+    },
+};
+```
+
+In a StackExchange.Redis connection string, add `checkCertificateRevocation=true`, which selects
+`X509RevocationMode.Online`. In configuration, set `TlsOptions:CertificateRevocationCheckMode` to
+`Online`. Use `Offline` to check only cached revocation data. Sentinel connections inherit the
+setting unless `SentinelTlsOptions` replaces it.
+
+When `TlsOptions.CertificateChainPolicy` is set, .NET uses that policy's `RevocationMode` instead
+of `CertificateRevocationCheckMode`, so set revocation on the policy.
+
+### Private certificate authorities
+
+When the server certificate comes from a private CA, trust that CA for this client only, instead
+of disabling validation:
+
+```csharp
+using System.Net.Security;
+using System.Security.Cryptography.X509Certificates;
+
+using var serverCa = X509Certificate2.CreateFromPemFile("server-ca.pem");
+var chainPolicy = new X509ChainPolicy
+{
+    TrustMode = X509ChainTrustMode.CustomRootTrust,
+    RevocationMode = X509RevocationMode.NoCheck,
+};
+chainPolicy.CustomTrustStore.Add(serverCa);
+
+await using var redis = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("cache.internal", 6380) },
+    UseTls = true,
+    TlsOptions = new SslClientAuthenticationOptions { CertificateChainPolicy = chainPolicy },
+});
+```
+
+The custom trust store replaces the system roots for this client. Respire still checks the chain,
+expiry, and hostname. Set `RevocationMode` to `Online` only when the private CA publishes
+revocation data the application can reach. Keep the CA certificate alive until the client is
+disposed, and update it when the CA rotates. There is no connection-string option for a CA file.
+Never use a `RemoteCertificateValidationCallback` that accepts every certificate.
+
 ## URI query options
 
 ```text
@@ -364,7 +442,7 @@ The one-endpoint rule also applies to `RespireOptions.Endpoints` (throws `Respir
 | `ssl` | Enables or disables TLS. |
 | `sslHost` | TLS certificate/SNI target. Enables TLS unless `ssl=false`. |
 | `sslProtocols` | Allowed TLS versions (format below). |
-| `checkCertificateRevocation` | Revocation checking. |
+| `checkCertificateRevocation` | `true` selects online revocation checking; default off. See [Certificate revocation](#certificate-revocation). |
 | `clientName` (or `name`) | `ClientName`. |
 | `defaultDatabase` (or `db`) | `Database`. |
 | `connectTimeout` | `ConnectTimeout` (ms). |
