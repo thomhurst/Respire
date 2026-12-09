@@ -1,0 +1,17 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireKeyCommands",
+      "OwnerType": "Respire.KeyCommands",
+      "Members": [
+        "ScanPageAsync(string,string?,RespireKeyType?,int?,CancellationToken):ValueTask<RespireKeyScanPage>"
+      ],
+      "Contract": "The page API starts its failure-only dispatch owner before pre-cancellation, cursor, count, type and deployment validation and command construction. It retains the owner through shared replica affinity, prefix-aware parsing and response cleanup. Successful pages rent no ErrorObservation storage.",
+      "Overrides": {
+        "ScanPageAsync(string,string?,RespireKeyType?,int?,CancellationToken):ValueTask<RespireKeyScanPage>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

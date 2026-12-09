@@ -1,0 +1,28 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireSetCommands",
+      "OwnerType": "Respire.SetCommands",
+      "Members": [
+        "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSetScanPage>"
+      ],
+      "Contract": "The page API owns pre-cancellation before validation and construction, then retains its failure-only dispatch owner through replica affinity, parsing and cleanup. Successful pages rent no ErrorObservation storage.",
+      "Overrides": {
+        "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSetScanPage>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    },
+    {
+      "Type": "Respire.IRespireSortedSetCommands",
+      "OwnerType": "Respire.SortedSetCommands",
+      "Members": [
+        "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSortedSetScanPage>"
+      ],
+      "Contract": "The page API owns pre-cancellation before validation and construction, then retains its failure-only dispatch owner through replica affinity, parsing and cleanup. Successful pages rent no ErrorObservation storage.",
+      "Overrides": {
+        "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSortedSetScanPage>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

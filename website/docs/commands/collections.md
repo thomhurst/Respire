@@ -257,6 +257,30 @@ long estimate = await redis.Sets.UnionCountAsync(
 
 `Approximate` returns Redis's union cardinality estimate; leave it false for an exact count. The fake server always counts exactly. Immediate overloads also accept a key span and cancellation token.
 
+### Scanning sets and sorted sets
+
+`Sets.ScanAsync` ([SSCAN](https://redis.io/docs/latest/commands/sscan/)) and `SortedSets.ScanAsync` ([ZSCAN](https://redis.io/docs/latest/commands/zscan/)) enumerate members incrementally. To stop and resume a scan, read one page at a time. `Sets.ScanPageAsync` returns a `RespireSetScanPage` with `Members`, and `SortedSets.ScanPageAsync` returns a `RespireSortedSetScanPage` with `Entries` (member and score). Both have an unsigned 64-bit `Cursor` and `IsComplete`, like [hash field pages](#scanning-fields):
+
+```csharp
+ulong cursor = 0;
+
+do
+{
+    RespireSortedSetScanPage page = await redis.SortedSets.ScanPageAsync(
+        "scores", cursor, match: "player:*", countHint: 100);
+
+    foreach (RespireSortedSetEntry entry in page.Entries)
+    {
+        Console.WriteLine($"{entry.Member}: {entry.Score}");
+    }
+
+    cursor = page.Cursor;
+}
+while (cursor != 0);
+```
+
+Start with cursor zero and stop when `IsComplete` is true. A null count omits `COUNT`. Queued forms are `Sets.ScanPage(...)` and `SortedSets.ScanPage(...)`; read each page before queuing the next. The same rules as hash field pages apply across pages: keep the key, match and read policy, and restart from zero after topology changes.
+
 ## Sorted sets
 
 ### Conditional adds and increments
