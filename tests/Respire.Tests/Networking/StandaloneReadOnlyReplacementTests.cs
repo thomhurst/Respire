@@ -140,6 +140,31 @@ public class StandaloneReadOnlyReplacementTests
     }
 
     [Test]
+    public async Task ThrowingLoggerDoesNotStopTheReplacementOfEverySocket()
+    {
+        await using var server = FailoverServer(promotedRole: "master", demotedConnections: 3);
+        var logger = new ThrowingWarningLogger();
+        await using var multiplexer = await RespireConnectionMultiplexer.CreateAsync(
+            "127.0.0.1", server.Port, connectionCount: 3, options: new RespireConnectionOptions
+            {
+                Protocol = RespireProtocol.Resp2,
+                ReplaceOnReadOnlyReply = true,
+                ConnectionLifetimeTimeProvider = new ManualClock(),
+            }, logger: logger);
+        var originals = AcceptingConnections(multiplexer);
+        await Assert.That(originals.Count).IsEqualTo(3);
+
+        await WriteRejectedAsync(originals.First());
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+
+        // Each slot's replacement warning throws after that slot is published; every slot still moves.
+        await logger.ThreeWarnings.Task.WaitAsync(Limit);
+        var current = AcceptingConnections(multiplexer);
+        await Assert.That(current.Count).IsEqualTo(3);
+        await Assert.That(current.Overlaps(originals)).IsFalse();
+    }
+
+    [Test]
     public async Task ConcurrentReadOnlyRepliesShareOneAttemptAndOneBackoff()
     {
         var clock = new ManualClock();
@@ -278,6 +303,33 @@ public class StandaloneReadOnlyReplacementTests
 
     private static byte[] RoleReply(string role)
         => Encoding.ASCII.GetBytes($"*3\r\n${role.Length}\r\n{role}\r\n:0\r\n*0\r\n");
+
+    private sealed class ThrowingWarningLogger : Microsoft.Extensions.Logging.ILogger
+    {
+        private int _warnings;
+
+        internal TaskCompletionSource ThreeWarnings { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel level) => level == Microsoft.Extensions.Logging.LogLevel.Warning;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel level, Microsoft.Extensions.Logging.EventId eventId,
+            TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (level != Microsoft.Extensions.Logging.LogLevel.Warning)
+            {
+                return;
+            }
+
+            if (Interlocked.Increment(ref _warnings) == 3)
+            {
+                ThreeWarnings.TrySetResult();
+            }
+
+            throw new InvalidOperationException("Test logger failure.");
+        }
+    }
 
     private sealed class ManualClock : TimeProvider
     {

@@ -199,10 +199,11 @@ internal sealed partial class RespireConnectionMultiplexer
                 return;
             }
 
-            _logger?.ConnectionReplacedAfterReadOnly(endpoint.Host, endpoint.Port);
             drain = CompleteReplacementPublication(slot, original, replacement, cacheEvictions);
             replacement = null;
             decided.TrySetResult((ReadOnlyReplacementResult.Replaced, null));
+            // Log last: a throwing logger must not skip publication bookkeeping or turn the result into Skipped.
+            _logger?.ConnectionReplacedAfterReadOnly(endpoint.Host, endpoint.Port);
         }
         catch (OperationCanceledException) when (_stopConnecting.IsCancellationRequested || _abortCancellation.IsCancellationRequested) { }
         catch (Exception error)
