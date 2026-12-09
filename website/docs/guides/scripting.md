@@ -19,6 +19,7 @@ var value = await client.Scripts.ExecuteStringAsync(read, keys: ["key"]);
 ```
 
 - Keys go to `KEYS[...]` and get the client's key prefix. Arguments go to `ARGV[...]` unchanged.
+- Keep the source text fixed. The server caches every distinct script body until `SCRIPT FLUSH` or a restart, so source built per call, for example by interpolating a value into the Lua, grows server memory without bound. Pass changing values through `KEYS` and `ARGV`; the [RESP013](../diagnostics/RESP013.md) analyzer warning flags source built at run time.
 - In Cluster, every key a script touches must map to one hash slot. Use a shared hash tag such as `{order:42}`.
 
 A script that writes can opt into key-level invalidation when client-side caching is enabled.
