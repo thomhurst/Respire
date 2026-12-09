@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
@@ -67,13 +69,31 @@ public partial class ReadDedicatedRoutingTests
         };
         var pending = client.ExecuteAsync(RespireCommands.Stream.XREAD, ["BLOCK", 0, "STREAMS", "key", "0"]).AsTask();
         Task cancellation = Task.CompletedTask;
+        Exception? scenarioFailure = null;
+        var step = "";
+        var stepStarted = 0L;
+
+        void Begin(string name)
+        {
+            step = name;
+            stepStarted = Stopwatch.GetTimestamp();
+        }
+
+        // This limit and the cleanup limit below must together stay under the caller's
+        // ten seconds, or the caller's timeout replaces the failure reported here.
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(6));
 
         try
         {
-            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            Begin("waiting for XREAD to reach the replica");
+            await arrived.Task.WaitAsync(limit.Token);
+            Begin("removing the replica through Sentinel discovery");
             Volatile.Write(ref replicas, []);
-            await router.RefreshNowAsync(CancellationToken.None);
-            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await router.RefreshNowAsync(limit.Token);
+            // A failed discovery keeps the old replica set and does not throw. Nothing would
+            // then retire the replica, so fail here instead of waiting for its pool to stop.
+            await Assert.That(router.CaptureHealthConnections().Length).IsEqualTo(0);
+            Begin("waiting for the removed replica's pool to stop");
 
             while (!lease.Pool.IsStopping)
             {
@@ -81,6 +101,7 @@ public partial class ReadDedicatedRoutingTests
             }
 
             logger.Arm();
+            Begin("waiting for cleanup to reach the paused logger");
             // Run the first disposal step separately to make retirement's cleanup start before
             // the router takes its ownership snapshot. No task scheduling race is required.
             var lifetime = (CancellationTokenSource)typeof(ReadEndpointRouter)
@@ -92,6 +113,7 @@ public partial class ReadDedicatedRoutingTests
 
             if (finishBeforeRouterDispose)
             {
+                Begin("waiting for background retirement to log its failure");
                 logger.Release.Set();
                 await logger.FailureLogged.Task.WaitAsync(limit.Token);
                 var retiring = typeof(ReadEndpointRouter)
@@ -99,6 +121,7 @@ public partial class ReadDedicatedRoutingTests
                 await Assert.That((int)retiring.GetType().GetProperty("Count")!.GetValue(retiring)!).IsEqualTo(0);
             }
 
+            Begin("waiting for router disposal");
             var disposal = router.DisposeAsync().AsTask();
 
             try
@@ -121,21 +144,53 @@ public partial class ReadDedicatedRoutingTests
                 await disposal.WaitAsync(limit.Token);
             }
 
+            Begin("waiting for the pending XREAD to fail");
             var commandError = await Assert.That(async () => await pending.WaitAsync(limit.Token)).Throws<Exception>();
             await Assert.That(commandError is RespireConnectionException
                 || cleanupFails && ReferenceEquals(commandError, logger.Failure)).IsTrue();
             await Assert.That(lease.Connection.IsConnected).IsFalse();
         }
-        finally
+        catch (Exception error)
         {
-            logger.Release.Set();
-            await cancellation.WaitAsync(TimeSpan.FromSeconds(5));
+            scenarioFailure = new InvalidOperationException(
+                $"Failed while {step}, after {Stopwatch.GetElapsedTime(stepStarted).TotalMilliseconds:F0} ms. "
+                + $"Pool stopping: {lease.Pool.IsStopping}; XREAD: {pending.Status}; cancellation: {cancellation.Status}; "
+                + $"warnings: [{string.Join("; ", logger.Warnings)}]", error);
+        }
+
+        logger.Release.Set();
+
+        try
+        {
+            using var cleanupLimit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+
+            if (scenarioFailure is not null)
+            {
+                // The scenario may have failed before anything closed the replica, and XREAD
+                // blocks until something does.
+                try
+                {
+                    await router.DisposeAsync().AsTask().WaitAsync(cleanupLimit.Token);
+                }
+                catch (Exception error) when (ReferenceEquals(error, logger.Failure)) { }
+            }
+
+            await cancellation.WaitAsync(cleanupLimit.Token);
 
             try
             {
-                using var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+                using var reply = await pending.WaitAsync(cleanupLimit.Token);
             }
             catch (Exception error) when (error is RespireConnectionException || ReferenceEquals(error, logger.Failure)) { }
+        }
+        catch (Exception cleanupError) when (scenarioFailure is not null)
+        {
+            throw new AggregateException(scenarioFailure, cleanupError);
+        }
+
+        if (scenarioFailure is not null)
+        {
+            throw scenarioFailure;
         }
 
         return [new(client), new(router), new(lease.Pool), new(pending)];
@@ -199,6 +254,7 @@ public partial class ReadDedicatedRoutingTests
         internal readonly TaskCompletionSource FailureLogged = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal readonly ManualResetEventSlim Release = new();
         internal readonly InvalidOperationException Failure = failure;
+        internal readonly ConcurrentQueue<string> Warnings = new();
         private int _armed;
 
         internal void Arm() => Volatile.Write(ref _armed, 1);
@@ -239,6 +295,11 @@ public partial class ReadDedicatedRoutingTests
                 {
                     throw Failure;
                 }
+            }
+
+            if (logLevel == LogLevel.Warning)
+            {
+                Warnings.Enqueue($"{formatter(state, exception)} {exception}");
             }
 
             if (fail && logLevel == LogLevel.Warning)
