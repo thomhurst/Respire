@@ -1691,7 +1691,7 @@ public sealed record RespireOptions
                 {
                     // Only whitespace separates the first '=' of the segment from the opening quote.
                     var quoteStart = connectionString.IndexOf('"', connectionString.IndexOf('=', position) + 1);
-                    var closingQuote = ReadQuotedConnectionStringValue(connectionString, quoteStart, name, out var unquoted);
+                    var closingQuote = ReadQuotedConnectionStringValue(connectionString, quoteStart, out var unquoted);
                     segments.Add(new ConnectionStringSegment(name, unquoted, Quoted: true));
 
                     var next = closingQuote + 1;
@@ -1703,8 +1703,9 @@ public sealed record RespireOptions
 
                     if (next < connectionString.Length && connectionString[next] != ',')
                     {
+                        // The option name is not echoed: after an unquoted password it can be password text.
                         throw new ArgumentException(
-                            $"The quoted value of option '{name}' must be followed by a comma or the end of the string.",
+                            "A quoted option value must be followed by a comma or the end of the string.",
                             ConnectionStringParameterName);
                     }
 
@@ -1723,7 +1724,7 @@ public sealed record RespireOptions
         return segments;
     }
 
-    private static int ReadQuotedConnectionStringValue(string connectionString, int quoteStart, string name, out string value)
+    private static int ReadQuotedConnectionStringValue(string connectionString, int quoteStart, out string value)
     {
         var builder = new System.Text.StringBuilder();
         var position = quoteStart + 1;
@@ -1735,7 +1736,7 @@ public sealed record RespireOptions
             if (quote < 0)
             {
                 throw new ArgumentException(
-                    $"The quoted value of option '{name}' has no closing quote.", ConnectionStringParameterName);
+                    "A quoted option value has no closing quote.", ConnectionStringParameterName);
             }
 
             builder.Append(connectionString, position, quote - position);

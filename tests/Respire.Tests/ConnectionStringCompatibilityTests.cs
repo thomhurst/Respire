@@ -78,7 +78,16 @@ public class ConnectionStringCompatibilityTests
         var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
 
         await Assert.That(error.Message).Contains(expectedMessage);
-        await Assert.That(error.Message).Contains("password");
+    }
+
+    [Test]
+    [Arguments("localhost,password=ab,secretTail=\"unfinished")]
+    [Arguments("localhost,password=ab,secretTail=\"x\"y")]
+    public async Task MalformedQuotedValueErrorDoesNotEchoOptionName(string connectionString)
+    {
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
+
+        await Assert.That(error.Message).DoesNotContain("secretTail");
     }
 
     [Test]
