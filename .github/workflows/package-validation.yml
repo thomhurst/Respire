@@ -1,0 +1,62 @@
+name: Package Validation
+
+# Packs every shipping package so the SDK's package validation reports ApiCompat errors (for
+# example CP0006, a member added to an interface that shipped in the validation baseline) while the
+# PR is still a draft. The Modular Pipeline packs too, but it skips drafts, so without this job such
+# an error first appears after both reviews have passed and the PR has been marked ready.
+on:
+  pull_request:
+    branches: ["main"]
+    # Unlike the other pull request workflows, this one runs on drafts.
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  # A newer commit on the same PR supersedes older runs.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    name: Pack shipping packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The .NET 11 SDK packs the net10.0 target too; no tests run here.
+      - name: Set up .NET
+        uses: ./.github/actions/setup-dotnet
+        with:
+          net10: 'false'
+
+      # RespirePackageProjects in Directory.Build.props is the list of shipping packages. Packing
+      # them through one temporary solution builds shared projects once and in parallel. Every
+      # target framework is packed together, as package validation requires.
+      - name: Pack with package validation
+        run: |
+          set -euo pipefail
+          shopt -s inherit_errexit
+          list=$(dotnet msbuild src/Respire/Respire.csproj -getProperty:RespirePackageProjects | tr -d '[:space:]')
+          projects=()
+          IFS=';' read -ra names <<< "$list"
+          for name in "${names[@]}"; do
+            if [ -n "$name" ]; then
+              projects+=("src/$name/$name.csproj")
+            fi
+          done
+          if [ "${#projects[@]}" -eq 0 ]; then
+            echo "::error::RespirePackageProjects is empty." >&2
+            exit 1
+          fi
+
+          solution_dir="$RUNNER_TEMP/package-validation"
+          dotnet new sln --format slnx --name Packages --output "$solution_dir"
+          dotnet sln "$solution_dir/Packages.slnx" add --in-root "${projects[@]}"
+          dotnet pack "$solution_dir/Packages.slnx" -c Release

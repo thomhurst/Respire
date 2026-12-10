@@ -45,6 +45,11 @@ For contributors:
   the removal for a major release.
 - At release time, merge accepted unshipped declarations into the shipped baseline, applying
   removal markers, and reset the unshipped file to `#nullable enable`.
+- Do not add a member to an interface that shipped in the package validation baseline
+  (`PackageValidationBaselineVersion`) outside a breaking-change milestone. Put the new members on a separate optional capability
+  interface that the built-in implementation also implements, and document that callers check for
+  it, as `IRespireKeyScanPageCommands` does for `IRespireKeyCommands`. Package validation rejects
+  the added member with `CP0006`.
 
 Deprecations are allowed, including after 2.0. An `[Obsolete]` attribute must provide a nonempty
 `DiagnosticId` and an HTTPS `UrlFormat` containing `{0}` (the diagnostic ID), pointing to a published
@@ -162,7 +167,11 @@ classes listed in `exclude-test-classes` predate this rule.
 Every shipping project enables the SDK's
 [NuGet package validation](https://learn.microsoft.com/en-us/dotnet/fundamentals/apicompat/package-validation/overview)
 in `Directory.Build.props`. Validation runs during `dotnet pack`, including the Modular
-Pipeline's pack step. A successful build alone does not run it. For example, from the repository root:
+Pipeline's pack step. A successful build alone does not run it. The Modular Pipeline skips draft
+pull requests, so the Package Validation workflow (`.github/workflows/package-validation.yml`)
+packs every project in `RespirePackageProjects` on every pull request push, drafts included, and
+reports validation errors before the PR is marked ready. To check locally, pack from the
+repository root, for example:
 
 ```powershell
 dotnet pack src/Respire/Respire.csproj -c Release
