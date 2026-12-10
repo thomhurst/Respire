@@ -291,7 +291,7 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 114
+# Count: Respire.Networking.RespireConnection | 115
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
@@ -318,6 +318,7 @@ Respire.Networking.RespireConnection | method ConnectAsync(string, int, RespireC
 Respire.Networking.RespireConnection | method ConfigureSocket(Socket, RespireConnectionOptions, bool) : void
 Respire.Networking.RespireConnection | method CopyTlsOptions(SslClientAuthenticationOptions, string?) : SslClientAuthenticationOptions
 Respire.Networking.RespireConnection | method CreateCommandDeadline() : CommandDeadline
+Respire.Networking.RespireConnection | method CreateConfiguredTcpSocket(AddressFamily, RespireConnectionOptions) : Socket
 Respire.Networking.RespireConnection | method CreateTlsOptions(SslClientAuthenticationOptions?, string, bool) : SslClientAuthenticationOptions
 Respire.Networking.RespireConnection | method DisposeAsync() : ValueTask
 Respire.Networking.RespireConnection | method DrainPendingMaintenanceNotificationsAsync(CancellationToken) : Task
