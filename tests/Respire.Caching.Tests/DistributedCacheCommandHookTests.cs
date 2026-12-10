@@ -178,6 +178,56 @@ public class DistributedCacheCommandHookTests
     [Arguments("set-buffer")]
     [Arguments("refresh")]
     [Arguments("remove")]
+    public async Task MemberPinningClient_PinnedMemberHookAdmitsAndObservesOnce(string route)
+    {
+        await using var server = Server();
+        var hook = new Hook();
+        await using var member = await RespireClient.ConnectAsync(Options(server, hook));
+        var switching = RespireDistributedCacheTests.MemberPinningProxy.Create(member, member);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        await Execute(cache, route);
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(hook.Completed.Count).IsEqualTo(1);
+        var completion = hook.Completed.Single();
+        await Assert.That(completion.Context.Command).IsEqualTo(Command(route));
+        await Assert.That(completion.Outcome).IsEqualTo(RespireCommandOutcome.Succeeded);
+    }
+
+    [Test]
+    [Arguments("get")]
+    [Arguments("try-get")]
+    [Arguments("set")]
+    [Arguments("set-buffer")]
+    [Arguments("refresh")]
+    [Arguments("remove")]
+    public async Task MemberPinningClient_PinnedMemberHookRejectionPrecedesMutation(string route)
+    {
+        await using var server = Server();
+        var rejection = new InvalidOperationException("Admission denied");
+        var hook = new Hook { Before = _ => throw rejection };
+        await using var member = await RespireClient.ConnectAsync(Options(server, hook));
+        var switching = RespireDistributedCacheTests.MemberPinningProxy.Create(member, member);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        var failure = await Assert.That(async () => await Execute(cache, route))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(failure).IsSameReferenceAs(rejection);
+        await Assert.That(server.ReceivedCommands).IsEmpty();
+        await Assert.That(hook.Completed.Count).IsEqualTo(1);
+        await Assert.That(hook.Completed.Single().Outcome).IsEqualTo(RespireCommandOutcome.Rejected);
+    }
+
+    [Test]
+    [Arguments("get")]
+    [Arguments("try-get")]
+    [Arguments("set")]
+    [Arguments("set-buffer")]
+    [Arguments("refresh")]
+    [Arguments("remove")]
     public async Task PreCanceledCallHasOneCanceledCompletionAndNoWire(string route)
     {
         await using var server = Server();
