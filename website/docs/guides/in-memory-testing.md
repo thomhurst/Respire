@@ -313,6 +313,36 @@ Delivery rules:
 - The real client reconnects and resubscribes with its normal gap marker. Messages published during the gap are lost.
 - Cancelling the caller does not undo an accepted subscription. Dispose the subscription or client to clean up.
 
+#### Subscriptions for mocked clients
+
+`RespireSubscription` and `RespireMessage` have no public constructors. When a unit test stubs `IRespireClient` with a mocking library such as Moq or NSubstitute, create the values the stub returns with `RespireTestSubscriptions`:
+
+```csharp
+using Respire.Testing;
+
+await using var subscription = RespireTestSubscriptions.Create(
+    [
+        RespireTestSubscriptions.Message("events", "ready"),
+        RespireTestSubscriptions.Message("events", "42"),
+    ],
+    "events");
+
+// Return the subscription from the stubbed SubscribeAsync, then run the code under test.
+var total = 0;
+await foreach (var message in subscription)
+{
+    total += message.Text == "ready" ? 0 : int.Parse(message.Text);
+}
+
+if (total != 42)
+    throw new InvalidOperationException("The subscription should yield both messages.");
+```
+
+- `Create` accepts a list or an `IAsyncEnumerable<RespireMessage>`. Use an async source to control when messages arrive or to keep the subscription open.
+- `Message` takes text or bytes, an optional pattern for pattern subscriptions, and an optional serializer for `As<T>()`. `Gap` creates a delivery-gap marker.
+- The subscription ends after the last message. Disposing it ends enumeration and completes `Completion` with `Disposed`. Cancelling the enumeration token throws `OperationCanceledException`, as it does for a live subscription.
+- It has no client or connection. It never raises `DeliveryGap`, drops messages, or reconnects. Use `RespireFakeServer` to test real `SUBSCRIBE` and `PUBLISH` behavior.
+
 ## Transactions and WATCH
 
 Use `CreateTransaction()` or `CreateTransactionAsync(watchedKeys)` so all transaction commands use one
