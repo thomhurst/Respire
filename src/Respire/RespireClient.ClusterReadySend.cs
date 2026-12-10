@@ -117,7 +117,7 @@ public sealed partial class RespireClient
         try
         {
             var slot = command.TryGetClusterSlot(out var commandSlot) ? commandSlot : (int?)null;
-            var connection = cluster.ShouldBacklog(slot) ? null : cluster.TryAcquireReadyConnection(slot, cancellationToken);
+            var connection = cluster.ShouldBacklog(_backlogPolicy, slot) ? null : cluster.TryAcquireReadyConnection(slot, cancellationToken);
             RespValue response;
 
             if (connection is null)

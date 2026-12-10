@@ -28,10 +28,10 @@ internal sealed partial class ReadEndpointRouter
 
     internal bool IsBacklogDraining => Volatile.Read(ref _backlog)?.IsRunning == true;
 
-    internal bool CanQueue(RespireReadFrom readFrom) => core.Options.BacklogPolicy == RespireBacklogPolicy.Queue
+    internal bool CanQueue(RespireBacklogPolicy policy, RespireReadFrom readFrom) => policy == RespireBacklogPolicy.Queue
         && (Volatile.Read(ref _selectionHistory) & (readFrom == RespireReadFrom.Replica ? SelectedReplica : SelectedConnection)) != 0;
 
-    internal async ValueTask<RespireConnection?> SelectForDispatchAsync(RespireReadFrom readFrom,
+    internal async ValueTask<RespireConnection?> SelectForDispatchAsync(RespireBacklogPolicy policy, RespireReadFrom readFrom,
         CancellationToken token, RespireTelemetry.ErrorObservation observation,
         bool cursorRead = false, ReadAffinity? affinity = null)
     {
@@ -39,7 +39,7 @@ internal sealed partial class ReadEndpointRouter
         token.ThrowIfCancellationRequested();
         ThrowIfNoConfiguredReplica(readFrom);
 
-        if (CanQueue(readFrom) && IsBacklogDraining)
+        if (CanQueue(policy, readFrom) && IsBacklogDraining)
         {
             return null;
         }
@@ -47,11 +47,11 @@ internal sealed partial class ReadEndpointRouter
         try
         {
             var connection = await SelectBacklogHeadAsync(readFrom, token, observation, cursorRead, affinity,
-                readyOnly: CanQueue(readFrom)).ConfigureAwait(false);
-            return CanQueue(readFrom) && IsBacklogDraining ? null : connection;
+                readyOnly: CanQueue(policy, readFrom)).ConfigureAwait(false);
+            return CanQueue(policy, readFrom) && IsBacklogDraining ? null : connection;
         }
         catch (BacklogSelectionRequiredException) { return null; }
-        catch (Exception error) when (CanQueue(readFrom) && IsUnavailable(error, token))
+        catch (Exception error) when (CanQueue(policy, readFrom) && IsUnavailable(error, token))
         {
             ThrowIfTerminal(readFrom, error);
             return null;

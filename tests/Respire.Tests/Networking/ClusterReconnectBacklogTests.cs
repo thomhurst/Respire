@@ -272,6 +272,37 @@ public class ClusterReconnectBacklogTests
     }
 
     [Test]
+    public async Task FailFastViewRejectsWhileTheClientQueues()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var queued = fixture.Client.GetStringAsync("{queue}queued").AsTask();
+        await fixture.Connecting.Task.WaitAsync(Limit);
+        var view = (RespireClient)fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await Assert.That(async () => await view.GetStringAsync("{queue}fast").AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(queued.IsCompleted).IsFalse();
+
+        await fixture.ReleaseAsync();
+        await Assert.That(await queued.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(fixture.Server.ReceivedCommands.Any(command => command.Contains("{queue}fast", StringComparison.Ordinal)))
+            .IsFalse();
+    }
+
+    [Test]
+    public async Task QueueViewWaitsWhileTheClientFailsFast()
+    {
+        await using var fixture = await Fixture.CreateAsync(policy: RespireBacklogPolicy.FailFast);
+        var view = (RespireClient)fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.Queue);
+        var queued = view.GetStringAsync("{queue}queued").AsTask();
+        await fixture.Connecting.Task.WaitAsync(Limit);
+        await Assert.That(queued.IsCompleted).IsFalse();
+
+        await fixture.ReleaseAsync();
+        await Assert.That(await queued.WaitAsync(Limit)).IsEqualTo("value");
+    }
+
+    [Test]
     public async Task DisposalFailsEveryQueuedCommand()
     {
         await using var fixture = await Fixture.CreateAsync();

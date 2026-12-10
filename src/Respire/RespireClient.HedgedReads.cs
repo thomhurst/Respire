@@ -26,7 +26,7 @@ public sealed partial class RespireClient
         {
             commandDeadline = CreateReplicaDispatchDeadline(commandDeadline);
         }
-        else if (_core.Options.BacklogPolicy == RespireBacklogPolicy.Queue)
+        else if (_backlogPolicy == RespireBacklogPolicy.Queue)
         {
             commandDeadline = CreateCircuitDeadline(commandDeadline);
         }
@@ -38,7 +38,7 @@ public sealed partial class RespireClient
             var cluster = _core.Cluster;
             var slot = command.TryGetClusterSlot(out var value) ? value : (int?)null;
 
-            if (initialConnection is null && cluster?.ShouldBacklog(slot, _readFrom) == true)
+            if (initialConnection is null && cluster?.ShouldBacklog(_backlogPolicy, slot, _readFrom) == true)
             {
                 return await SendBackloggedHedgedClusterAsync(operation, command, budget, flags, cancellationToken,
                     observation, slot, commandDeadline).ConfigureAwait(false);
@@ -53,7 +53,7 @@ public sealed partial class RespireClient
                     : await cluster.GetReadConnectionAsync(slot, _readFrom, backlogAcquisition.Token, observation).ConfigureAwait(false));
             }
             catch (RespireConnectionException error) when (initialConnection is null
-                && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(slot, _readFrom) == true)
+                && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(_backlogPolicy, slot, _readFrom) == true)
             {
                 return await SendBackloggedHedgedClusterAsync(operation, command, budget, flags, cancellationToken,
                     observation, slot, commandDeadline).ConfigureAwait(false);

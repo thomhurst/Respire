@@ -8,7 +8,7 @@ public sealed partial class RespireClient
     // Initial connection/ROLE acquisition keeps its existing connection budget. Only a
     // previously usable route starts the command deadline before recovery selection.
     private CommandDeadline CreateReplicaDispatchDeadline(CommandDeadline deadline = default)
-        => _core.ReadRouter.CanQueue(_readFrom) ? CreateCircuitDeadline(deadline) : deadline;
+        => _core.ReadRouter.CanQueue(_backlogPolicy, _readFrom) ? CreateCircuitDeadline(deadline) : deadline;
 
     private async ValueTask<T> RunReplicaBacklogAsync<T>(string operation, CancellationToken callerToken,
         CommandDeadline deadline, Func<RespireConnection, CommandDeadline, ValueTask<T>> dispatch,
@@ -45,9 +45,9 @@ public sealed partial class RespireClient
         CancellationToken callerToken, CommandDeadline deadline, RespireTelemetry.ErrorObservation observation,
         bool cursorRead = false, ReadAffinity? affinity = null)
     {
-        if (_core.Options.BacklogPolicy == RespireBacklogPolicy.FailFast)
+        if (_backlogPolicy == RespireBacklogPolicy.FailFast)
         {
-            return await _core.ReadRouter.SelectForDispatchAsync(_readFrom, callerToken, observation, cursorRead, affinity).ConfigureAwait(false);
+            return await _core.ReadRouter.SelectForDispatchAsync(_backlogPolicy, _readFrom, callerToken, observation, cursorRead, affinity).ConfigureAwait(false);
         }
 
         var acquisition = new CommandAcquisitionScope(callerToken, deadline, _core.Options.CommandTimeout);
@@ -64,7 +64,7 @@ public sealed partial class RespireClient
                 return ready;
             }
 
-            return await _core.ReadRouter.SelectForDispatchAsync(_readFrom, acquisition.Token, observation, cursorRead, affinity).ConfigureAwait(false);
+            return await _core.ReadRouter.SelectForDispatchAsync(_backlogPolicy, _readFrom, acquisition.Token, observation, cursorRead, affinity).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (acquisition.IsCallerCancellation(error))
         {

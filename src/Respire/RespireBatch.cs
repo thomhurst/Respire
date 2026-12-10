@@ -592,7 +592,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                         }
                         catch (RespireConnectionException error) when (attempt == 1 && canBacklogInitialAcquisition
                             && error is not RespireReconnectLimitException && !operations.Exists(static op => op.IsCursorRead)
-                            && cluster.ShouldBacklog(slot, readFrom))
+                            && cluster.ShouldBacklog(_client.BacklogPolicy, slot, readFrom))
                         {
                             // No attempt was submitted. The queued unit keeps these snapshots and starts
                             // the retry owner only after recovery, without spending a command retry here.
@@ -937,7 +937,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         CancellationToken cancellationToken, RespireConnection? initialConnection = null, CommandDeadline deadline = default)
     {
         if (initialConnection is null && !operations.Exists(static op => op.IsCursorRead)
-            && _client.Core.Cluster!.ShouldBacklog(slot, readFrom))
+            && _client.Core.Cluster!.ShouldBacklog(_client.BacklogPolicy, slot, readFrom))
         {
             await RunBackloggedClusterGroupAsync(slot, operations, readFrom, cancellationToken, deadline).ConfigureAwait(false);
             return;
@@ -956,7 +956,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         // selection count to the other members before any command starts its own retries.
         var selectionObservation = operations[0].Observation;
 
-        if (!deadline.IsSet && _client.Core.Options.BacklogPolicy == RespireBacklogPolicy.Queue)
+        if (!deadline.IsSet && _client.BacklogPolicy == RespireBacklogPolicy.Queue)
         {
             deadline = LogicalCommandRetry.CreateDeadline(_client.Core.Options.CommandTimeout);
         }
@@ -979,7 +979,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
         catch (RespireConnectionException error) when (initialConnection is null
             && error is not RespireReconnectLimitException && !operations.Exists(static op => op.IsCursorRead)
-            && _client.Core.Cluster!.ShouldBacklog(slot, readFrom))
+            && _client.Core.Cluster!.ShouldBacklog(_client.BacklogPolicy, slot, readFrom))
         {
             // Acquisition submitted no member. Join once; a draining entry must not queue behind itself.
             acquisition.Dispose();

@@ -546,6 +546,92 @@ public class StandaloneReconnectBacklogTests
     }
 
     [Test]
+    public async Task FailFastViewRejectsWhileTheClientQueues()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var queued = fixture.Client.GetStringAsync("queued").AsTask();
+        await fixture.Handshake.Task.WaitAsync(Limit);
+        var view = fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await Assert.That(async () => await ((RespireClient)view).GetStringAsync("fast").AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(async () => await view.ExecuteAsync(RespireCommands.String.GET, ["raw"]).AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(queued.IsCompleted).IsFalse();
+
+        await fixture.ReleaseAsync();
+        await Assert.That(await queued.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(await ((RespireClient)view).GetStringAsync("healthy")).IsEqualTo("value");
+        await Assert.That(fixture.Server.ReceivedCommands.Where(IsApplicationCommand).ToArray())
+            .IsEquivalentTo(new[] { "GET queued", "GET healthy" }, CollectionOrdering.Matching);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailFastViewBatchAndTransactionRejectWhileTheClientQueues(bool transaction)
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var queued = fixture.Client.GetStringAsync("queued").AsTask();
+        await fixture.Handshake.Task.WaitAsync(Limit);
+        var view = (RespireClient)fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+        using var batch = transaction ? null : view.CreateBatch();
+        await using var commit = transaction ? view.CreateTransaction() : null;
+        var first = transaction ? commit!.GetString("first") : batch!.GetString("first");
+
+        if (transaction)
+        {
+            await Assert.That(async () => await CommitAsync(commit!).WaitAsync(Limit)).Throws<RespireConnectionException>();
+        }
+        else
+        {
+            await batch!.TryExecuteAsync().AsTask().WaitAsync(Limit);
+            await Assert.That(first.Error is RespireConnectionException).IsTrue();
+        }
+
+        await Assert.That(queued.IsCompleted).IsFalse();
+
+        await fixture.ReleaseAsync();
+        await Assert.That(await queued.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(fixture.Server.ReceivedCommands.Where(IsApplicationCommand).ToArray())
+            .IsEquivalentTo(new[] { "GET queued" }, CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task QueueViewWaitsWhileTheClientFailsFast()
+    {
+        await using var fixture = await Fixture.CreateAsync(policy: RespireBacklogPolicy.FailFast);
+        var view = (RespireClient)fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.Queue);
+        var queued = view.GetStringAsync("queued").AsTask();
+        await fixture.Handshake.Task.WaitAsync(Limit);
+
+        await Assert.That(async () => await fixture.Client.GetStringAsync("fast").AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(queued.IsCompleted).IsFalse();
+
+        await fixture.ReleaseAsync();
+        await Assert.That(await queued.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(fixture.Server.ReceivedCommands.Where(IsApplicationCommand).ToArray())
+            .IsEquivalentTo(new[] { "GET queued" }, CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task BacklogPolicyViewKeepsTheSourceViewSettings()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var prefixed = fixture.Client.WithKeyPrefix("tenant:");
+        var view = prefixed.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await Assert.That(fixture.Client.WithBacklogPolicy(RespireBacklogPolicy.Queue)).IsSameReferenceAs(fixture.Client);
+        await Assert.That(view.WithBacklogPolicy(RespireBacklogPolicy.FailFast)).IsSameReferenceAs(view);
+        await Assert.That(((RespireClient)view).BacklogPolicy).IsEqualTo(RespireBacklogPolicy.FailFast);
+        await Assert.That(((RespireClient)view.WithKeyPrefix("a:")).BacklogPolicy).IsEqualTo(RespireBacklogPolicy.FailFast);
+        await Assert.That(view.ResolveKey("key").ToString()).IsEqualTo("tenant:key");
+        await Assert.That(() => fixture.Client.WithBacklogPolicy((RespireBacklogPolicy)42))
+            .ThrowsExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task EnabledCommandRetriesRemainInsideTheQueuedOperation(bool longTimeout)

@@ -18,16 +18,16 @@ internal sealed partial class ClusterRouter
         get; set;
     }
 
-    internal bool ShouldBacklog(int? slot, RespireReadFrom readFrom = RespireReadFrom.Primary)
+    internal bool ShouldBacklog(RespireBacklogPolicy policy, int? slot, RespireReadFrom readFrom = RespireReadFrom.Primary)
     {
-        var shouldBacklog = ShouldBacklogCore(slot, readFrom);
+        var shouldBacklog = ShouldBacklogCore(policy, slot, readFrom);
         BacklogAdmissionCheckedForTests?.Invoke(shouldBacklog);
         return shouldBacklog;
     }
 
-    private bool ShouldBacklogCore(int? slot, RespireReadFrom readFrom)
+    private bool ShouldBacklogCore(RespireBacklogPolicy policy, int? slot, RespireReadFrom readFrom)
     {
-        if (_options.BacklogPolicy != RespireBacklogPolicy.Queue
+        if (policy != RespireBacklogPolicy.Queue
             || Volatile.Read(ref _hasBacklogConnection) == 0 && !_primary.IsInitialized)
         {
             return false;

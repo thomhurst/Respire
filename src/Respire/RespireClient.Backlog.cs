@@ -85,7 +85,7 @@ public sealed partial class RespireClient
         }
     }
 
-    internal bool UsesPrimaryBacklog => _core.Options.BacklogPolicy == RespireBacklogPolicy.Queue
+    internal bool UsesPrimaryBacklog => _backlogPolicy == RespireBacklogPolicy.Queue
         && _core.Cluster is null && (_core.Sentinel is { } sentinel
             ? sentinel.Current is not null : _core.Multiplexer.IsInitialized);
 

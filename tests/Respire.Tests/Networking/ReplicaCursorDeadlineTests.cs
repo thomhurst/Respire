@@ -75,7 +75,7 @@ public class ReplicaCursorDeadlineTests
             using var first = await view.ExecuteAsync(RespireCommands.Key.SCAN, ["0"]);
         }
 
-        await Assert.That(router.CanQueue(RespireReadFrom.Replica)).IsEqualTo(!failFast);
+        await Assert.That(router.CanQueue(client.BacklogPolicy, RespireReadFrom.Replica)).IsEqualTo(!failFast);
         var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         if (surface != "fire-and-forget" && !cancel)
