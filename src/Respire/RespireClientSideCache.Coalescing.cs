@@ -15,7 +15,9 @@ internal sealed partial class ClientSideCacheCoordinator
     internal static long SharedReadRetirements => Interlocked.Read(ref _sharedReadRetirements);
 
     private readonly Lock _sharedReadLock = new();
-    private readonly Dictionary<ClientCacheCommandKey, SharedRead> _sharedReads = new();
+    // Reads with different backlog policies never share a pending producer: a fail-fast
+    // caller must not wait on a queued read. Completed values are still shared by the store.
+    private readonly Dictionary<(ClientCacheCommandKey Identity, RespireBacklogPolicy BacklogPolicy), SharedRead> _sharedReads = new();
     private readonly HashSet<SharedRead> _activeSharedReads = new();
     private bool _sharedReadsStopped;
     // Invalidation publishes its barrier before reading admissions, then joinable reads.
@@ -41,11 +43,11 @@ internal sealed partial class ClientSideCacheCoordinator
         ClientCacheCommandKey identity, TState state,
         Func<TState, CancellationToken, ValueTask<RespValue>> read,
         CancellationToken cancellationToken)
-        => CoalesceReadAsync(identity, (State: state, Read: read),
+        => CoalesceReadAsync(identity, RespireBacklogPolicy.Queue, (State: state, Read: read),
             static (state, token, _) => state.Read(state.State, token), cancellationToken, default);
 
     internal ValueTask<RespValue> CoalesceReadAsync<TState>(
-        ClientCacheCommandKey identity, TState state,
+        ClientCacheCommandKey identity, RespireBacklogPolicy backlogPolicy, TState state,
         Func<TState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<RespValue>> read,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation callerObservation = default)
     {
@@ -56,7 +58,7 @@ internal sealed partial class ClientSideCacheCoordinator
             return read(state, cancellationToken, callerObservation);
         }
 
-        var shared = JoinSharedRead<RespValue>(identity, out var owner);
+        var shared = JoinSharedRead<RespValue>(identity, backlogPolicy, out var owner);
 
         // Start outside the gate: transport callbacks and metrics may reenter the cache.
         // Every producer snapshots its inputs before its first asynchronous suspension.
@@ -70,7 +72,7 @@ internal sealed partial class ClientSideCacheCoordinator
     }
 
     internal ValueTask<TResult> CoalesceGetReadAsync<TReadState, TState, TResult>(
-        ClientCacheCommandKey identity, TReadState readState,
+        ClientCacheCommandKey identity, RespireBacklogPolicy backlogPolicy, TReadState readState,
         Func<TReadState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<GetReadResult>> read,
         TState state, GetReadConverter<TState, TResult> converter,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation callerObservation = default)
@@ -82,7 +84,7 @@ internal sealed partial class ClientSideCacheCoordinator
             return ConvertGetReadAsync(read(readState, cancellationToken, callerObservation), state, converter);
         }
 
-        var shared = JoinSharedRead<GetReadResult>(identity, out var owner);
+        var shared = JoinSharedRead<GetReadResult>(identity, backlogPolicy, out var owner);
 
         if (owner)
         {
@@ -102,7 +104,7 @@ internal sealed partial class ClientSideCacheCoordinator
         return converter(state, in result);
     }
 
-    private SharedRead<T> JoinSharedRead<T>(ClientCacheCommandKey identity, out bool owner)
+    private SharedRead<T> JoinSharedRead<T>(ClientCacheCommandKey identity, RespireBacklogPolicy backlogPolicy, out bool owner)
     {
         SharedRead shared;
         owner = false;
@@ -117,10 +119,10 @@ internal sealed partial class ClientSideCacheCoordinator
                 ObjectDisposedException.ThrowIf(_sharedReadsStopped, this);
                 var mutationActive = HasActiveMutation(in identity);
 
-                if (mutationActive || Volatile.Read(ref _sharedReadInvalidations) != 0 || !_sharedReads.TryGetValue(identity, out shared!))
+                if (mutationActive || Volatile.Read(ref _sharedReadInvalidations) != 0 || !_sharedReads.TryGetValue((identity, backlogPolicy), out shared!))
                 {
                     // Borrowed binary arguments must not outlive the caller that supplied them.
-                    shared = new SharedRead<T>(identity.Snapshot());
+                    shared = new SharedRead<T>(identity.Snapshot(), backlogPolicy);
                     // Reads starting during invalidation cannot become joinable: their producer
                     // may still observe the store before its entries have been removed.
                     if (!mutationActive && Volatile.Read(ref _sharedReadInvalidations) == 0)
@@ -310,15 +312,15 @@ internal sealed partial class ClientSideCacheCoordinator
     // Call only under _sharedReadLock: the dictionary and its published count move together.
     private void AddSharedRead(SharedRead shared)
     {
-        _sharedReads.Add(shared.Identity, shared);
+        _sharedReads.Add((shared.Identity, shared.BacklogPolicy), shared);
         Volatile.Write(ref _joinableSharedReadCount, _sharedReads.Count);
     }
 
     private void RemoveSharedRead(SharedRead shared)
     {
-        if (_sharedReads.TryGetValue(shared.Identity, out var current) && ReferenceEquals(current, shared))
+        if (_sharedReads.TryGetValue((shared.Identity, shared.BacklogPolicy), out var current) && ReferenceEquals(current, shared))
         {
-            _sharedReads.Remove(shared.Identity);
+            _sharedReads.Remove((shared.Identity, shared.BacklogPolicy));
             Volatile.Write(ref _joinableSharedReadCount, _sharedReads.Count);
         }
     }
@@ -431,9 +433,10 @@ internal sealed partial class ClientSideCacheCoordinator
         }
     }
 
-    private abstract class SharedRead(ClientCacheCommandKey identity)
+    private abstract class SharedRead(ClientCacheCommandKey identity, RespireBacklogPolicy backlogPolicy)
     {
         internal readonly ClientCacheCommandKey Identity = identity;
+        internal readonly RespireBacklogPolicy BacklogPolicy = backlogPolicy;
         internal readonly CancellationTokenSource Cancellation = new();
         internal readonly DispatchResponseSource<bool> ErrorOwner = DispatchResponseSource<bool>.Start();
 
@@ -447,7 +450,8 @@ internal sealed partial class ClientSideCacheCoordinator
         internal abstract void Fail(Exception error);
     }
 
-    private sealed class SharedRead<T>(ClientCacheCommandKey identity) : SharedRead(identity)
+    private sealed class SharedRead<T>(ClientCacheCommandKey identity, RespireBacklogPolicy backlogPolicy)
+        : SharedRead(identity, backlogPolicy)
     {
         internal readonly TaskCompletionSource<T> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
 

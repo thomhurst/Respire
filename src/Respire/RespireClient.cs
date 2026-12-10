@@ -2607,7 +2607,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     {
         var identity = new ClientCacheCommandKey("GET", resolvedKey.AsValue());
         return cache.CoalesceGetReadAsync(
-            identity, (Client: this, Key: resolvedKey, Cache: cache, DecodeString: decodeString),
+            identity, _backlogPolicy, (Client: this, Key: resolvedKey, Cache: cache, DecodeString: decodeString),
             static (state, token, producerObservation) => state.Client.FetchGetCacheReadAsync(state.Key, state.Cache, token, 0,
                 static (int _, in ClientSideCacheCoordinator.GetReadResult value) => value,
                 transferResponse: true, decodeString: state.DecodeString, observation: producerObservation),
@@ -2820,7 +2820,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         var identity = new ClientCacheCommandKey("MGET", identityArguments);
         using var response = await cache.CoalesceReadAsync(
-            identity, (Client: this, Keys: missingKeys, Count: missingCount, Cache: cache, Slot: clusterSlot),
+            identity, _backlogPolicy, (Client: this, Keys: missingKeys, Count: missingCount, Cache: cache, Slot: clusterSlot),
             static (state, token, producerObservation) => state.Client.FetchManyAndCacheAsync(
                 state.Keys, state.Count, state.Cache, token, state.Client,
                 static (RespireClient _, in RespValue value) => value, transferResponse: true, clusterSlot: state.Slot,
@@ -3642,7 +3642,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         => !cache.CoalesceConcurrentMisses
             ? FetchQueryAndCacheAsync(operation, command, cache, request, cancellationToken, observation)
             : cache.CoalesceReadAsync(
-                request.Query, (Client: this, Operation: operation, Command: command, Cache: cache, Request: request),
+                request.Query, _backlogPolicy, (Client: this, Operation: operation, Command: command, Cache: cache, Request: request),
                 static (state, token, producerObservation) => state.Client.FetchQueryAndCacheAsync(
                     state.Operation, state.Command, state.Cache, state.Request, token, producerObservation), cancellationToken, observation);
 

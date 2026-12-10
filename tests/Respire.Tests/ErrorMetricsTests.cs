@@ -2296,7 +2296,7 @@ public partial class ErrorMetricsTests
         Task<RespValue> Read(CancellationToken token)
         {
             return DispatchResponseSource<RespValue>.Run((Token: token, Cache: cache, Identity: identity, Release: release),
-                static (state, caller) => state.Cache.CoalesceReadAsync(state.Identity, state.Release,
+                static (state, caller) => state.Cache.CoalesceReadAsync(state.Identity, RespireBacklogPolicy.Queue, state.Release,
                     static (source, _, producer) =>
                     {
                         producer!.Handled(new RespireServerException("MOVED 1 private-host:6379"));

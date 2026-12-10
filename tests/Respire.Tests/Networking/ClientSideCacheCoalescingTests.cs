@@ -574,6 +574,44 @@ public class ClientSideCacheCoalescingTests
     }
 
     [Test]
+    public async Task PendingReadIsSharedOnlyWithinOneBacklogPolicy()
+    {
+        var cache = new ClientSideCacheCoordinator(new() { CoalesceConcurrentMisses = true });
+        var identity = new ClientCacheCommandKey("GET", "key");
+        var queued = new TaskCompletionSource<RespValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var queueCalls = 0;
+        var failFastCalls = 0;
+
+        ValueTask<RespValue> ReadQueued(int _, CancellationToken token, RespireTelemetry.ErrorObservation observation)
+        {
+            Interlocked.Increment(ref queueCalls);
+            return new ValueTask<RespValue>(queued.Task.WaitAsync(token));
+        }
+
+        ValueTask<RespValue> ReadFailFast(int _, CancellationToken token, RespireTelemetry.ErrorObservation observation)
+        {
+            Interlocked.Increment(ref failFastCalls);
+            return ValueTask.FromException<RespValue>(new RespireConnectionException("disconnected"));
+        }
+
+        var waiting = cache.CoalesceReadAsync(identity, RespireBacklogPolicy.Queue, 0, ReadQueued, default).AsTask();
+        var joined = cache.CoalesceReadAsync(identity, RespireBacklogPolicy.Queue, 0, ReadQueued, default).AsTask();
+
+        // A fail-fast caller must not wait on the queued producer for the same key.
+        await Assert.That(async () => await cache.CoalesceReadAsync(
+                identity, RespireBacklogPolicy.FailFast, 0, ReadFailFast, default).AsTask().WaitAsync(Timeout))
+            .Throws<RespireConnectionException>();
+        await Assert.That(failFastCalls).IsEqualTo(1);
+        await Assert.That(waiting.IsCompleted).IsFalse();
+
+        queued.TrySetResult(RespValue.BulkString("value"u8.ToArray()));
+        using var first = await waiting.WaitAsync(Timeout);
+        using var second = await joined.WaitAsync(Timeout);
+        await Assert.That(queueCalls).IsEqualTo(1);
+        await Assert.That(cache.ActiveSharedReadCount).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task TransportFailureFansOutWithoutReplayAndReconnectStartsNewTrackedRead()
     {
         await using var server = new FakeRespServer(2, Hello, FakeRespServer.OkReply)

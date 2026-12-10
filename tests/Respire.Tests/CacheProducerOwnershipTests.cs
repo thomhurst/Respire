@@ -184,7 +184,7 @@ public class CacheProducerOwnershipTests
         private static ValueTask<string> ReadCore(Producer producer, ClientCacheCommandKey identity,
             CancellationToken token, Func<string>? converter, RespireTelemetry.ErrorObservation caller)
             => producer.Typed
-                ? producer.Cache.CoalesceGetReadAsync(identity, producer,
+                ? producer.Cache.CoalesceGetReadAsync(identity, RespireBacklogPolicy.Queue, producer,
                     static async (state, _, observation) =>
                     {
                         state.Observation = observation;
@@ -192,7 +192,7 @@ public class CacheProducerOwnershipTests
                         var response = await state.Reply.Task.ConfigureAwait(false);
                         return new ClientSideCacheCoordinator.GetReadResult(response, "key", null, null, null);
                     }, converter, static (Func<string>? convert, in ClientSideCacheCoordinator.GetReadResult result) => convert is null ? result.GetString()! : convert(), token, caller)
-                : ConvertRawAsync(producer.Cache.CoalesceReadAsync(identity, producer,
+                : ConvertRawAsync(producer.Cache.CoalesceReadAsync(identity, RespireBacklogPolicy.Queue, producer,
                     static (state, _, observation) =>
                     {
                         state.Observation = observation;
