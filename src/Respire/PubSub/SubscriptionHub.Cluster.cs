@@ -568,6 +568,7 @@ internal sealed partial class SubscriptionHub
         };
         primary.Connection = await RespireConnection.ConnectAsync(owner.Host, owner.Port, options, core.Logger, cancellationToken)
             .ConfigureAwait(false);
+        StartKeepAlive(primary.Connection);
 
         lock (_gate)
         {

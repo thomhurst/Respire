@@ -1007,6 +1007,21 @@ public sealed record RespireOptions
         get; init;
     } = RespireSubscriptionOverflow.DropOldest;
 
+    /// <summary>
+    /// How often each subscription connection sends <c>PING</c> to check that it is still alive.
+    /// When a <c>PING</c> gets no reply within the same interval, the connection closes and its
+    /// subscriptions recover on a new connection. Default: 60 seconds. Null disables the check.
+    /// </summary>
+    /// <remarks>
+    /// Subscription connections are idle while no messages arrive, so a NAT, load balancer or
+    /// container network that silently drops the idle flow would otherwise stop delivery without
+    /// a reconnect. Must be between one millisecond and the timer limit (about 49.7 days).
+    /// </remarks>
+    public TimeSpan? SubscriptionPingInterval
+    {
+        get; init;
+    } = TimeSpan.FromSeconds(60);
+
     // Advanced wire tuning — the defaults are right for almost everyone.
 
     /// <summary>Initial size of the pooled parse buffer each connection reads into.</summary>
@@ -1165,6 +1180,10 @@ public sealed record RespireOptions
             GatheredWriteStallTimeout is null || GatheredWriteStallTimeout == Timeout.InfiniteTimeSpan
                 || GatheredWriteStallTimeout >= TimeSpan.FromMilliseconds(1),
             nameof(GatheredWriteStallTimeout), "must be at least one millisecond, Timeout.InfiniteTimeSpan, or null");
+        Require(SubscriptionPingInterval is null
+                || (SubscriptionPingInterval >= TimeSpan.FromMilliseconds(1)
+                    && SubscriptionPingInterval.Value.TotalMilliseconds <= uint.MaxValue - 1d),
+            nameof(SubscriptionPingInterval), "must be between one millisecond and the timer limit (about 49.7 days), or null");
         Require(ReceiveBufferSize >= 1, nameof(ReceiveBufferSize), "must be at least one");
         Require(WriteBufferSize >= 1, nameof(WriteBufferSize), "must be at least one");
         Require(MaxInflightCommands >= 1, nameof(MaxInflightCommands), "must be at least one");

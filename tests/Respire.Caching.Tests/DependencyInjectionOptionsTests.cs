@@ -292,6 +292,7 @@ public class DependencyInjectionOptionsTests
             ["TcpKeepAliveRetryCount"] = "5",
             ["SubscriptionBufferSize"] = "333",
             ["SubscriptionOverflow"] = "DropNewest",
+            ["SubscriptionPingInterval"] = "00:00:45",
             ["ReceiveBufferSize"] = "32768",
             ["WriteBufferSize"] = "16384",
             ["MaxInflightCommands"] = "444",

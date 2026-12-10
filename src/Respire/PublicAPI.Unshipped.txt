@@ -1583,3 +1583,5 @@ Respire.IRespireKeyProtectionCommands.UnprotectAsync(Respire.RespireKey key, Res
 Respire.RespireKeyProtection
 Respire.RespireKeyProtection.NoEvict = 1 -> Respire.RespireKeyProtection
 Respire.RespireKeyProtection.None = 0 -> Respire.RespireKeyProtection
+Respire.RespireOptions.SubscriptionPingInterval.get -> System.TimeSpan?
+Respire.RespireOptions.SubscriptionPingInterval.init -> void

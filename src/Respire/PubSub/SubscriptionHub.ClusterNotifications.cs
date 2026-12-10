@@ -499,6 +499,7 @@ internal sealed partial class SubscriptionHub
             cancellationToken, _lifetimeCancellation.Token);
         var connection = await RespireConnection.ConnectAsync(endpoint.Host, endpoint.Port, options,
             core.Logger, connectCancellation.Token).ConfigureAwait(false);
+        StartKeepAlive(connection);
         Volatile.Write(ref node.PendingEpoch, epoch);
         List<(RespireSubscriptionKind Kind, RespireChannel Name)>? rejected = null;
 

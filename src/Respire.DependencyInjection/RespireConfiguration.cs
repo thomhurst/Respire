@@ -90,6 +90,7 @@ internal static partial class RespireConfiguration
         TcpKeepAliveRetryCount = OptionalInt32(section, "TcpKeepAliveRetryCount", options.TcpKeepAliveRetryCount),
         SubscriptionBufferSize = section.GetValue("SubscriptionBufferSize", options.SubscriptionBufferSize),
         SubscriptionOverflow = section.GetValue("SubscriptionOverflow", options.SubscriptionOverflow),
+        SubscriptionPingInterval = OptionalTimeSpan(section, "SubscriptionPingInterval", options.SubscriptionPingInterval),
         ReceiveBufferSize = section.GetValue("ReceiveBufferSize", options.ReceiveBufferSize),
         WriteBufferSize = section.GetValue("WriteBufferSize", options.WriteBufferSize),
         MaxInflightCommands = section.GetValue("MaxInflightCommands", options.MaxInflightCommands),

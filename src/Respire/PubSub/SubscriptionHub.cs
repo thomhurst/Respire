@@ -885,6 +885,8 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
                 throw new OperationCanceledException(error.Message, error, cancellationToken);
             }
 
+            StartKeepAlive(connection);
+
             lock (_gate)
             {
                 _connection = connection;
@@ -916,6 +918,16 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         finally
         {
             _connectionGate.Release();
+        }
+    }
+
+    // Subscription connections are idle by design. A periodic PING detects a silently dropped
+    // flow; an unanswered PING closes the connection, which starts its watcher's recovery.
+    private void StartKeepAlive(RespireConnection connection)
+    {
+        if (core.Options.SubscriptionPingInterval is { } interval)
+        {
+            connection.StartKeepAlive(interval);
         }
     }
 
