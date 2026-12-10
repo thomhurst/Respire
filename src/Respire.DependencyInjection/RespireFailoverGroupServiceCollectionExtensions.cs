@@ -97,7 +97,8 @@ public static class RespireFailoverGroupServiceCollectionExtensions
             {
                 bound = RespireConfiguration.ApplyFailoverGroup(configuration);
             }
-            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or FormatException or OverflowException)
+            catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or FormatException
+                or OverflowException or RespireConfigurationException)
             {
                 throw new OptionsValidationException(name, typeof(RespireFailoverGroupSettings),
                     [$"Invalid Respire failover group configuration in '{configuration.Path}': {exception.Message}"]);

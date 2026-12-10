@@ -83,7 +83,7 @@ var lazyGroup = RespireFailoverGroup.Create(
 
 - `Create` checks the configuration rules but opens no connection. The first probe round starts at once.
 - Until that round selects an endpoint, `ActiveClient` and `Client` use the highest-priority candidate, whose first command connects as a lazy client does, and `IsConnected` is `false`.
-- Its first selection raises `EndpointSwitched` with `FirstHealthy`.
+- Its first selection raises `EndpointSwitched` with `FirstHealthy`. The probe round runs in the background, so a handler subscribed after it completes misses that event; read `IsConnected` and `ActiveClient` instead. A host-registered group usually selects before application code subscribes.
 - Candidates that turn out to share a deployment are marked unhealthy rather than rejected, as described in [Duplicate deployments](#duplicate-deployments).
 
 ## Register with dependency injection
@@ -155,7 +155,7 @@ failback. The group fails back to the highest-priority endpoint that has complet
 Subscribe to `EndpointSwitched` for resubscription or diagnostics. `Reason` is a
 `RespireFailoverSwitchReasons` constant.
 
-- For a group from `ConnectAsync`, the initial selection happens before you can subscribe, so the event never reports `FirstHealthy` (only metrics and logs do). Read `ActiveClient` after connecting to see the initial endpoint. A group from `Create` reports its first selection.
+- For a group from `ConnectAsync`, the initial selection happens before you can subscribe, so the event never reports `FirstHealthy` (only metrics and logs do). Read `ActiveClient` after connecting to see the initial endpoint. A group from `Create` reports its first selection only to handlers subscribed before it completes.
 - `RecoveredFromNoHealthyEndpoint` marks recovery after every endpoint was unhealthy.
 - A client reference from `ActiveClient` obtained before a switch stays on its original deployment; `Client` follows switches. All candidate clients stay alive until disposal, so in-flight calls are not interrupted or replayed.
 - Pub/sub subscriptions stay on their original deployment; recreate them after a switch.

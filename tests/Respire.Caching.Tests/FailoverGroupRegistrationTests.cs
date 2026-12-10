@@ -121,6 +121,7 @@ public class FailoverGroupRegistrationTests
     [Arguments("Candidates:0:ReconnectPolicy:MaxAttempts", "3", "unlimited reconnect policy")]
     [Arguments("ProbeInterval", "00:00:00", "ProbeInterval")]
     [Arguments("Candidates:0:CommandTimeout", "invalid", "Redis:Candidates:0:CommandTimeout")]
+    [Arguments("Candidates:0:ConnectionString", "east.example:notaport", "Redis")]
     public async Task Host_RejectsInvalidGroupConfigurationAtStartup(string key, string value, string message)
     {
         var builder = Host.CreateApplicationBuilder();

@@ -122,7 +122,8 @@ public static class RespireFailoverSwitchReasons
     /// the first selection happens before callers can subscribe to <see cref="RespireFailoverGroup.EndpointSwitched"/>,
     /// so this reason is reported only through the <c>respire.failover.endpoint.switches</c> metric and logs.
     /// A group from <see cref="RespireFailoverGroup.Create(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?)"/>
-    /// selects in the background, so its handlers can receive this reason.
+    /// selects in the background, so a handler subscribed before that selection completes receives this reason;
+    /// a later handler does not.
     /// </remarks>
     public const string FirstHealthy = "first-healthy";
 
@@ -220,7 +221,8 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
     /// <remarks>
     /// The initial selection made during connection is not raised; read <see cref="ActiveClient"/> after connecting instead.
     /// A group from <see cref="Create(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?)"/> raises its first
-    /// selection with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/>.
+    /// selection with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/>, but only to handlers subscribed before that
+    /// selection completes.
     /// Handlers run synchronously on the health monitor, so a slow handler delays the next probe round.
     /// Keep handlers short, and never wait for <see cref="DisposeAsync"/> from a handler, synchronously or
     /// asynchronously: disposal waits for the monitor, which is running the handler. Handler exceptions are
@@ -372,8 +374,9 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
     /// </para>
     /// <para>
     /// Configuration rules are checked here. Candidates that turn out to share a deployment are marked
-    /// unhealthy by the probes rather than rejected, and the group raises <see cref="EndpointSwitched"/>
-    /// with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/> for its first selection.
+    /// unhealthy by the probes rather than rejected. The first selection raises <see cref="EndpointSwitched"/>
+    /// with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/>; the probe round runs in the background, so a
+    /// handler subscribed after it completes does not see that event.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="candidates"/> is null.</exception>
