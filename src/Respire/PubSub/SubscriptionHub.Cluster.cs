@@ -725,7 +725,8 @@ internal sealed partial class SubscriptionHub
         }
     }
 
-    private async ValueTask UnsubscribePrimaryAsync(PrimarySubscriptionConnection primary, RespireChannel name, CancellationToken cancellationToken)
+    private async ValueTask UnsubscribePrimaryAsync(PrimarySubscriptionConnection primary, RespireChannel name,
+        CancellationToken cancellationToken, bool observeDeadlineCancellation = false)
     {
         lock (_gate)
         {
@@ -736,11 +737,11 @@ internal sealed partial class SubscriptionHub
 
         }
 
-        await SendShardedUnsubscribeAsync(primary, name, cancellationToken).ConfigureAwait(false);
+        await SendShardedUnsubscribeAsync(primary, name, cancellationToken, observeDeadlineCancellation).ConfigureAwait(false);
     }
 
     private async ValueTask SendShardedUnsubscribeAsync(PrimarySubscriptionConnection primary, RespireChannel name,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool observeDeadlineCancellation = false)
     {
         lock (_gate)
         {
@@ -753,7 +754,7 @@ internal sealed partial class SubscriptionHub
         try
         {
             await SendControlAsync(primary.Connection!, UnsubscribeVerb(RespireSubscriptionKind.Sharded), "SUNSUBSCRIBE", name,
-                cancellationToken, instrument: true).ConfigureAwait(false);
+                cancellationToken, instrument: true, observeDeadlineCancellation: observeDeadlineCancellation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is RespireException or OperationCanceledException)
         {
@@ -787,7 +788,10 @@ internal sealed partial class SubscriptionHub
 
             if (primary is not null && !_disposed)
             {
-                await UnsubscribePrimaryAsync(primary, name, _lifetimeCancellation.Token).ConfigureAwait(false);
+                // Bounded even when command timeouts are disabled: an unanswered SUNSUBSCRIBE closes the primary.
+                using var timeout = CommandTimeoutCancellation.CreateForTimeout(_lifetimeCancellation.Token, ControlTimeout);
+                await UnsubscribePrimaryAsync(primary, name, timeout.Token, observeDeadlineCancellation: true)
+                    .ConfigureAwait(false);
             }
         }
     }

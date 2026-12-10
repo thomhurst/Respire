@@ -435,7 +435,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
         if (IsClusterSharded(subscription.Kind))
         {
-            var group = await _shardedUnsubscribes.EnterAsync(CancellationToken.None).ConfigureAwait(false);
+            var entering = _shardedUnsubscribes.EnterAsync(CancellationToken.None).AsTask();
+            await WaitClosingStalledConnectionsAsync(entering, sharded: true).ConfigureAwait(false);
+            var group = await entering.ConfigureAwait(false);
 
             try
             {
@@ -456,7 +458,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             return;
         }
 
-        var unsubscribes = await EnterUnsubscribesAsync().ConfigureAwait(false);
+        var enteringUnsubscribes = _unsubscribes.EnterAsync(CancellationToken.None).AsTask();
+        await WaitClosingStalledConnectionsAsync(enteringUnsubscribes, sharded: false).ConfigureAwait(false);
+        var unsubscribes = await enteringUnsubscribes.ConfigureAwait(false);
 
         try
         {
@@ -469,39 +473,117 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     }
 
     /// <summary>
-    /// Waits for the unsubscribe turn at the control gate. A command ahead of it can hold the gate with no deadline
-    /// when command timeouts are disabled; if no reply completes on the connection for a whole control timeout while
-    /// a command waits, the connection is closed. Pub/sub messages do not count as replies. Closing fails the
-    /// command, releases the gate, and clears the connection's server-side routes; recovery replays only the routes
-    /// still in use. A queue that keeps receiving replies is never interrupted.
+    /// Waits for a removal's turn at a control gate. A command ahead of it can hold the gate with no deadline when
+    /// command timeouts are disabled. After each control timeout, every connection behind that gate on which a
+    /// command waited for the whole slice with no reply completing is closed. Pub/sub messages do not count as
+    /// replies. Closing fails the command, releases the gate, and clears the connection's server-side routes;
+    /// recovery replays only the routes still in use. A queue that keeps receiving replies is never interrupted.
     /// </summary>
-    private async ValueTask<SubscriptionControlQueue<RespireConnection>.Group> EnterUnsubscribesAsync()
+    /// <param name="entering">The gate acquisition; it is never abandoned, so the caller awaits it afterwards.</param>
+    /// <param name="sharded">
+    /// True for the sharded gate, whose commands run on primary connections; otherwise the ordinary gate, whose
+    /// commands run on the subscription connection and on cluster keyspace-notification node connections.
+    /// </param>
+    private async ValueTask WaitClosingStalledConnectionsAsync(Task entering, bool sharded)
     {
-        var entering = _unsubscribes.EnterAsync(CancellationToken.None).AsTask();
+        if (entering.IsCompleted)
+        {
+            return;
+        }
+
         var slice = ControlTimeout <= MaximumWaitSlice ? ControlTimeout : MaximumWaitSlice;
+        List<ControlConnectionSample> samples = [];
 
         while (true)
         {
-            var connection = _connection;
-            var sample = connection?.SampleReceive() ?? default;
+            samples.Clear();
+            SampleControlConnections(samples, sharded);
 
             try
             {
-                return await entering.WaitAsync(slice).ConfigureAwait(false);
+                await entering.WaitAsync(slice).ConfigureAwait(false);
+                return;
             }
             catch (TimeoutException)
             {
-                if (connection is not null && ReferenceEquals(connection, _connection) && connection.IsStalledSince(sample))
+                foreach (var sample in samples)
                 {
-                    AbandonConnection(connection);
+                    if (sample.Connection.IsStalledSince(sample.Sample))
+                    {
+                        CloseStalledConnection(sample);
+                    }
                 }
             }
         }
     }
 
+    private void SampleControlConnections(List<ControlConnectionSample> samples, bool sharded)
+    {
+        lock (_gate)
+        {
+            if (sharded)
+            {
+                foreach (var primary in _primaryConnections.Values.Concat(_askConnections))
+                {
+                    if (primary.Connection is { } primaryConnection)
+                    {
+                        samples.Add(new(primaryConnection, primaryConnection.SampleReceive(), primary, null));
+                    }
+                }
+
+                return;
+            }
+
+            if (_connection is { } connection)
+            {
+                samples.Add(new(connection, connection.SampleReceive(), null, null));
+            }
+
+            foreach (var node in _clusterNotifications.Nodes.Values)
+            {
+                if (node.Connection is { } nodeConnection)
+                {
+                    samples.Add(new(nodeConnection, nodeConnection.SampleReceive(), null, node));
+                }
+            }
+        }
+    }
+
+    private void CloseStalledConnection(ControlConnectionSample sample)
+    {
+        if (sample.Primary is null && sample.Node is null)
+        {
+            AbandonConnection(sample.Connection);
+            return;
+        }
+
+        lock (_gate)
+        {
+            var current = sample.Primary is { } primary
+                ? primary.Connection
+                : sample.Node!.Retired ? null : sample.Node.Connection;
+
+            if (!ReferenceEquals(current, sample.Connection))
+            {
+                return;
+            }
+        }
+
+        // Only the socket is closed, as if the network dropped it. The gate holder sees its command fail, and the
+        // connection's close watcher marks its routes interrupted and recovers the ones still in use.
+        _ = ObserveAbandonedConnectionAsync(sample.Connection.DisposeAsync().AsTask());
+    }
+
+    private readonly record struct ControlConnectionSample(
+        RespireConnection Connection,
+        RespireConnection.ReceiveSample Sample,
+        PrimarySubscriptionConnection? Primary,
+        ClusterNotificationNode? Node);
+
     private async ValueTask RemoveNotificationsAsync(RespireSubscription subscription)
     {
-        await _controlGate.WaitAsync().ConfigureAwait(false);
+        var entering = _controlGate.WaitAsync();
+        await WaitClosingStalledConnectionsAsync(entering, sharded: false).ConfigureAwait(false);
 
         try
         {
