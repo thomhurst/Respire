@@ -7,6 +7,10 @@ internal sealed partial class RespireConnection
 {
     private static readonly RawCommand s_keepAlivePing = new(RespCommands.Ping);
 
+    // Names the keep-alive PING's FIFO entry so the receive path can tell it apart from a
+    // subscription control command.
+    private const string KeepAlivePingName = "PING";
+
     /// <summary>
     /// Sends PING every <paramref name="interval"/> and aborts the connection when a PING gets
     /// no reply within the same interval. Subscription connections are idle by design, so
@@ -56,7 +60,7 @@ internal sealed partial class RespireConnection
                     // No command deadline: canceling the waiter would detach it while its reply
                     // still owns a FIFO position. The reply deadline below bounds the wait instead.
                     ping = SendAsync(s_keepAlivePing, CancellationToken.None,
-                        armCommandDeadline: false, pinToConnection: true).AsTask();
+                        armCommandDeadline: false, commandName: KeepAlivePingName, pinToConnection: true).AsTask();
                     using var reply = await ping.WaitAsync(interval, stop).ConfigureAwait(false);
                 }
                 catch (TimeoutException)
@@ -92,6 +96,14 @@ internal sealed partial class RespireConnection
             // Normal connection teardown.
         }
     }
+
+    /// <summary>
+    /// Receive loop only. Reports whether a subscribe-family frame can answer the FIFO head.
+    /// A keep-alive PING at the head is answered by PONG, so such a frame arriving first is
+    /// unsolicited and must not take the PING's place.
+    /// </summary>
+    private bool HeadAwaitsSubscriptionReply()
+        => _inflight.TryPeek(out var head) && head.CommandName != KeepAlivePingName;
 
     private static async Task ObserveAbandonedPingAsync(Task<RespValue> ping)
     {

@@ -1,4 +1,7 @@
+using System.Collections.Concurrent;
 using System.Text;
+using Respire.Networking;
+using Respire.Protocol;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -30,11 +33,13 @@ public class SubscriptionKeepAliveTests
         var subscribes = SubscribeConnections(server);
         await Assert.That(subscribes[1]).IsNotEqualTo(subscribes[0]);
 
+        // The gap is reported once the new SUBSCRIBE is acknowledged, so a message sent after it
+        // cannot overtake that acknowledgement on the socket.
         await using var reader = subscription.GetAsyncEnumerator();
-        await server.SendRawAsync(Message("news", "after"), subscribes[1]);
-        // Recovery reports the interruption before later messages.
         await Assert.That(await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))).IsTrue();
         await Assert.That(reader.Current.Kind).IsEqualTo(RespireMessageKind.Gap);
+
+        await server.SendRawAsync(Message("news", "after"), subscribes[1]);
         await Assert.That(await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5))).IsTrue();
         await Assert.That(reader.Current.Text).IsEqualTo("after");
     }
@@ -67,6 +72,51 @@ public class SubscriptionKeepAliveTests
         await Task.Delay(300);
 
         await Assert.That(server.ReceivedCommands).DoesNotContain("PING");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task UnsolicitedSunsubscribeDoesNotTakeThePingReply(bool push)
+    {
+        // Redis removes a sharded subscription unsolicited when its slot moves. With only the
+        // keep-alive PING pending, that frame must be reported as unsolicited rather than
+        // completing the PING, or the later PONG would arrive with no command to answer.
+        var unsolicited = Encoding.ASCII.GetBytes($"{(push ? '>' : '*')}3\r\n$12\r\nsunsubscribe\r\n$3\r\nbar\r\n:0\r\n");
+        var suppressed = 0;
+        await using var server = new FakeRespServer("+PONG\r\n"u8.ToArray());
+        server.SuppressReply = command => command == "PING" && Interlocked.CompareExchange(ref suppressed, 1, 0) == 0;
+        var observed = new ConcurrentQueue<bool>();
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions
+            {
+                PushHandler = static (in RespValue _) =>
+                {
+                },
+                SubscriptionPushFilter = (in RespValue _, bool pending) =>
+                {
+                    observed.Enqueue(pending);
+                    return !pending;
+                },
+            });
+        connection.StartKeepAlive(TimeSpan.FromSeconds(1));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (!server.ReceivedCommands.Contains("PING"))
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await server.SendRawAsync([.. unsolicited, .. "+PONG\r\n"u8]);
+
+        // The loop sends the next PING only after the first got its reply on a live connection.
+        while (server.ReceivedCommands.Count(static command => command == "PING") < 2)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await Assert.That(observed.ToArray()).IsEquivalentTo([false]);
+        await Assert.That(connection.IsConnected).IsTrue();
     }
 
     [Test]
