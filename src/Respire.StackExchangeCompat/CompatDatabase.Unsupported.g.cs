@@ -287,12 +287,6 @@ partial class CompatDatabase
     public global::System.Int64 VectorSetLength(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("VectorSetLength");
     /// <inheritdoc />
-    public global::System.Int64[] HashFieldGetExpireDateTime(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetExpireDateTime");
-    /// <inheritdoc />
-    public global::System.Int64[] HashFieldGetTimeToLive(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetTimeToLive");
-    /// <inheritdoc />
     public global::System.Int64[] ListPositions(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @element, global::System.Int64 @count, global::System.Int64 @rank, global::System.Int64 @maxLength, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ListPositions");
     /// <inheritdoc />
@@ -310,12 +304,6 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::StackExchange.Redis.BlessFlags KeyBlessFlags(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeyBlessFlags");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.ExpireResult[] HashFieldExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.DateTime @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldExpire");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.ExpireResult[] HashFieldExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.TimeSpan @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldExpire");
     /// <inheritdoc />
     public global::StackExchange.Redis.ExpireResult[] SetMemberExpire(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::System.DateTime @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SetMemberExpire");
@@ -353,15 +341,6 @@ partial class CompatDatabase
     public global::StackExchange.Redis.Lease<global::StackExchange.Redis.VectorSetSimilaritySearchResult> VectorSetSimilaritySearch(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.VectorSetSimilaritySearchRequest @query, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("VectorSetSimilaritySearch");
     /// <inheritdoc />
-    public global::StackExchange.Redis.Lease<global::System.Byte> HashFieldGetLeaseAndDelete(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetLeaseAndDelete");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.Lease<global::System.Byte> HashFieldGetLeaseAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::System.DateTime @expiry, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetLeaseAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.Lease<global::System.Byte> HashFieldGetLeaseAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::System.Nullable<global::System.TimeSpan> @expiry, global::System.Boolean @persist, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetLeaseAndSetExpiry");
-    /// <inheritdoc />
     public global::StackExchange.Redis.Lease<global::System.Byte> StringGetLease(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("StringGetLease");
     /// <inheritdoc />
@@ -376,9 +355,6 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::StackExchange.Redis.ListPopResult ListRightPop(global::StackExchange.Redis.RedisKey[] @keys, global::System.Int64 @count, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ListRightPop");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.PersistResult[] HashFieldPersist(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldPersist");
     /// <inheritdoc />
     public global::StackExchange.Redis.PersistResult[] SetMemberPersist(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SetMemberPersist");
@@ -467,27 +443,6 @@ partial class CompatDatabase
     public global::StackExchange.Redis.RedisValue DebugObject(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("DebugObject");
     /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldGetAndDelete(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndDelete");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldGetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::System.DateTime @expiry, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldGetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @hashField, global::System.Nullable<global::System.TimeSpan> @expiry, global::System.Boolean @persist, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldSetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.HashEntry[] @hashFields, global::System.DateTime @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldSetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldSetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.HashEntry[] @hashFields, global::System.Nullable<global::System.TimeSpan> @expiry, global::System.Boolean @keepTtl, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldSetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldSetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @field, global::StackExchange.Redis.RedisValue @value, global::System.DateTime @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldSetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue HashFieldSetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @field, global::StackExchange.Redis.RedisValue @value, global::System.Nullable<global::System.TimeSpan> @expiry, global::System.Boolean @keepTtl, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldSetAndSetExpiry");
-    /// <inheritdoc />
     public global::StackExchange.Redis.RedisValue HashRandomField(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HashRandomField");
     /// <inheritdoc />
@@ -571,15 +526,6 @@ partial class CompatDatabase
     /// <inheritdoc />
     public global::StackExchange.Redis.RedisValue[] ArrayLastItems(global::StackExchange.Redis.RedisKey @key, global::System.Int32 @count, global::System.Boolean @reverse, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ArrayLastItems");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue[] HashFieldGetAndDelete(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndDelete");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue[] HashFieldGetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.DateTime @expiry, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndSetExpiry");
-    /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValue[] HashFieldGetAndSetExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @hashFields, global::System.Nullable<global::System.TimeSpan> @expiry, global::System.Boolean @persist, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("HashFieldGetAndSetExpiry");
     /// <inheritdoc />
     public global::StackExchange.Redis.RedisValue[] HashKeys(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("HashKeys");

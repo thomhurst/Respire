@@ -193,7 +193,17 @@ internal static class RawCommandKeyLayouts
             layouts[operation] = layouts[operation] with { Prefixable = true };
         }
 
-        AddPrefixable(LayoutKind.First, "HSETEX", "HPEXPIRE");
+        // Hash-field expiry commands name exactly one key, so deferred raw queues such as the
+        // StackExchange.Redis compatibility batches can route them. HSETEX and HPEXPIRE also stay prefixable.
+        Add(LayoutKind.First,
+            "HEXPIRE", "HEXPIREAT", "HPEXPIREAT", "HPERSIST", "HTTL", "HPTTL", "HEXPIRETIME", "HPEXPIRETIME",
+            "HGETDEL", "HGETEX");
+
+        foreach (var operation in new[] { "HSETEX", "HPEXPIRE" })
+        {
+            layouts.Add(operation, CreateDefinition(operation, LayoutKind.First, deferred: true, prefixable: true));
+        }
+
         return layouts.ToFrozenDictionary(StringComparer.Ordinal);
 
         void Add(LayoutKind kind, params string[] operations)
