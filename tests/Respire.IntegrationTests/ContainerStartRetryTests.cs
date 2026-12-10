@@ -225,6 +225,117 @@ public class ContainerStartRetryTests
         probes.Should().ContainSingle().Which.DisposeCount.Should().Be(1);
     }
 
+    [Test]
+    [Arguments(1)]
+    [Arguments(3)]
+    public async Task ClusterSetupTimeoutStartsAFreshContainer(int timeouts)
+    {
+        var probes = new List<ContainerProbe>();
+        var failures = new List<TimeoutException>();
+        Func<Task<IContainer>> start = () => ContainerStartRetry.StartRedisClusterAsync(() =>
+        {
+            probes.Should().OnlyContain(probe => probe.DisposeCount == 1);
+            var container = ContainerProbe.Create(_ => Task.CompletedTask);
+            probes.Add((ContainerProbe)container);
+            return container;
+        }, [], (_, _) =>
+        {
+            if (failures.Count == timeouts)
+            {
+                return Task.CompletedTask;
+            }
+
+            var failure = new TimeoutException($"controlled cluster formation timeout {failures.Count + 1}");
+            failures.Add(failure);
+            return Task.FromException(failure);
+        });
+
+        if (timeouts < 3)
+        {
+            await using var started = await start();
+            started.Should().BeSameAs(probes[^1]);
+            probes.Should().HaveCount(timeouts + 1);
+            probes[^1].DisposeCount.Should().Be(0);
+        }
+        else
+        {
+            var error = (await start.Should().ThrowAsync<TimeoutException>()).Which;
+            error.InnerException.Should().BeSameAs(failures[2]);
+            error.Message.Should().Contain("controlled cluster formation timeout 3").And.Contain("Container state")
+                .And.Contain("Container logs");
+            error.Data[ContainerStartRetry.PreviousPortCollisionsKey].Should().BeAssignableTo<Exception[]>()
+                .Which.Select(previous => previous.InnerException).Should().Equal(failures.Take(2));
+            probes.Should().HaveCount(3).And.OnlyContain(probe => probe.DisposeCount == 1);
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CallerCancellationDuringClusterSetupIsNeverRetried(bool timeoutAfterCancellation)
+    {
+        using var cancellation = new CancellationTokenSource();
+        var probes = new List<ContainerProbe>();
+        Func<Task> start = () => ContainerStartRetry.StartRedisClusterAsync(() =>
+        {
+            var container = ContainerProbe.Create(_ => Task.CompletedTask);
+            probes.Add((ContainerProbe)container);
+            return container;
+        }, [], async (_, token) =>
+        {
+            await cancellation.CancelAsync();
+
+            if (timeoutAfterCancellation)
+            {
+                throw new TimeoutException("controlled timeout after cancellation");
+            }
+
+            token.ThrowIfCancellationRequested();
+        }, cancellation.Token);
+        (await start.Should().ThrowAsync<OperationCanceledException>()).Which.CancellationToken.Should().Be(cancellation.Token);
+        probes.Should().ContainSingle().Which.DisposeCount.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ClusterFormationTimeoutReportsEachNodeState()
+    {
+        var container = ContainerProbe.Create(_ => Task.CompletedTask);
+        var probe = (ContainerProbe)container;
+        probe.MappedPort = 17000;
+        probe.Execute = (command, _) => Task.FromResult(command[^1] == "INFO"
+            ? new ExecResult($"cluster_state:fail\r\ncluster_slots_assigned:5461\r\ncluster_known_nodes:{(command[4] == "7002" ? 1 : 3)}\r\n", "", 0)
+            : new ExecResult("OK\n", "", 0));
+        var cluster = new RedisClusterTestContainer(container);
+        Func<Task> form = () => cluster.FormClusterAsync(false, TimeSpan.FromMilliseconds(300), CancellationToken.None);
+        var error = (await form.Should().ThrowAsync<TimeoutException>()).Which;
+        error.InnerException.Should().BeAssignableTo<OperationCanceledException>();
+        error.Message.Should().Contain("cluster_state:ok")
+            .And.Contain("Node 7000 CLUSTER INFO: cluster_state:fail, cluster_slots_assigned:5461, cluster_known_nodes:3")
+            .And.Contain("Node 7002 CLUSTER INFO: cluster_state:fail, cluster_slots_assigned:5461, cluster_known_nodes:1");
+    }
+
+    [Test]
+    public async Task CallerCancellationDuringClusterFormationIsNotATimeout()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var container = ContainerProbe.Create(_ => Task.CompletedTask);
+        var probe = (ContainerProbe)container;
+        probe.MappedPort = 17000;
+        probe.Execute = async (command, token) =>
+        {
+            if (command[^1] == "INFO")
+            {
+                await cancellation.CancelAsync();
+                token.ThrowIfCancellationRequested();
+            }
+
+            return new ExecResult("OK\n", "", 0);
+        };
+        var cluster = new RedisClusterTestContainer(container);
+        Func<Task> form = () => cluster.FormClusterAsync(false, TimeSpan.FromMinutes(1), cancellation.Token);
+        await form.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     private static IContainer PublishedContainer(TcpListener listener)
     {
         var container = ContainerProbe.Create(_ => Task.CompletedTask);

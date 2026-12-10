@@ -68,11 +68,15 @@ internal static class ContainerStartRetry
 
     /// <summary>
     /// Starts a container that runs several Redis nodes, and returns it once every node answers through its
-    /// published port. A container with a node that does not is replaced, up to three attempts in total.
+    /// published port. A container with a node that does not, or whose setup times out, is replaced, up to three
+    /// attempts in total.
     /// </summary>
     /// <param name="createContainer">Builds a new, unstarted container on every call.</param>
     /// <param name="redisPorts">The container port of each node, published on random host ports.</param>
-    /// <param name="configure">Optional setup, such as forming the cluster, that runs before the published ports are checked.</param>
+    /// <param name="configure">
+    /// Optional setup, such as forming the cluster, that runs before the published ports are checked. A
+    /// <see cref="TimeoutException"/> from it is reported with the container's state and logs, and retried on a fresh container.
+    /// </param>
     /// <param name="cancellationToken">Cancels the start; no fresh container starts after cancellation.</param>
     internal static Task<TContainer> StartRedisClusterAsync<TContainer>(
         Func<TContainer> createContainer, int[] redisPorts, Func<TContainer, CancellationToken, Task>? configure = null,
@@ -83,7 +87,16 @@ internal static class ContainerStartRetry
         {
             if (configure is not null)
             {
-                await configure(container, token).ConfigureAwait(false);
+                try
+                {
+                    await configure(container, token).ConfigureAwait(false);
+                }
+                catch (TimeoutException error) when (!token.IsCancellationRequested)
+                {
+                    // A slow setup, such as a cluster that converges late on a busy host, may succeed on a fresh container.
+                    string diagnostics = await DescribeContainerAsync(container, token).ConfigureAwait(false);
+                    throw new ContainerSetupTimeoutException($"{error.Message}\n{diagnostics}", error);
+                }
             }
 
             foreach (int redisPort in redisPorts)
@@ -153,7 +166,7 @@ internal static class ContainerStartRetry
                 cancellationToken.ThrowIfCancellationRequested();
 
                 bool collision = started
-                    ? startupError is PublishedPortCollisionException or PublishedNodeUnavailableException
+                    ? startupError is PublishedPortCollisionException or PublishedNodeUnavailableException or ContainerSetupTimeoutException
                     : ContainerPortCollision.IsStandaloneBindCollision(startupError, containerPorts);
 
                 if (attempt >= MaximumAttempts || !collision)
@@ -366,4 +379,6 @@ internal static class ContainerStartRetry
     private sealed class PublishedPortCollisionException(string message) : IOException(message);
 
     private sealed class PublishedNodeUnavailableException(string message, Exception innerException) : IOException(message, innerException);
+
+    private sealed class ContainerSetupTimeoutException(string message, Exception innerException) : TimeoutException(message, innerException);
 }
