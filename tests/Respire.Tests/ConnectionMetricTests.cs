@@ -539,7 +539,7 @@ public class ConnectionMetricTests
         var closed = await capture.WaitForCloseAsync();
         await Assert.That(closed.Tags["redis.client.connection.close.reason"]).IsEqualTo("error");
         await Assert.That(closed.Tags["redis.client.errors.category"]).IsEqualTo("auth");
-        await Assert.That(closed.Tags["error.type"]).IsEqualTo(typeof(RespireServerException).FullName);
+        await Assert.That(closed.Tags["error.type"]).IsEqualTo(typeof(RespireAuthenticationException).FullName);
     }
 
     [NotInParallel]

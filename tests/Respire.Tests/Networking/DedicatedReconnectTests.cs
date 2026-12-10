@@ -83,8 +83,10 @@ public class DedicatedReconnectTests
             new RespireConnectionOptions { Database = 1, ReconnectPolicy = Policy() with { MaxAttempts = null } }, null,
             _ => Interlocked.Increment(ref events));
         using var deadline = new CancellationTokenSource(Deadline);
-        var error = await Assert.That(async () => await pool.RentAsync(deadline.Token)).ThrowsExactly<RespireConnectionException>();
-        var serverError = await Assert.That(error!.InnerException).IsTypeOf<RespireServerException>();
+        var error = await Assert.That(async () => await pool.RentAsync(deadline.Token)).Throws<RespireConnectionException>();
+        var expected = code is "WRONGPASS" or "NOAUTH" ? typeof(RespireAuthenticationException) : typeof(RespireConnectionException);
+        await Assert.That(error!.GetType()).IsEqualTo(expected);
+        var serverError = await Assert.That(error.InnerException).IsTypeOf<RespireServerException>();
         await Assert.That(serverError!.Code).IsEqualTo(code);
         await Assert.That(server.CommandsSeen).IsEqualTo(1);
         await Assert.That(Volatile.Read(ref events)).IsEqualTo(0);
@@ -142,7 +144,7 @@ public class DedicatedReconnectTests
                 }
             });
         using var deadline = new CancellationTokenSource(Deadline);
-        await Assert.That(async () => await pool.RentAsync(deadline.Token)).ThrowsExactly<RespireConnectionException>();
+        await Assert.That(async () => await pool.RentAsync(deadline.Token)).ThrowsExactly<RespireAuthenticationException>();
         var stopped = await terminal.Task.WaitAsync(deadline.Token);
         await Assert.That(stopped.ReconnectExhausted).IsFalse();
         await Assert.That(stopped.ReconnectAttempt).IsEqualTo(1);

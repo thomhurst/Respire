@@ -17,6 +17,8 @@ await using var redis = await RespireClient.ConnectAsync("redis://localhost:6379
 
 `ConnectAsync` connects before returning, so an unreachable server fails here. Standalone clients throw the underlying error, such as `SocketException` (refused) or `RespireTimeoutException` (`ConnectTimeout` expired). Cluster clients wrap seed failures in `RespireConnectionException`.
 
+A rejected password or a server that requires one (`WRONGPASS`, `NOAUTH`, or any `AUTH` error) throws `RespireAuthenticationException`, a `RespireConnectionException`, whether the password comes from `Password`, the connection string, or a credential provider. With a plain password, `InnerException` is the `RespireServerException` with the server's reply. With a credential provider, the message omits the server reply because it can echo the secret. Authentication failures are not retried and do not count toward an endpoint's circuit breaker.
+
 When all Cluster seeds fail, the exception message lists the configured seed endpoints, and `InnerException` preserves the candidate failures (an `AggregateException` when several fail). Check those addresses from the application's network, then check TLS settings and credentials against the inner errors. IPv6 addresses are bracketed so the port is unambiguous. Caller cancellation still throws `OperationCanceledException` rather than a seed-exhaustion error.
 
 ## Lazy creation
