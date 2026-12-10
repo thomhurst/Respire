@@ -735,10 +735,14 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
         try
         {
-            for (var offset = 0; offset < endpoints.Length; offset++)
+            // Round-robin picks the first candidate; the rest follow in random order, so a skipped
+            // replica's share spreads evenly instead of landing on its next neighbour.
+            var order = new ReplicaVisitOrder(endpoints.Length, (int)(start % (uint)endpoints.Length));
+
+            while (order.TryNext(out var index))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var endpoint = endpoints[(int)((start + (uint)offset) % (uint)endpoints.Length)];
+                var endpoint = endpoints[index];
 
                 if (attempt?.ContainsFailure(endpoint) == true)
                 {
