@@ -158,6 +158,20 @@ public class TestSubscriptionsTests
     }
 
     [Test]
+    public async Task DisposalDuringASynchronousSourceCancellationEndsQuietly()
+    {
+        var source = new DisposingSource();
+        var subscription = RespireTestSubscriptions.Create(source, "news");
+        source.Subscription = subscription;
+        await using var reader = subscription.GetAsyncEnumerator();
+
+        await Assert.That(await reader.MoveNextAsync()).IsFalse();
+        await source.Disposal!.WaitAsync(Limit);
+        await Assert.That(subscription.IsDisposed).IsTrue();
+        await Assert.That(await subscription.Completion.WaitAsync(Limit)).IsEqualTo(RespireSubscriptionEndReason.Disposed);
+    }
+
+    [Test]
     public async Task OnlyOneEnumeratorMayBeActive()
     {
         await using var subscription = RespireTestSubscriptions.Create(Endless(), "news");
@@ -219,6 +233,35 @@ public class TestSubscriptionsTests
         }
 
         public ValueTask<bool> MoveNextAsync() => ValueTask.FromResult(false);
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    // Starts disposal from inside MoveNextAsync, then throws synchronously, as a source that checks
+    // its token without awaiting would when disposal lands during the call.
+    private sealed class DisposingSource : IAsyncEnumerable<RespireMessage>, IAsyncEnumerator<RespireMessage>
+    {
+        public RespireSubscription? Subscription
+        {
+            get; set;
+        }
+
+        public Task? Disposal
+        {
+            get; private set;
+        }
+
+        public RespireMessage Current => default;
+
+        public IAsyncEnumerator<RespireMessage> GetAsyncEnumerator(CancellationToken cancellationToken = default) => this;
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            // Disposal marks the subscription disposed before its first await.
+            Disposal = Subscription!.DisposeAsync().AsTask();
+
+            throw new OperationCanceledException();
+        }
 
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

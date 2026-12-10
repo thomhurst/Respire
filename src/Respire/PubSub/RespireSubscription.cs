@@ -357,7 +357,17 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
 
             _cancellationToken.ThrowIfCancellationRequested();
 
-            var move = _inner.MoveNextAsync();
+            ValueTask<bool> move;
+
+            try
+            {
+                move = _inner.MoveNextAsync();
+            }
+            catch (OperationCanceledException) when (_owner.IsDisposed && !_cancellationToken.IsCancellationRequested)
+            {
+                // A source can throw synchronously when disposal cancels its token during the call.
+                return false;
+            }
 
             if (move.IsCompleted)
             {
