@@ -272,7 +272,7 @@ bool committed = await transaction.CommitAsync(
 ], cancellationToken);
 ```
 
-- `NumberIs(key, comparison, value)`: requires a string key holding a number that compares to `value` as `Equal`, `LessThan`, `LessThanOrEqual`, `GreaterThan` or `GreaterThanOrEqual`. Use the `long` overload for exact integer comparison and the `double` overload for floating-point values.
+- `NumberIs(key, comparison, value)`: requires a string key holding a number that compares to `value` as `Equal`, `LessThan`, `LessThanOrEqual`, `GreaterThan` or `GreaterThanOrEqual`. Use the `long` overload for exact comparison against an integer, including stored values with a fraction or outside the 64-bit range, and the `double` overload for floating-point values.
 - `JsonPathEquals(key, path, json)`: requires the JSONPath to select exactly one value equal to the JSON text. The comparison is structural: whitespace and object property order do not matter, and `1` equals `1.0`.
 - `JsonPathIs(key, path, comparison, value)`: requires the JSONPath to select exactly one number that compares to `value`.
 
@@ -280,7 +280,7 @@ The client checks these conditions, not the server. At commit, Respire adds each
 
 A false result means a condition did not match or a watched key changed. Pendings report `Aborted`, as with any WATCH abort. A missing key, a value that is not a number, or a JSONPath that selects no value or several values fails the condition. A key of the wrong type throws the server's `WRONGTYPE` error and faults every pending. JSONPaths must start with `$`.
 
-You can combine these conditions with the key and value conditions above in one commit. The key and value conditions still go to the server as EXEC options, so they still need Valkey 9.2 or later. Unwatched transactions reject numeric and JSON path conditions with `ArgumentException`, and a watched transaction created without WATCH keys throws `InvalidOperationException`. In Cluster, condition keys must share the transaction's hash slot.
+You can combine these conditions with the key and value conditions above in one commit. The key and value conditions still go to the server as EXEC options, so they still need Valkey 9.2 or later. Unwatched transactions reject numeric and JSON path conditions with `ArgumentException`, and a watched transaction created without WATCH keys throws `InvalidOperationException`. In Cluster, condition keys must share the transaction's hash slot, and a slot that moves during the condition reads throws `RespireTransactionRetryException`, as it does during EXEC. Pipeline and command hooks see a commit whose condition fails as aborted.
 
 `RunTransactionAsync` and `RunTransactionWithReadsAsync` commit for you, so they do not take conditions. Inside their callbacks, read the value and decide what to queue instead.
 

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Numerics;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 
 namespace Respire;
@@ -202,14 +204,17 @@ public sealed class RespireCondition
         }
     }
 
+    // Bounds the digits and exponent of exactly compared text so a hostile value cannot force a huge power of ten.
+    private const int MaxExactNumberLength = 4096;
+
     // Evaluates a client-side condition against the reply of GET (Number) or JSON.GET (JSON kinds).
     internal bool Matches(ReadOnlySpan<byte> reply)
     {
         if (Guard == GuardKind.Number)
         {
-            if (IsInteger && long.TryParse(reply, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var stored))
+            if (IsInteger)
             {
-                return Satisfies(stored.CompareTo(Integer));
+                return TryCompareToInteger(reply, Integer, out var order) && Satisfies(order);
             }
 
             return double.TryParse(reply, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
@@ -249,13 +254,97 @@ public sealed class RespireCondition
                 return false;
             }
 
-            if (IsInteger && value.TryGetInt64(out var integer))
+            if (IsInteger)
             {
-                return Satisfies(integer.CompareTo(Integer));
+                return TryCompareToInteger(JsonMarshal.GetRawUtf8Value(value), Integer, out var order) && Satisfies(order);
             }
 
             return value.TryGetDouble(out var stored) && Satisfies(stored.CompareTo(Number));
         }
+    }
+
+    // Compares decimal number text with an integer without rounding either side to double, so text
+    // outside the long range or with a fraction or exponent keeps its exact order.
+    internal static bool TryCompareToInteger(ReadOnlySpan<byte> text, long value, out int order)
+    {
+        if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+        {
+            order = integer.CompareTo(value);
+            return true;
+        }
+
+        order = 0;
+
+        if (text.Length > MaxExactNumberLength)
+        {
+            return false;
+        }
+
+        var index = 0;
+        var negative = false;
+
+        if (index < text.Length && text[index] is (byte)'-' or (byte)'+')
+        {
+            negative = text[index] == (byte)'-';
+            index++;
+        }
+
+        var mantissa = BigInteger.Zero;
+        var digits = 0;
+        var fractionDigits = 0;
+
+        for (; index < text.Length && char.IsAsciiDigit((char)text[index]); index++, digits++)
+        {
+            mantissa = mantissa * 10 + (text[index] - '0');
+        }
+
+        if (index < text.Length && text[index] == (byte)'.')
+        {
+            for (index++; index < text.Length && char.IsAsciiDigit((char)text[index]); index++, digits++, fractionDigits++)
+            {
+                mantissa = mantissa * 10 + (text[index] - '0');
+            }
+        }
+
+        if (digits == 0)
+        {
+            return false;
+        }
+
+        var exponent = 0;
+
+        if (index < text.Length && text[index] is (byte)'e' or (byte)'E')
+        {
+            if (!int.TryParse(text[(index + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent)
+                || exponent is > MaxExactNumberLength or < -MaxExactNumberLength)
+            {
+                return false;
+            }
+
+            index = text.Length;
+        }
+
+        if (index != text.Length)
+        {
+            return false;
+        }
+
+        // The text is exactly mantissa * 10^scale; scale both sides to integers before comparing.
+        var scale = exponent - fractionDigits;
+        var stored = negative ? -mantissa : mantissa;
+        var operand = new BigInteger(value);
+
+        if (scale >= 0)
+        {
+            stored *= BigInteger.Pow(10, scale);
+        }
+        else
+        {
+            operand *= BigInteger.Pow(10, -scale);
+        }
+
+        order = stored.CompareTo(operand);
+        return true;
     }
 
     private bool Satisfies(int order) => Comparison switch

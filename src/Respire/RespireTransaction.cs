@@ -36,6 +36,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     private bool _hasCursorContinuation;
     private bool _hasOptOutRead;
     private bool _completed;
+    private RespireCondition[]? _guards;
     private RetryCategorySet _retryCategories;
 
     // The transport records the accepting socket after any pre-admission maintenance reroute.
@@ -352,7 +353,8 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         return CommitCoreAsync(cancellationToken);
     }
 
-    // Numeric and JSON path conditions are read on the WATCH connection after watching their keys.
+    // Numeric and JSON path conditions are read on the WATCH connection after watching their keys,
+    // inside the shared commit lifecycle so hooks, telemetry and error reporting observe them.
     // A change to an evaluated key after the read makes EXEC abort, so a stale decision never commits.
     private protected ValueTask<bool> CommitGuardedAsync(ReadOnlySpan<RespireCondition> conditions, CancellationToken cancellationToken)
     {
@@ -385,16 +387,28 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 "Numeric and JSON path conditions require a transaction created with at least one WATCH key.");
         }
 
-        return CommitGuardedCoreAsync([.. guards], [.. serverConditions], cancellationToken);
+        _guards = [.. guards];
+
+        try
+        {
+            // EXEC must run even without queued commands: only EXEC proves WATCH still holds.
+            return serverConditions.Count == 0
+                ? CommitCoreAsync(cancellationToken, validateEmptyWatch: true)
+                : CommitConditionalAsync([.. serverConditions], cancellationToken);
+        }
+        catch (Exception)
+        {
+            // A synchronous rejection leaves the transaction uncommitted and reusable.
+            _guards = null;
+            throw;
+        }
     }
 
+    // Watches every guard key, then reads and compares each one. False means a condition did not match.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<bool> CommitGuardedCoreAsync(RespireCondition[] guards, RespireCondition[] serverConditions,
-        CancellationToken cancellationToken)
+    private async ValueTask<bool> GuardsMatchAsync(RespireCondition[] guards, CancellationToken cancellationToken)
     {
-        var matched = true;
-
         try
         {
             var keys = new RespireValue[guards.Length];
@@ -408,77 +422,49 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
             }
 
-            for (var index = 0; index < guards.Length && matched; index++)
+            for (var index = 0; index < guards.Length; index++)
             {
                 var guard = guards[index];
                 using var reply = guard.Guard == RespireCondition.GuardKind.Number
                     ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), cancellationToken).ConfigureAwait(false)
                     : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), cancellationToken)
                         .ConfigureAwait(false);
-                matched = !reply.IsNull && guard.Matches(reply.AsSpan());
-            }
-        }
-        catch (Exception error)
-        {
-            // The commit fails as a whole. A canceled or failed read can leave an unread reply on the socket.
-            _completed = true;
 
-            foreach (var operation in _ops)
-            {
-                operation.Fail(error);
-            }
-
-            try
-            {
-                await ReleaseAsync(returnWatchConnection: false).ConfigureAwait(false);
-            }
-            catch (Exception)
-            {
-                // The pool reports cleanup failures. Preserve the condition failure.
-            }
-            finally
-            {
-                foreach (var operation in _ops)
+                if (reply.IsNull || !guard.Matches(reply.AsSpan()))
                 {
-                    operation.AllowErrorInspection();
+                    return false;
                 }
             }
 
-            throw;
+            return true;
         }
-
-        if (matched)
+        catch (RespireServerException rejection) when (_client.Core.Cluster is { } cluster
+            && ClusterRouter.CanRecover(rejection, _hasClusterSlot ? _clusterSlot : null))
         {
-            return serverConditions.Length == 0
-                ? await CommitCoreAsync(cancellationToken).ConfigureAwait(false)
-                : await CommitConditionalAsync(serverConditions, cancellationToken).ConfigureAwait(false);
+            // As with EXEC, a moved slot invalidates this WATCH: the caller must start a fresh attempt.
+            cluster.LearnWatchedRoute(rejection, _watchConnection!, _hasClusterSlot ? _clusterSlot : null);
+            throw new RespireTransactionRetryException(rejection);
         }
+    }
 
-        _completed = true;
-
-        foreach (var operation in _ops)
-        {
-            operation.Abort();
-        }
-
-        var reusable = false;
-
+    // UNWATCH clears the WATCH state so the dedicated connection can return to its pool.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+    private async ValueTask<bool> TryUnwatchAsync()
+    {
         try
         {
-            // UNWATCH clears the WATCH state so the dedicated connection can return to its pool.
             using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), CancellationToken.None).ConfigureAwait(false))
             {
             }
 
-            reusable = true;
+            return true;
         }
         catch (Exception)
         {
-            // Discard the connection below instead of reusing uncertain WATCH state.
+            // The caller discards the connection instead of reusing uncertain WATCH state.
+            return false;
         }
-
-        await ReleaseAsync(reusable).ConfigureAwait(false);
-        return false;
     }
 
     private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CancellationToken cancellationToken)
@@ -539,6 +525,17 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 }
 
                 return true;
+            }
+
+            if (_guards is { } guards && !await GuardsMatchAsync(guards, cancellationToken).ConfigureAwait(false))
+            {
+                foreach (var op in _ops)
+                {
+                    op.Abort();
+                }
+
+                returnWatchConnection = await TryUnwatchAsync().ConfigureAwait(false);
+                return false;
             }
 
             if (_ops.Count != 0 && core.ClientCache is { } cache)

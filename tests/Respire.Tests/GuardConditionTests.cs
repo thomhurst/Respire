@@ -21,6 +21,19 @@ public class GuardConditionTests
     [Arguments("abc", RespireComparison.LessThan, 10L, false)]
     [Arguments("", RespireComparison.LessThan, 10L, false)]
     [Arguments("nan", RespireComparison.LessThan, 10L, false)]
+    // Text outside the long range or with a fraction or exponent compares exactly, not through double.
+    [Arguments("9223372036854775808", RespireComparison.Equal, long.MaxValue, false)]
+    [Arguments("9223372036854775808", RespireComparison.GreaterThan, long.MaxValue, true)]
+    [Arguments("9223372036854775807.5", RespireComparison.GreaterThan, long.MaxValue, true)]
+    [Arguments("-9223372036854775809", RespireComparison.LessThan, long.MinValue, true)]
+    [Arguments("9007199254740992.5", RespireComparison.GreaterThan, 9007199254740992L, true)]
+    [Arguments("9007199254740993.0", RespireComparison.Equal, 9007199254740993L, true)]
+    [Arguments("1e19", RespireComparison.GreaterThan, long.MaxValue, true)]
+    [Arguments("12.5e-1", RespireComparison.LessThan, 2L, true)]
+    [Arguments("12.5E+1", RespireComparison.Equal, 125L, true)]
+    [Arguments("1e", RespireComparison.LessThan, 10L, false)]
+    [Arguments("1.", RespireComparison.Equal, 1L, true)]
+    [Arguments(".", RespireComparison.LessThan, 10L, false)]
     public async Task IntegerNumberConditionsCompareStoredText(string stored, RespireComparison comparison, long operand, bool expected)
         => await Assert.That(RespireCondition.NumberIs("key", comparison, operand).Matches(Encoding.ASCII.GetBytes(stored)))
             .IsEqualTo(expected);
@@ -60,6 +73,15 @@ public class GuardConditionTests
         await Assert.That(RespireCondition.JsonPathIs("key", "$.count", comparison, (double)operand).Matches(Encoding.UTF8.GetBytes(reply)))
             .IsEqualTo(matches);
     }
+
+    [Test]
+    [Arguments("[9223372036854775808]", RespireComparison.Equal, false)]
+    [Arguments("[9223372036854775808]", RespireComparison.GreaterThan, true)]
+    [Arguments("[9.223372036854775807e18]", RespireComparison.Equal, true)]
+    [Arguments("[9223372036854775806.5]", RespireComparison.LessThan, true)]
+    public async Task JsonIntegerConditionsCompareExactly(string reply, RespireComparison comparison, bool matches)
+        => await Assert.That(RespireCondition.JsonPathIs("key", "$.count", comparison, long.MaxValue).Matches(Encoding.UTF8.GetBytes(reply)))
+            .IsEqualTo(matches);
 
     [Test]
     public async Task FactoriesRejectInvalidOperands()
@@ -131,18 +153,69 @@ public class GuardConditionTests
     public async Task ChangeAfterTheConditionReadAbortsExec()
     {
         await using var server = new RespireFakeServer();
-        var hook = new MutatingHook();
-        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { PipelineHook = hook });
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
         await using var other = await RespireClient.ConnectAsync(server.CreateOptions());
-        hook.Writer = other;
         await client.SetAsync("counter", "1");
+        var gate = new RespireFakeGate();
+        using var paused = server.InjectFault("MULTI", RespireFakeFault.Pause(gate));
 
         await using var transaction = await client.CreateTransactionAsync("output");
         var pending = transaction.Set("output", "written");
-        await Assert.That(await transaction.CommitAsync(RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5))).IsFalse();
-        await Assert.That(hook.Mutated).IsTrue();
+        var commit = transaction.CommitAsync(RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5)).AsTask();
+
+        // MULTI follows the condition read, so this write lands after the read and before EXEC.
+        await paused.Matched.WaitAsync(TimeSpan.FromSeconds(10));
+        await other.SetAsync("counter", "2");
+        gate.Release();
+
+        await Assert.That(await commit).IsFalse();
         await Assert.That(pending.Status).IsEqualTo(RespirePendingStatus.Aborted);
         await Assert.That(await client.ExistsAsync("output")).IsFalse();
+    }
+
+    [Test]
+    public async Task EmptyGuardedCommitStillValidatesWatch()
+    {
+        await using var server = new RespireFakeServer();
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
+        await using var other = await RespireClient.ConnectAsync(server.CreateOptions());
+        await client.SetAsync("counter", "1");
+
+        await using (var unchanged = await client.CreateTransactionAsync("watched"))
+        {
+            await Assert.That(await unchanged.CommitAsync(RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5))).IsTrue();
+        }
+
+        await using var changed = await client.CreateTransactionAsync("watched");
+        await other.SetAsync("watched", "changed");
+
+        // The condition matches, but only EXEC can report that the original WATCH key changed.
+        await Assert.That(await changed.CommitAsync(RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5))).IsFalse();
+    }
+
+    [Test]
+    public async Task HooksObserveAbortedAndFailedConditions()
+    {
+        await using var server = new RespireFakeServer();
+        var hook = new RecordingHook();
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { PipelineHook = hook });
+        await client.SetAsync("counter", "10");
+        await client.Lists.LeftPushAsync("list", "item", CancellationToken.None);
+
+        await using (var aborted = await client.CreateTransactionAsync("output"))
+        {
+            aborted.Set("output", "written");
+            await Assert.That(await aborted.CommitAsync(RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5))).IsFalse();
+        }
+
+        await using (var failed = await client.CreateTransactionAsync("output"))
+        {
+            failed.Set("output", "written");
+            await Assert.That(async () => await failed.CommitAsync(RespireCondition.NumberIs("list", RespireComparison.LessThan, 5)))
+                .Throws<RespireServerException>();
+        }
+
+        await Assert.That(hook.Outcomes).IsEquivalentTo([RespirePipelineOutcome.Aborted, RespirePipelineOutcome.Failed]);
     }
 
     [Test]
@@ -164,34 +237,21 @@ public class GuardConditionTests
         await Assert.That(async () => await empty.CommitAsync(condition)).Throws<InvalidOperationException>();
     }
 
-    // Writes the condition key from another client after the condition read and before EXEC.
-    private sealed class MutatingHook : RespirePipelineHook
+    private sealed class RecordingHook : RespirePipelineHook
     {
-        public RespireClient? Writer
+        public List<RespirePipelineOutcome> Outcomes
         {
-            get; set;
-        }
+            get;
+        } = [];
 
-        public bool Mutated
-        {
-            get; private set;
-        }
-
-        public override object? OnExecuting(RespirePipelineContext context)
-        {
-            if (context.IsTransaction && Writer is { } writer && !Mutated)
-            {
-                Mutated = true;
-#pragma warning disable RESP009 // The hook is synchronous, and the write must finish before EXEC is sent.
-                writer.SetAsync("counter", "2").AsTask().GetAwaiter().GetResult();
-#pragma warning restore RESP009
-            }
-
-            return null;
-        }
+        public override object? OnExecuting(RespirePipelineContext context) => null;
 
         public override void OnCompleted(RespirePipelineContext context, object? state, RespirePipelineOutcome outcome, Exception? error)
         {
+            if (context.IsTransaction)
+            {
+                Outcomes.Add(outcome);
+            }
         }
     }
 }

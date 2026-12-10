@@ -333,6 +333,32 @@ public class ClusterWatchedTransactionTests
         }
     }
 
+    [Test]
+    [Arguments("MOVED")]
+    [Arguments("ASK")]
+    public async Task ConditionReadRejectionsRequireANewWatchAttempt(string code)
+    {
+        await using var replacement = new FakeRespServer(2, FakeRespServer.OkReply);
+        var slot = ClusterHash.GetSlot("{a}:counter");
+        var rejection = Encoding.ASCII.GetBytes($"-{code} {slot} 127.0.0.1:{replacement.Port}\r\n");
+        await using var owner = new FakeRespServer(2, FakeRespServer.OkReply, FakeRespServer.OkReply, rejection);
+        await using var seed = new FakeRespServer(Topology(owner.Port));
+#pragma warning disable RESP010 // Test-owned client isolates WATCH leases and slot ownership for this scenario.
+        await using var client = await RespireClient.ConnectAsync(Options(seed.Port));
+#pragma warning restore RESP010
+        await using var transaction = await client.CreateTransactionAsync(["{a}:watched"]);
+        var pending = transaction.Set("{a}:watched", "value");
+
+        // A moved slot during the condition read invalidates WATCH, as a rejected EXEC does.
+        var error = await Assert.That(async () => await transaction.CommitAsync(
+            RespireCondition.NumberIs("{a}:counter", RespireComparison.LessThan, 5))).ThrowsExactly<RespireTransactionRetryException>();
+        await Assert.That(error!.ServerError.Code).IsEqualTo(code);
+        await Assert.That(pending.Error).IsSameReferenceAs(error);
+        await Assert.That(owner.ReceivedCommands).IsEquivalentTo(
+            ["WATCH {a}:watched", "WATCH {a}:counter", "GET {a}:counter"], CollectionOrdering.Matching);
+        await Assert.That(replacement.ReceivedCommands).IsEmpty();
+    }
+
     private static RespireOptions Options(int seedPort) => new()
     {
         Protocol = RespireProtocol.Resp2,
