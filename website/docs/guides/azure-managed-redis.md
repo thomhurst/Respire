@@ -65,8 +65,9 @@ own caching. The production credentials behind `DefaultAzureCredential` cache to
 before expiry. Add caching to a custom `TokenCredential` that lacks it, or large pools will each
 call Microsoft Entra ID.
 
-Use RESP3 so subscriptions can renew credentials on the same socket. Respire rejects provider-backed
-subscriptions with RESP2 or Auto, because RESP2 does not allow `AUTH` while subscribed.
+Subscriptions need RESP3 so they can renew credentials on the same socket. Respire rejects
+provider-backed subscriptions with `Resp2`, and with `Auto` when the server falls back to RESP2,
+because RESP2 does not allow `AUTH` while subscribed.
 
 For dependency injection, assign the provider through `RespireOptionsBuilder.CredentialProvider`:
 

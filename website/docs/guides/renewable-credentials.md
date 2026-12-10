@@ -91,9 +91,11 @@ command is not replayed.
 
 ## Pub/Sub and Sentinel
 
-Use `Protocol = RespireProtocol.Resp3` for provider-backed subscriptions. RESP3 allows `AUTH` while
-subscribed, keeping the socket and subscriptions. Respire rejects provider-backed subscriptions on
-`Resp2` or `Auto`, because RESP2 [forbids AUTH while subscribed](https://redis.io/docs/latest/commands/subscribe/).
+Provider-backed subscriptions need RESP3, which allows `AUTH` while subscribed, keeping the socket
+and subscriptions. `Resp3` and the default `Auto` both work when the server supports `HELLO 3`.
+Because RESP2 [forbids AUTH while subscribed](https://redis.io/docs/latest/commands/subscribe/),
+`SubscribeAsync` throws `RespireConfigurationException` with `Resp2`, or with `Auto` when the
+subscription connection falls back to RESP2.
 
 Sentinel discovery credentials:
 

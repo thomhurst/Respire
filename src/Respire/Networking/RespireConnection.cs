@@ -992,6 +992,15 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             ? await NegotiatePreferredProtocolAsync(options, cancellationToken, armCommandDeadline).ConfigureAwait(false)
             : requestedProtocol;
 
+        // RESP2 forbids AUTH while subscribed, so a subscription connection could not renew provider
+        // credentials. Auto is accepted when the server negotiates RESP3 and rejected only on fallback.
+        if (negotiatedProtocol == RespireProtocol.Resp2 && options.CredentialProvider is not null
+            && options.SubscriptionConfirmationHandler is not null)
+        {
+            throw new RespireConfigurationException(
+                $"Renewable Pub/Sub credentials require RESP3, but {Host}:{Port} negotiated RESP2; Redis forbids AUTH while subscribed in RESP2.");
+        }
+
         List<(string Step, ValueTask<RespValue> Reply)>? pending = null;
         var admissionFailed = false;
 

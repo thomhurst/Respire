@@ -49,7 +49,7 @@ var memoryDb = new RespireOptions
 - Keep TLS enabled. ElastiCache IAM authentication requires it.
 - Tokens expire after 15 minutes. Keep `CredentialRefreshBeforeExpiry` (default 5 minutes) below 15 minutes.
 - AWS closes IAM-authenticated connections after 12 hours unless the client reauthenticates with a fresh token.
-- Use `Protocol = RespireProtocol.Resp3` with Pub/Sub, so subscribed connections can reauthenticate without dropping subscriptions.
+- Pub/Sub needs RESP3 (`Auto` or `Resp3`), so subscribed connections can reauthenticate without dropping subscriptions. `Resp2` subscriptions throw `RespireConfigurationException`.
 - The provider passes its cancellation token to AWS credential resolution and signing. Respire does not own or dispose the AWS credentials provider.
 
 :::warning
