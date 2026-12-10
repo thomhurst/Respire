@@ -246,8 +246,8 @@ public class OwnerExceptionEndpointTests
     [Arguments(2)]
     public async Task ReplicaSelectionRetainsEachRoleRejectionWithoutAssigningAnAggregateEndpoint(int candidates)
     {
-        await using var first = new FakeRespServer("-NOPERM first ROLE denied\r\n"u8.ToArray());
-        await using var second = new FakeRespServer("-NOPERM second ROLE denied\r\n"u8.ToArray());
+        await using var first = new FakeRespServer("-LOADING first ROLE rejected\r\n"u8.ToArray());
+        await using var second = new FakeRespServer("-LOADING second ROLE rejected\r\n"u8.ToArray());
         RespireEndpoint[] endpoints = candidates == 1
             ? [new("127.0.0.1", first.Port)] : [new("127.0.0.1", first.Port), new("127.0.0.1", second.Port)];
         // A test-owned client isolates the endpoint and failure history being asserted.

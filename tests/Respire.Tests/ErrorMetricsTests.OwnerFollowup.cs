@@ -99,7 +99,7 @@ public partial class ErrorMetricsTests
 #pragma warning restore RESP010
         await client.WithReadFrom(RespireReadFrom.Replica).GetStringAsync("warm");
         replica.ReplyOverride = (_, command) => command == "ROLE" ? (serverError
-            ? "-NOPERM dedicated role rejected\r\n"u8.ToArray()
+            ? "-LOADING dedicated role rejected\r\n"u8.ToArray()
             : "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n"u8.ToArray()) : null;
         using var capture = new Capture(throwOnMeasurement: true);
         var lease = await client.Core.ReadRouter.RentDedicatedConnectionAsync(RespireReadFrom.ReplicaPreferred, default, observation: default);
@@ -113,7 +113,7 @@ public partial class ErrorMetricsTests
 
             if (serverError)
             {
-                await Assert.That(item.Tags["db.response.status_code"]).IsEqualTo("NOPERM");
+                await Assert.That(item.Tags["db.response.status_code"]).IsEqualTo("LOADING");
             }
         }
         finally { lease.Pool.Return(lease.Connection); }
@@ -244,7 +244,7 @@ public partial class ErrorMetricsTests
         using var configuration = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.Resiliency });
         await using var primary = new FakeRespServer("$2\r\nok\r\n"u8.ToArray());
         await using var replica = new FakeRespServer(serverError
-            ? "-NOPERM role rejected\r\n"u8.ToArray()
+            ? "-LOADING role rejected\r\n"u8.ToArray()
             : "*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n"u8.ToArray());
 #pragma warning disable RESP010 // Each telemetry scenario owns and disposes its client so connection and observation state cannot leak between tests.
         await using var client = await RespireClient.ConnectAsync(new RespireOptions
@@ -264,7 +264,7 @@ public partial class ErrorMetricsTests
 
         if (serverError)
         {
-            await Assert.That(item.Tags["db.response.status_code"]).IsEqualTo("NOPERM");
+            await Assert.That(item.Tags["db.response.status_code"]).IsEqualTo("LOADING");
         }
 
         await Assert.That(replica.ReceivedCommands).IsEquivalentTo(["ROLE"]);
