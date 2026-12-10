@@ -173,6 +173,14 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         {
             throw new ObjectDisposedException(GetType().FullName);
         }
+        catch (Exception error) when (error is not ObjectDisposedException
+            && _lifetimeCancellation.IsCancellationRequested
+            && !cancellationToken.IsCancellationRequested)
+        {
+            // Disposal can land while an attempt is in flight. The retry decision then sees the
+            // cancelled lifetime and stops, so report the disposal rather than the attempt's failure.
+            throw new ObjectDisposedException("The client was disposed while the subscription was being created.", error);
+        }
     }
 
     // One RetryPolicy attempt. Waiting for an active recovery episode does not spend an attempt.
