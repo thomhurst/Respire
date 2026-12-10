@@ -47,12 +47,6 @@ partial class CompatDatabaseAsync
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.BlessFlags> KeyBlessFlagsAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeyBlessFlagsAsync");
     /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::StackExchange.Redis.ExpireResult[]> SetMemberExpireAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::System.DateTime @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetMemberExpireAsync");
-    /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::StackExchange.Redis.ExpireResult[]> SetMemberExpireAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::System.TimeSpan @expiry, global::StackExchange.Redis.ExpireWhen @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetMemberExpireAsync");
-    /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.GeoRadiusResult[]> GeoRadiusAsync(global::StackExchange.Redis.RedisKey @key, global::System.Double @longitude, global::System.Double @latitude, global::System.Double @radius, global::StackExchange.Redis.GeoUnit @unit, global::System.Int32 @count, global::System.Nullable<global::StackExchange.Redis.Order> @order, global::StackExchange.Redis.GeoRadiusOptions @options, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("GeoRadiusAsync");
     /// <inheritdoc />
@@ -97,9 +91,6 @@ partial class CompatDatabaseAsync
     /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.ListPopResult> ListRightPopAsync(global::StackExchange.Redis.RedisKey[] @keys, global::System.Int64 @count, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ListRightPopAsync");
-    /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::StackExchange.Redis.PersistResult[]> SetMemberPersistAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetMemberPersistAsync");
     /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.RedisArrayEntry[]> ArrayGrepAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.ArrayGrepRequest @request, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ArrayGrepAsync");
@@ -449,12 +440,6 @@ partial class CompatDatabaseAsync
     public global::System.Threading.Tasks.Task<global::System.Boolean> KeyUnblessAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.BlessFlags @bless, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("KeyUnblessAsync");
     /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::System.Boolean> SetAddAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @value, global::StackExchange.Redis.Expiration @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetAddAsync");
-    /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::System.Boolean> SetAddAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @values, global::StackExchange.Redis.Expiration @expiry, global::StackExchange.Redis.When @when, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetAddAsync");
-    /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::System.Boolean> SetContainsAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @value, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("SetContainsAsync");
     /// <inheritdoc />
@@ -550,12 +535,6 @@ partial class CompatDatabaseAsync
     /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::System.Int64[]> ListPositionsAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue @element, global::System.Int64 @count, global::System.Int64 @rank, global::System.Int64 @maxLength, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ListPositionsAsync");
-    /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::System.Int64[]> SetMemberGetExpireDateTimeAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetMemberGetExpireDateTimeAsync");
-    /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::System.Int64[]> SetMemberGetTimeToLiveAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.RedisValue[] @members, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("SetMemberGetTimeToLiveAsync");
     /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::System.Int64[]> StringBitPositionsAsync(global::StackExchange.Redis.RedisKey @key, global::System.Boolean @bit, global::System.Int64 @start, global::System.Int64 @end, global::StackExchange.Redis.StringIndexType @indexType, global::System.Nullable<global::System.Int64> @limit, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("StringBitPositionsAsync");

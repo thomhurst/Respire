@@ -40,7 +40,6 @@ function Generate-Class($className, $interfaceNames, $excluded) {
         # Keep unsupported overloads of partially implemented method families explicit.
         $name = $method.Name -replace 'Async$', ''
         $parameterInfo = $method.GetParameters()
-        if ($name -eq 'SetAdd' -and $parameterInfo.Count -eq 3) { continue }
         if ($name -in @('StringIncrement', 'StringDecrement') -and $parameterInfo.Count -eq 3 -and $parameterInfo[1].ParameterType -eq [long]) { continue }
         if ($name -eq 'ScriptEvaluate' -and $parameterInfo[0].ParameterType -eq [string]) { continue }
         $parameters = $method.GetParameters() | ForEach-Object {
@@ -74,9 +73,10 @@ $hangfire = @('KeyExists', 'KeyPersist', 'KeyTimeToLive', 'StringGet', 'SetRemov
 $orleans = @('SortedSetRangeByValue', 'SortedSetRemoveRangeByValue')
 $strings = @('StringGetWithExpiry')
 $hashFieldExpiry = @('HashFieldExpire', 'HashFieldPersist', 'HashFieldGetTimeToLive', 'HashFieldGetExpireDateTime', 'HashFieldGetAndDelete', 'HashFieldGetLeaseAndDelete', 'HashFieldGetAndSetExpiry', 'HashFieldGetLeaseAndSetExpiry', 'HashFieldSetAndSetExpiry')
+$setMemberExpiry = @('SetAdd', 'SetMemberExpire', 'SetMemberPersist', 'SetMemberGetTimeToLive', 'SetMemberGetExpireDateTime')
 $async = @('HashGetAsync', 'HashGetLeaseAsync', 'HashSetAsync', 'KeyExpireAsync', 'KeyDeleteAsync', 'ListRangeAsync', 'ListRightPushAsync', 'CreateTransaction', 'Database', 'Multiplexer', 'Wait', 'WaitAll', 'TryWait') + @($hashList | ForEach-Object { $_ + 'Async' })
-Generate-Class 'CompatDatabaseAsync' @('IDatabaseAsync', 'IRedisAsync') ($async + @(($hangfire + $orleans + $strings + $hashFieldExpiry) | ForEach-Object { $_ + 'Async' }))
-Generate-Class 'CompatDatabase' @('IDatabase', 'IRedis') (@('HashGet', 'HashGetLease', 'HashSet', 'KeyExpire', 'KeyDelete', 'ListRange', 'ListRightPush', 'CreateBatch', 'CreateTransaction', 'Database', 'Wait', 'WaitAll') + $hashList + $hangfire + $orleans + $strings + $hashFieldExpiry)
+Generate-Class 'CompatDatabaseAsync' @('IDatabaseAsync', 'IRedisAsync') ($async + @(($hangfire + $orleans + $strings + $hashFieldExpiry + $setMemberExpiry) | ForEach-Object { $_ + 'Async' }))
+Generate-Class 'CompatDatabase' @('IDatabase', 'IRedis') (@('HashGet', 'HashGetLease', 'HashSet', 'KeyExpire', 'KeyDelete', 'ListRange', 'ListRightPush', 'CreateBatch', 'CreateTransaction', 'Database', 'Wait', 'WaitAll') + $hashList + $hangfire + $orleans + $strings + $hashFieldExpiry + $setMemberExpiry)
 Generate-Class 'RespireConnectionMultiplexer' @('IConnectionMultiplexer') @('GetDatabase', 'GetHashSlot', 'HashSlot', 'GetEndPoints', 'GetServer', 'GetServers', 'GetSubscriber', 'Close', 'CloseAsync', 'Wait', 'WaitAll', 'ClientName', 'Configuration', 'TimeoutMilliseconds', 'IsConnected', 'IncludeDetailInExceptions', 'ToString')
 Generate-Class 'CompatServer' @('IServer', 'IRedis', 'IRedisAsync') @('EndPoint', 'IsConnected', 'IsReplica', 'Multiplexer', 'InfoRaw', 'InfoRawAsync', 'Time', 'TimeAsync', 'Wait', 'WaitAll', 'TryWait')
 Generate-Class 'CompatSubscriber' @('ISubscriber', 'IRedis', 'IRedisAsync') @('Multiplexer', 'Subscribe', 'SubscribeAsync', 'Unsubscribe', 'UnsubscribeAsync', 'UnsubscribeAll', 'UnsubscribeAllAsync', 'Publish', 'PublishAsync', 'Wait', 'WaitAll', 'TryWait')
