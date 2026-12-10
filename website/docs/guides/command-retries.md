@@ -91,7 +91,8 @@ A retry needs both a selected failure and a permitted execution risk.
 - Not selectable: other server errors, including `BUSY` and `CLUSTERDOWN`. Cluster routing handles `MOVED` and `ASK` itself.
 
 A `READONLY` retry refreshes the primary route first. Each attempt selects the current
-connection (standalone) or current primary (Sentinel). A circuit rejection is never retried
+connection (standalone) or current primary (Sentinel). A standalone retry waits until the
+client has [replaced a socket that reached a demoted primary](../fundamentals/connections.md#primary-failover-behind-one-address). A circuit rejection is never retried
 against the same endpoint; a retry that reaches another endpoint must be admitted there. See
 [retries and circuit breakers](./circuit-breakers#retries).
 

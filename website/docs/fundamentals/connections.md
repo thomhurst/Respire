@@ -531,6 +531,56 @@ await using var redis = await RespireClient.ConnectAnyAsync([
 
 Each candidate keeps its full options. Respire returns the first connected client and disposes failed ones. If all fail, it throws `RespireConnectionException` listing each attempt, with an aggregate inner exception. The returned client never switches deployments; for health-checked failover and failback, use a [failover group](../guides/failover-groups.md).
 
+## Primary failover behind one address
+
+Some deployments keep one address for the primary and move it to another server on failover, for
+example an AWS ElastiCache replication group (cluster mode disabled) through its primary endpoint,
+or any DNS-based failover. The old primary usually stays up as a replica, so a socket that still
+reaches it answers every write with `READONLY`.
+
+A standalone client treats a `READONLY` reply as a sign that its socket reached a demoted primary:
+
+1. In the background, it opens a new connection to the configured endpoint. The connection
+   resolves the host name again and repeats TLS, authentication and tracking setup.
+2. It sends `ROLE` on the new connection. If the server reports `master`, or refuses `ROLE`, the
+   new connection replaces the old socket. With more than one connection (`Connections`), every
+   other socket opened before the failover is replaced the same way, because each still reaches
+   the demoted primary. Commands already sent on an old socket finish there.
+3. If the new connection still reaches a replica, or it cannot connect, the client keeps the old
+   socket, which still serves reads.
+
+After each attempt, whether it replaced sockets or kept them, the client waits before it tries
+again after the next `READONLY` reply. The wait starts at one second, doubles after each attempt
+up to 30 seconds, and returns to one second when more than 30 seconds pass after a wait ends
+without another attempt. `READONLY` replies on other sockets while an attempt runs join that
+attempt.
+
+The `READONLY` reply that started the replacement still reaches the caller. With a
+[retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
+replacement and then runs on a new socket; this applies to batches, transactions without `WATCH`,
+scripts and functions too.
+Without one, later commands use the new sockets.
+
+Respire logs the Warning event `ConnectionReplacedAfterReadOnly` (147) for each replacement, and
+`ReadOnlyReplacementDeferred` (145) when the endpoint still reaches a replica or the new
+connection fails. Client-side caches are flushed when a replacement takes over, as with
+[lifetime recycling](#maximum-connection-lifetime).
+
+Limitations:
+
+- Platform DNS caches decide what the new connection reaches. Until the record and those caches
+  are updated, writes keep failing and each attempt only logs `ReadOnlyReplacementDeferred`.
+- A standalone client pointed at a replica on purpose gets `READONLY` for every write. It opens
+  at most one extra connection per backoff interval to check `ROLE`; while writes keep failing,
+  that interval grows to 30 seconds. If the replica refuses `ROLE`, the client replaces its socket
+  at the same bounded rate.
+- A second failover that follows a replacement within the current wait is handled only once the
+  wait ends; until then writes fail with `READONLY`.
+- Dedicated connections (blocking commands, watched transactions and uploads) are not replaced,
+  and a watched transaction is never retried. Pub/sub connections receive no `READONLY` replies.
+- Sentinel and Cluster clients use their own discovery instead: see [Redis Sentinel](#redis-sentinel)
+  and [Cluster primary changes](#cluster-primary-changes).
+
 ## Connection state
 
 `IsConnected` reports availability. `ConnectionStateChanged` raises transition events:

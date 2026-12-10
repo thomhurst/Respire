@@ -22,6 +22,18 @@ public sealed partial class RespireClient
             && !CursorCommandMetadata.IsServerCursorContinuation(in command)
             && command.RetryCategory != RespireCommandRetryCategory.Never;
 
+    internal static bool IsReadOnlyReply(Exception error)
+        => error is RespireServerException { Code: RespireErrorCodes.ReadOnly };
+
+    /// <summary>
+    /// A standalone socket that answers <c>READONLY</c> starts a replacement of every socket that
+    /// reaches the demoted primary before the reply completes. Wait for it so the retry selects a
+    /// new socket rather than another demoted one.
+    /// </summary>
+    internal static Task WaitForReadOnlyReplacementAsync(bool readOnlyReply, RespireConnection? connection, CancellationToken token)
+        => readOnlyReply && connection?.Multiplexer?.ReadOnlyReplacement is { IsCompleted: false } replacement
+            ? replacement.WaitAsync(token) : Task.CompletedTask;
+
     // This method starts synchronously: caller memory is copied before any asynchronous selection.
     // The original command retains admission callbacks and its logical fence; only serialization
     // uses the snapshot. Each transport source still retains its own fence until FIFO retirement.
@@ -209,6 +221,7 @@ public sealed partial class RespireClient
                         await Task.Delay(delay, token).ConfigureAwait(false);
                     }
 
+                    await WaitForReadOnlyReplacementAsync(IsReadOnlyReply(error), connection, token).ConfigureAwait(false);
                     ThrowIfRetryStopped(operation, token, deadline);
                     state.AcceptedAttempt = false;
                 }
@@ -524,6 +537,7 @@ public sealed partial class RespireClient
                         await Task.Delay(delay, token).ConfigureAwait(false);
                     }
 
+                    await WaitForReadOnlyReplacementAsync(IsReadOnlyReply(error), connection, token).ConfigureAwait(false);
                     ThrowIfRetryStopped(operation, token, deadline);
                     state.AcceptedAttempt = false;
                 }
@@ -743,6 +757,13 @@ public sealed partial class RespireClient
             RejectOpenCircuit(token);
         }
 
+        // The failed attempt's reply is not visible here. A pending replacement exists only after a
+        // READONLY reply, so wait for it before the resend selects a socket that reaches the demoted primary.
+        if (_core.Multiplexer.ReadOnlyReplacement is { IsCompleted: false } replacement)
+        {
+            await replacement.WaitAsync(token).ConfigureAwait(false);
+        }
+
         _ = await _core.Multiplexer.GetHealthyConnectionAsync(token).ConfigureAwait(false);
     }
 
@@ -762,6 +783,13 @@ public sealed partial class RespireClient
         if (_core.Circuits is not null)
         {
             RejectOpenCircuit(token);
+        }
+
+        // The failed unit's reply is not visible here. A pending replacement exists only after a
+        // READONLY reply, so wait for it before the resend selects a socket that reaches the demoted primary.
+        if (multiplexer.ReadOnlyReplacement is { IsCompleted: false } replacement)
+        {
+            await replacement.WaitAsync(token).ConfigureAwait(false);
         }
 
         return await multiplexer.GetHealthyConnectionAsync(token).ConfigureAwait(false);

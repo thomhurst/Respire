@@ -690,12 +690,14 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                 }
 
                 var attempts = 0;
+                var readOnlyReply = false;
 
                 foreach (var op in operations)
                 {
                     if (op.AttemptError is { } error)
                     {
                         op.Observation.Handled(error);
+                        readOnlyReply |= RespireClient.IsReadOnlyReply(error);
                     }
 
                     if (op.Observation.Attempts > attempts)
@@ -708,6 +710,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 DeferredOperation.SetAttempts(operations, attempts);
                 await core.DelayUnitRetryAsync(delay, token).ConfigureAwait(false);
+                await RespireClient.WaitForReadOnlyReplacementAsync(readOnlyReply, connection, token).ConfigureAwait(false);
             }
         }
         catch (Exception error)

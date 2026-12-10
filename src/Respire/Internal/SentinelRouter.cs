@@ -897,16 +897,7 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
 
         public void ObserveResponse(RespireConnection connection, string? operation, in RespValue response)
         {
-            // Ordinary collection reads cannot carry per-command errors. Avoid walking
-            // their arrays again on the receive loop; only heterogeneous aggregates need it.
-            var readOnly = response.IsError && ContainsReadOnly(in response);
-
-            if (!readOnly && operation is "MULTI/EXEC" or "EXEC" or "EVAL" or "EVALSHA" or "EVAL_RO" or "EVALSHA_RO" or "FCALL" or "FCALL_RO")
-            {
-                readOnly = ContainsReadOnly(in response);
-            }
-
-            if (readOnly || operation == "ROLE" && !response.IsError && !IsPrimary(in response))
+            if (ReadOnlyReplies.Indicates(operation, in response) || operation == "ROLE" && !response.IsError && !IsPrimary(in response))
             {
                 _owner.Invalidate(this);
             }
@@ -950,67 +941,6 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
             var role = reply.AsArray();
             return role.Length >= 3 && role[0].Type is RespireDataType.BulkString or RespireDataType.SimpleString
                 && role[0].AsString() == "master" && role[1].Type == RespireDataType.Integer && role[2].Type == RespireDataType.Array;
-        }
-
-        private static bool ContainsReadOnly(in RespValue reply)
-        {
-            if (reply.IsError)
-            {
-                return IsReadOnlyError(in reply);
-            }
-
-            if (reply.AsArray().IsEmpty)
-            {
-                return false;
-            }
-            // The parser accepts arbitrary nesting. Flat replies need no allocation;
-            // Every aggregate exposes elements through AsArray; maps include keys and values.
-            // Nested aggregates retain only the parents with unvisited siblings.
-            Stack<(RespValue Parent, int NextIndex)>? parents = null;
-            var current = reply;
-            var index = 0;
-
-            while (true)
-            {
-                var elements = current.AsArray();
-
-                if (index == elements.Length)
-                {
-                    if (parents is null || !parents.TryPop(out var parent))
-                    {
-                        return false;
-                    }
-
-                    (current, index) = parent;
-                    continue;
-                }
-
-                var element = elements[index++];
-
-                if (element.IsError && IsReadOnlyError(in element))
-                {
-                    return true;
-                }
-
-                if (element.AsArray().IsEmpty)
-                {
-                    continue;
-                }
-
-                if (index < elements.Length)
-                {
-                    (parents ??= new()).Push((current, index));
-                }
-
-                current = element;
-                index = 0;
-            }
-        }
-
-        private static bool IsReadOnlyError(in RespValue reply)
-        {
-            var error = reply.GetErrorMessage();
-            return error == "READONLY" || error.StartsWith("READONLY ", StringComparison.Ordinal);
         }
 
         public async ValueTask DisposeAsync()
