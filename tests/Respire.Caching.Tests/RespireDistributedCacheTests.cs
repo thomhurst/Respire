@@ -589,7 +589,11 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
         await Assert.That(switching.UnpinnedCalls).IsEmpty();
         await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
         await Assert.That(pinned.ScriptCalls).IsEqualTo(2);
-        await Assert.That(await PttlAsync(key)).IsLessThanOrEqualTo((long)(deadline - DateTimeOffset.UtcNow).TotalMilliseconds);
+
+        // The corrected TTL is derived from the server's clock and the uncorrected one would exceed the
+        // remaining time by about the 1200 ms delay, so allow a small clock skew between test host and server.
+        var remaining = (long)(deadline - DateTimeOffset.UtcNow).TotalMilliseconds;
+        await Assert.That(await PttlAsync(key)).IsLessThanOrEqualTo(remaining + 250);
     }
 
     [Test]
