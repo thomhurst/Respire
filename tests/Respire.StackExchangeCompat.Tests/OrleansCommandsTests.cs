@@ -175,6 +175,50 @@ public class OrleansCommandsTests(RedisTestContainer redis)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task LexicographicReadsOrderNumericLookingBoundsByRawBytes(int protocol)
+    {
+        await using var connection = RespireConnectionMultiplexer.Create(Options(protocol));
+        using var control = await ConnectionMultiplexer.ConnectAsync(redis.IsolatedStackExchangeConnectionString);
+        var database = connection.GetDatabase();
+        var server = control.GetDatabase();
+        RedisValue[] members = ["0123", "0123a", "0123xyz", "0124", "1", "10", "15", "2", "20", "3"];
+        await server.SortedSetAddAsync("numeric-lex", members.Select(static member => new StackExchange.Redis.SortedSetEntry(member, 0)).ToArray());
+        var prefixEnd = Encoding.UTF8.GetBytes("0123\xff");
+        (RedisValue First, RedisValue Second)[] bounds =
+        [
+            ("2", "10"), ("10", "2"), (2, 10), (10, 2), ("0123", prefixEnd), (prefixEnd, "0123"),
+            (Encoding.UTF8.GetBytes("2"), "10"), ("0123", "0123xyz"), ("0123xyz", "0123"),
+        ];
+
+        foreach (var (first, second) in bounds)
+        {
+            var bytewiseAscending = ((ReadOnlySpan<byte>)(byte[]?)first).SequenceCompareTo((byte[]?)second) <= 0;
+            var (low, high) = bytewiseAscending ? (first, second) : (second, first);
+
+            foreach (var exclude in new[] { Exclude.None, Exclude.Start, Exclude.Stop, Exclude.Both })
+            {
+                var (lowExcluded, highExcluded) = bytewiseAscending
+                    ? ((exclude & Exclude.Start) != 0, (exclude & Exclude.Stop) != 0)
+                    : ((exclude & Exclude.Stop) != 0, (exclude & Exclude.Start) != 0);
+                var lowBound = Bound(low, lowExcluded);
+                var highBound = Bound(high, highExcluded);
+                var ascending = (RedisValue[])(await server.ExecuteAsync("ZRANGEBYLEX", "numeric-lex", lowBound, highBound))!;
+                var descending = (RedisValue[])(await server.ExecuteAsync("ZREVRANGEBYLEX", "numeric-lex", highBound, lowBound))!;
+
+                Assert.NotEmpty(ascending);
+                Assert.Equal(ascending, await database.SortedSetRangeByValueAsync("numeric-lex", first, second, exclude));
+                Assert.Equal(ascending, database.SortedSetRangeByValue("numeric-lex", first, second, exclude));
+                Assert.Equal(descending, await database.SortedSetRangeByValueAsync("numeric-lex", first, second, exclude, Order.Descending));
+                Assert.Equal(descending, database.SortedSetRangeByValue("numeric-lex", first, second, exclude, Order.Descending));
+            }
+        }
+
+        static byte[] Bound(RedisValue value, bool excluded) => [(byte)(excluded ? '(' : '['), .. (byte[])value!];
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task LexicographicRemovalMatchesUpstreamAcrossDispatchPaths(int protocol)
     {
         await using var connection = RespireConnectionMultiplexer.Create(Options(protocol));
