@@ -531,9 +531,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         var started = Stopwatch.GetTimestamp();
         var physicalConnected = false;
+        var resolveAddresses = !isUnixSocket && ResolvedAddressConnector.IsRequired(options);
         var socket = isUnixSocket
             ? new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified)
-            : options.EnableMultipathTcp ? null : new Socket(SocketType.Stream, ProtocolType.Tcp);
+            : options.EnableMultipathTcp || resolveAddresses ? null : new Socket(SocketType.Stream, ProtocolType.Tcp);
 
         SslStream? tlsStream = null;
         RespireConnection connection;
@@ -549,9 +550,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             try
             {
-                if (socket is null)
+                if (socket is null && options.EnableMultipathTcp)
                 {
                     socket = await MultipathTcpSocket.ConnectAsync(socketEndpoint, options, logger, timeoutCts.Token).ConfigureAwait(false);
+                }
+                else if (socket is null)
+                {
+                    socket = await ResolvedAddressConnector.ConnectAsync(socketEndpoint, options,
+                        family => CreateConfiguredTcpSocket(family, options), timeoutCts.Token).ConfigureAwait(false);
                 }
                 else if (isUnixSocket)
                 {
@@ -898,6 +904,22 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             throw new ArgumentException(
                 $"{nameof(RespireConnectionOptions.TcpKeepAliveInterval)} and {nameof(RespireConnectionOptions.TcpKeepAliveRetryCount)} require {nameof(RespireConnectionOptions.TcpKeepAliveTime)} to be set.",
                 nameof(options));
+        }
+    }
+
+    internal static Socket CreateConfiguredTcpSocket(AddressFamily family, RespireConnectionOptions options)
+    {
+        var socket = new Socket(family, SocketType.Stream, ProtocolType.Tcp);
+
+        try
+        {
+            ConfigureSocket(socket, options);
+            return socket;
+        }
+        catch
+        {
+            socket.Dispose();
+            throw;
         }
     }
 
@@ -5523,6 +5545,16 @@ internal sealed record RespireConnectionOptions
     }
 
     internal bool EnableMultipathTcp
+    {
+        get; init;
+    }
+
+    internal bool SplitConnectTimeoutAcrossAddresses
+    {
+        get; init;
+    }
+
+    internal bool ShuffleResolvedAddresses
     {
         get; init;
     }

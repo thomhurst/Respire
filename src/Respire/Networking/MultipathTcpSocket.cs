@@ -13,6 +13,13 @@ internal static class MultipathTcpSocket
         if (!OperatingSystem.IsLinux())
         {
             logger?.MultipathTcpFallback("MPTCP is only supported on Linux");
+
+            if (ResolvedAddressConnector.IsRequired(options))
+            {
+                return await ResolvedAddressConnector.ConnectAsync(endpoint, options,
+                    family => RespireConnection.CreateConfiguredTcpSocket(family, options), cancellationToken).ConfigureAwait(false);
+            }
+
             var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
 
             try
@@ -24,47 +31,32 @@ internal static class MultipathTcpSocket
             catch { socket.Dispose(); throw; }
         }
 
-        var addresses = IPAddress.TryParse(endpoint.Host, out var address)
-            ? [address] : await Dns.GetHostAddressesAsync(endpoint.Host, cancellationToken).ConfigureAwait(false);
-        return await ConnectAddressesAsync(addresses, endpoint.Port, options, logger, cancellationToken).ConfigureAwait(false);
+        // Socket(SafeSocketHandle) cannot use .NET's multi-address connect: its descriptor cannot
+        // be recreated by the runtime. Give each DNS candidate a fresh, configured native socket.
+        return await ResolvedAddressConnector.ConnectAsync(endpoint, options,
+            family => CreateConfiguredLinux(family, options, logger), cancellationToken).ConfigureAwait(false);
     }
 
-    // Socket(SafeSocketHandle) cannot use .NET's multi-address connect: its descriptor cannot
-    // be recreated by the runtime. Give each DNS candidate a fresh, configured native socket.
-    internal static async Task<Socket> ConnectAddressesAsync(IPAddress[] addresses, int port,
+    internal static Task<Socket> ConnectAddressesAsync(IPAddress[] addresses, int port,
         RespireConnectionOptions options, ILogger? logger, CancellationToken cancellationToken)
+        => ResolvedAddressConnector.ConnectAddressesAsync(ResolvedAddressConnector.Order(addresses, shuffle: null), port,
+            timeout: null, (address, token) => ResolvedAddressConnector.ConnectOneAsync(address, port,
+                family => CreateConfiguredLinux(family, options, logger), token), cancellationToken);
+
+    private static Socket CreateConfiguredLinux(AddressFamily family, RespireConnectionOptions options, ILogger? logger)
     {
-        SocketException? lastError = null;
+        var socket = CreateLinux(family, logger);
 
-        foreach (var address in addresses)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            if (address.AddressFamily == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
-            {
-                continue;
-            }
-
-            var socket = CreateLinux(address.AddressFamily, logger);
-
-            try
-            {
-                RespireConnection.ConfigureSocket(socket, options);
-
-                try
-                {
-                    await socket.ConnectAsync(new IPEndPoint(address, port), cancellationToken).ConfigureAwait(false);
-                    return socket;
-                }
-                catch (SocketException error) { lastError = error; }
-            }
-            catch { socket.Dispose(); throw; }
-
-            socket.Dispose();
+            RespireConnection.ConfigureSocket(socket, options);
+            return socket;
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        throw lastError ?? new SocketException((int)SocketError.HostNotFound);
+        catch
+        {
+            socket.Dispose();
+            throw;
+        }
     }
 
     internal static Socket CreateLinux(AddressFamily family, ILogger? logger,

@@ -250,6 +250,30 @@ public sealed record RespireOptions
         get; init;
     }
 
+    /// <summary>Give each address a host name resolves to its own share of <see cref="ConnectTimeout"/>. Default: false.</summary>
+    /// <remarks>
+    /// By default a host name that resolves to several addresses tries them in order within one
+    /// <see cref="ConnectTimeout"/>, so an unreachable first address that drops packets can use the whole
+    /// timeout before a healthy address is tried. When true, Respire resolves the host itself and gives each
+    /// address an equal share of the time left; the last address gets all of it. TLS uses whatever time remains.
+    /// Applies to built-in TCP connections, including Multipath TCP; custom connection factories and Unix sockets ignore it.
+    /// </remarks>
+    public bool SplitConnectTimeoutAcrossAddresses
+    {
+        get; init;
+    }
+
+    /// <summary>Try the addresses a host name resolves to in random order. Default: false.</summary>
+    /// <remarks>
+    /// Spreads new connections across the DNS records of one host name instead of always trying the first record.
+    /// Each connection shuffles independently. Applies to built-in TCP connections, including Multipath TCP;
+    /// custom connection factories and Unix sockets ignore it.
+    /// </remarks>
+    public bool ShuffleResolvedAddresses
+    {
+        get; init;
+    }
+
     // Compatibility adapter for friend tests. All connections use the public factory path.
     internal Func<string, int, CancellationToken, ValueTask<Stream>>? TestingStreamFactory
     {
@@ -1308,6 +1332,8 @@ public sealed record RespireOptions
             MaintenanceWindowTimeout = MaintenanceWindowTimeout,
             ConnectionFactory = ConnectionFactory,
             EnableMultipathTcp = EnableMultipathTcp,
+            SplitConnectTimeoutAcrossAddresses = SplitConnectTimeoutAcrossAddresses,
+            ShuffleResolvedAddresses = ShuffleResolvedAddresses,
             ConnectionHook = ConnectionHook,
             ConnectTimeout = ConnectTimeout,
             ReconnectPolicy = ReconnectPolicy,

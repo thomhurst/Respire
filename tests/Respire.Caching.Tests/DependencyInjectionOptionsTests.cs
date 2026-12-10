@@ -260,6 +260,8 @@ public class DependencyInjectionOptionsTests
             ["UseTls"] = "true",
             ["TlsOptions:TargetHost"] = "redis",
             ["EnableMultipathTcp"] = "true",
+            ["SplitConnectTimeoutAcrossAddresses"] = "true",
+            ["ShuffleResolvedAddresses"] = "true",
             ["ConnectionIdleReadTimeout"] = "00:00:12",
             ["GatheredWriteStallTimeout"] = "00:00:13",
             ["ConnectionMaxLifetime"] = "00:05:00",
