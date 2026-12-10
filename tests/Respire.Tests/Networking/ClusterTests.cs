@@ -4662,6 +4662,37 @@ public class ClusterTests
     }
 
     [Test]
+    public async Task PubSubEndpoint_SpreadsAcrossPrimaries()
+    {
+        await using var firstMaster = new FakeRespServer(FakeRespServer.PongReply);
+        await using var secondMaster = new FakeRespServer(FakeRespServer.PongReply);
+        var topology = Encoding.ASCII.GetBytes(
+            $"*2\r\n" +
+            $"*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{firstMaster.Port}\r\n" +
+            $"*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{secondMaster.Port}\r\n");
+        await using var seed = new FakeRespServer(topology);
+#pragma warning disable RESP010 // Test-owned client isolates slot routes, replica selection, and scripted topology changes for this scenario.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            UseCluster = true,
+            ConnectTimeout = TestConnectTimeout,
+            Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
+        });
+#pragma warning restore RESP010
+        var ports = new HashSet<int>();
+
+        // Each selection starts at a random primary; 64 draws all landing on one of two
+        // primaries has probability 2^-63.
+        for (var attempt = 0; attempt < 64 && ports.Count < 2; attempt++)
+        {
+            ports.Add((await client.Core.Cluster!.GetPubSubEndpointAsync(CancellationToken.None)).Port);
+        }
+
+        await Assert.That(ports).IsEquivalentTo([firstMaster.Port, secondMaster.Port]);
+    }
+
+    [Test]
     public async Task ReadOnlyScriptRoutesToKeyOwnerAndFallsBackOnNoScript()
     {
         var script = RespireScript.Create("return KEYS[1]", readOnly: true);
