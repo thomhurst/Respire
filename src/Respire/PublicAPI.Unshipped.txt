@@ -1524,3 +1524,5 @@ static Respire.RespireCredentialContext.operator !=(Respire.RespireCredentialCon
 static Respire.RespireCredentialContext.operator ==(Respire.RespireCredentialContext left, Respire.RespireCredentialContext right) -> bool
 ~override Respire.RespireCredentialContext.Equals(object obj) -> bool
 ~override Respire.RespireCredentialContext.ToString() -> string
+Respire.RespireFailoverGroup.Client.get -> Respire.IRespireClient!
+static Respire.RespireFailoverGroup.Create(System.Collections.Generic.IEnumerable<Respire.RespireFailoverCandidate!>! candidates, Respire.RespireFailoverGroupOptions? options = null) -> Respire.RespireFailoverGroup!

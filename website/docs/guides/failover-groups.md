@@ -45,6 +45,84 @@ Requirements:
 - `ProbeInterval` must be at least 1 ms. Both `ProbeInterval` and `ProbeTimeout` have an upper limit of about 49.7 days.
 - Client-side caching is rejected.
 
+## Use the group as one client
+
+`group.Client` is an `IRespireClient` that sends each operation to the member that is active when
+the operation starts. Pass it to code that expects one client, such as a cache or a repository.
+
+```csharp
+static async Task MarkReadyAsync(RespireFailoverGroup group)
+{
+    IRespireClient client = group.Client;
+    await client.Strings.SetAsync("service:health", "ready");
+
+    // Prefixed views follow switches too.
+    IRespireClient sessions = client.WithKeyPrefix("session:");
+    await sessions.Strings.SetAsync("current", "ready");
+}
+```
+
+- Every method call, and every read of a command facet such as `Strings`, uses the current member. A facet, batch, transaction or subscription obtained before a switch stays on its original member, so read the facet again for each operation.
+- `WithKeyPrefix`, `WithPubSubPrefix` and `WithReadFrom` views follow switches. `WithReadFrom` is checked against each member when an operation first uses it.
+- `IsConnected` reports the group's state. `ConnectionStateChanged` reports changes from every member.
+- Operations throw `RespireConnectionException` while no member is healthy.
+- Disposing `group.Client` disposes the group. Disposing a view from it does nothing.
+
+## Create without connecting
+
+`RespireFailoverGroup.Create` takes the same arguments as `ConnectAsync` but returns at once.
+Use it where construction cannot wait, such as a dependency-injection factory.
+
+```csharp
+var lazyGroup = RespireFailoverGroup.Create(
+[
+    new RespireFailoverCandidate(new RespireOptions { Endpoints = ["redis-primary:6379"] }, Priority: 0),
+    new RespireFailoverCandidate(new RespireOptions { Endpoints = ["redis-secondary:6379"] }, Priority: 1),
+]);
+```
+
+- `Create` checks the configuration rules but opens no connection. The first probe round starts at once.
+- Until that round selects an endpoint, `ActiveClient` and `Client` use the highest-priority candidate, whose first command connects as a lazy client does, and `IsConnected` is `false`.
+- Its first selection raises `EndpointSwitched` with `FirstHealthy`.
+- Candidates that turn out to share a deployment are marked unhealthy rather than rejected, as described in [Duplicate deployments](#duplicate-deployments).
+
+## Register with dependency injection
+
+`Respire.DependencyInjection` registers a group from configuration and exposes `group.Client` as
+`IRespireClient`. Each candidate takes a `Priority`, an optional `ConnectionString`, and any
+client option key that `AddRespire` binds. Keys in the candidate section override the connection
+string. The other keys set `RespireFailoverGroupOptions`, and omitted keys keep their defaults.
+
+```json
+{
+  "RedisFailover": {
+    "ProbeInterval": "00:00:01",
+    "FailureThreshold": 2,
+    "FailbackGracePeriod": "00:00:10",
+    "RetryPolicy": { "MaxAttempts": 3 },
+    "Candidates": [
+      { "Priority": 0, "ConnectionString": "redis-east:6379", "CommandTimeout": "00:00:02" },
+      { "Priority": 1, "Endpoints": ["redis-west:6379"] }
+    ]
+  }
+}
+```
+
+```csharp
+builder.Services.AddRespireFailoverGroup(builder.Configuration.GetSection("RedisFailover"));
+```
+
+- Inject `IRespireClient` to use the group, or `RespireFailoverGroup` for `EndpointSwitched`, `GetEndpointStatuses()` and `ExecuteAsync`.
+- Settings are validated when the host starts. Invalid settings throw `OptionsValidationException` with the configuration path.
+- When the host starts, the group is created in the background, so probes run before the first command. Set `RespireStartupOptions.ConnectOnStart` to `false` to create it on first use instead.
+- The optional callback runs for each candidate after binding and can supply serializers, credentials and other services. Candidates without a `LoggerFactory` use the container's.
+- `AddKeyedRespireFailoverGroup("geo", section)` registers a keyed group and a keyed `IRespireClient`.
+- To build candidates in code, pass a `Func<IServiceProvider, IEnumerable<RespireFailoverCandidate>>` and optional `RespireFailoverGroupOptions`.
+- A group and a client registered with the same key (or both as the default) throw `InvalidOperationException`.
+
+Connection strings cannot describe a failover group. A connection string with several standalone
+endpoints is still rejected; list each deployment as its own candidate.
+
 ## Health probes and failback
 
 | Deployment | Probe | Healthy when |
@@ -77,9 +155,9 @@ failback. The group fails back to the highest-priority endpoint that has complet
 Subscribe to `EndpointSwitched` for resubscription or diagnostics. `Reason` is a
 `RespireFailoverSwitchReasons` constant.
 
-- The initial selection happens inside `ConnectAsync`, so the event never reports `FirstHealthy` (only metrics and logs do). Read `ActiveClient` after connecting to see the initial endpoint.
+- For a group from `ConnectAsync`, the initial selection happens before you can subscribe, so the event never reports `FirstHealthy` (only metrics and logs do). Read `ActiveClient` after connecting to see the initial endpoint. A group from `Create` reports its first selection.
 - `RecoveredFromNoHealthyEndpoint` marks recovery after every endpoint was unhealthy.
-- A client reference obtained before a switch stays on its original deployment. All candidate clients stay alive until disposal, so in-flight calls are not interrupted or replayed.
+- A client reference from `ActiveClient` obtained before a switch stays on its original deployment; `Client` follows switches. All candidate clients stay alive until disposal, so in-flight calls are not interrupted or replayed.
 - Pub/sub subscriptions stay on their original deployment; recreate them after a switch.
 
 :::warning

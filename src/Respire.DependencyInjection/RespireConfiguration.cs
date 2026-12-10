@@ -8,7 +8,7 @@ namespace Respire.DependencyInjection;
 
 // Explicit mapping keeps configuration binding trim-safe and avoids binding service interfaces,
 // callbacks, certificate handles, or binary key internals as though they were configuration objects.
-internal static class RespireConfiguration
+internal static partial class RespireConfiguration
 {
     /// <summary>Overlays configuration-representable options without binding service or certificate objects.</summary>
     internal static RespireOptions Apply(IConfigurationSection section, RespireOptions options)

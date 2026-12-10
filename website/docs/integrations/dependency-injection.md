@@ -94,7 +94,9 @@ builder.Services.AddRespire(options =>
   `InvalidOperationException` immediately.
 - Several `Endpoints` require `UseCluster = true` or `SentinelPrimaryName`; otherwise the
   container throws `RespireConfigurationException` on first resolve. Endpoint order is not
-  failover: register separate named clients for independent deployments.
+  failover: to switch between independent deployments, register a
+  [failover group](../guides/failover-groups.md#register-with-dependency-injection) with
+  `AddRespireFailoverGroup`.
 - For Sentinel, set `SentinelPrimaryName` and the Sentinel endpoints. Discovery happens on the
   first network operation. To validate the primary at startup, use
   `await RespireClient.ConnectAsync(options)` instead. Consumers and prefixed views keep the
