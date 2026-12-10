@@ -3455,6 +3455,12 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     {
         var core = _core;
 
+        if (cursorAffinity is not null && readKind == ReadCommandKind.None && core.Sentinel is { } sentinel)
+        {
+            return SendPrimaryCursorPageAsync(operation, command, cancellationToken, flags, allowReadFrom,
+                cursorAffinity, sentinel, observation, observeErrors);
+        }
+
         if (readKind == ReadCommandKind.None && CanRetryImmediate(in command))
         {
             return SendImmediateWithRetriesAsync(operation, command, cancellationToken, observation);
@@ -3574,18 +3580,83 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     }
 
     /// <summary>
-    /// Sends one page of a cursor enumeration. Under a replica read policy, every page of the
-    /// enumeration owning <paramref name="affinity"/> reaches the server that issued its cursor.
+    /// Whether a typed cursor enumeration passes its <see cref="ReadAffinity"/> to dispatch. Replica
+    /// policies pin the server that issued each cursor. Under the Primary policy only Sentinel can
+    /// replace that server between pages: a standalone client keeps one primary multiplexer. Cluster
+    /// cursor scans keep their existing routing.
     /// </summary>
-    internal ValueTask<RespValue> SendCursorPageAsync<TCommand>(
-        string operation, TCommand command, ReadAffinity affinity, CancellationToken cancellationToken)
+    private bool PinsCursorPages<TCommand>(in TCommand command) where TCommand : struct, IRespCommand
+        => command.ReadKind == ReadCommandKind.CursorRead
+            && (_readFrom != RespireReadFrom.Primary || _core.Sentinel is not null && _core.Cluster is null);
+
+    /// <summary>
+    /// Sends one page of a typed cursor enumeration under the Primary policy with Sentinel. The
+    /// first page keeps normal primary dispatch and pins the primary generation before it is
+    /// sent. Later pages reach only that primary: after a failover the continuation fails with a
+    /// lost-cursor error instead of sending the old cursor to the new primary.
+    /// </summary>
+    /// <remarks>
+    /// The pin is always taken before dispatch, never from router state after the reply. Dispatch
+    /// can only use the pinned generation or a newer one, so a failover around the first page
+    /// leaves a stale pin that fails the next page. A first page sent without a pin also fails
+    /// its continuation, because no record says which primary issued the cursor.
+    /// </remarks>
+    private ValueTask<RespValue> SendPrimaryCursorPageAsync<TCommand>(string operation, TCommand command,
+        CancellationToken cancellationToken, RespireCommandFlags flags, bool allowReadFrom, ReadAffinity affinity,
+        SentinelRouter sentinel, RespireTelemetry.ErrorObservation observation, bool observeErrors)
         where TCommand : struct, IRespCommand
     {
-        return _readFrom != RespireReadFrom.Primary
-            && command.ReadKind == ReadCommandKind.CursorRead
-            ? SendAsync(operation, command, cancellationToken, RespireCommandFlags.None,
-                allowReadFrom: true, cursorAffinity: affinity)
-            : SendAsync(operation, command, cancellationToken);
+        if (CursorCommandMetadata.IsServerCursorContinuation(in command) && !affinity.IsPinned)
+        {
+            return ValueTask.FromException<RespValue>(
+                new RespireConnectionException("The primary that issued the cursor is unknown."));
+        }
+
+        if (affinity.IsPinned)
+        {
+            return SendReadFromAsync(operation, command, ReadCommandKind.CursorRead, affinity, cancellationToken, observation);
+        }
+
+        affinity.ReadFrom = RespireReadFrom.Primary;
+
+        if (sentinel.Current is { IsRetired: false } generation)
+        {
+            affinity.Primary = generation.Multiplexer;
+            return SendRoutedResponseAsync(operation, command, cancellationToken, flags, allowReadFrom,
+                cursorAffinity: null, ReadCommandKind.None, observation, observeErrors);
+        }
+
+        return SendFirstPrimaryCursorPageAsync(operation, command, cancellationToken, flags, allowReadFrom,
+            affinity, sentinel, observation, observeErrors);
+    }
+
+    // No usable primary is published yet. Resolve one and pin it before the page is sent.
+    // Under the primary backlog a retired generation keeps its queueing semantics instead:
+    // the page is sent unpinned, so its continuation fails rather than guessing the primary.
+    private async ValueTask<RespValue> SendFirstPrimaryCursorPageAsync<TCommand>(string operation, TCommand command,
+        CancellationToken cancellationToken, RespireCommandFlags flags, bool allowReadFrom, ReadAffinity affinity,
+        SentinelRouter sentinel, RespireTelemetry.ErrorObservation observation, bool observeErrors)
+        where TCommand : struct, IRespCommand
+    {
+        if (!UsesPrimaryBacklog)
+        {
+            try
+            {
+                var generation = await sentinel.GetGenerationAsync(cancellationToken).ConfigureAwait(false);
+
+                if (!generation.IsRetired)
+                {
+                    affinity.Primary = generation.Multiplexer;
+                }
+            }
+            catch (Exception error) when (ReadEndpointRouter.IsUnavailable(error, cancellationToken))
+            {
+                // Normal dispatch below owns connection failures, retries and their telemetry.
+            }
+        }
+
+        return await SendRoutedResponseAsync(operation, command, cancellationToken, flags, allowReadFrom,
+            cursorAffinity: null, ReadCommandKind.None, observation, observeErrors).ConfigureAwait(false);
     }
 
     /// <summary>This client, or a view of it that sends every command to the primary.</summary>
