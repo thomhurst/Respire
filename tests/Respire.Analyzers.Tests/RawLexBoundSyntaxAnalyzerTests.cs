@@ -93,6 +93,7 @@ public class RawLexBoundSyntaxAnalyzerTests
             RespireLexRange Both() => new RespireLexRange(minimum: {|RESP014:"(a"|}, maximum: {|RESP014:"+"|});
             RespireLexRange Mixed() => new RespireLexRange({|RESP014:"-"|}, maximum: "z");
             RespireLexRange Parenthesized() => new RespireLexRange(minimum: (({|RESP014:"-"|})), maximum: "z");
+            RespireLexRange NullForgiving() => new RespireLexRange(minimum: {|RESP014:"-"|}!, maximum: ({|RESP014:"(m"|})!);
         }
         """, """
         using Respire;
@@ -103,6 +104,7 @@ public class RawLexBoundSyntaxAnalyzerTests
             RespireLexRange Both() => new RespireLexRange(Minimum: RespireLexBound.Exclusive("a"), Maximum: RespireLexBound.Max);
             RespireLexRange Mixed() => new RespireLexRange(RespireLexBound.Min, Maximum: "z");
             RespireLexRange Parenthesized() => new RespireLexRange(Minimum: ((RespireLexBound.Min)), Maximum: "z");
+            RespireLexRange NullForgiving() => new RespireLexRange(Minimum: RespireLexBound.Min!, Maximum: (RespireLexBound.Exclusive("m"))!);
         }
         """);
 
