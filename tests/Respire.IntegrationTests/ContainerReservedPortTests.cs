@@ -18,7 +18,6 @@ public class ContainerReservedPortTests
     public async Task OutgoingConnectionCannotTakePortBeforeDaemonBinds(
         RespireContainerServer server, RespireContainerTopology topology)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         // The one-port ephemeral range makes the original race deterministic. Docker
         // applies it inside each container's network namespace, never on the host.
         const int port = 49153;
@@ -42,7 +41,14 @@ public class ContainerReservedPortTests
                         hostConfig.Sysctls["net.ipv4.ip_local_reserved_ports"] = "";
                     }
                 }));
-            await container.StartAsync(deadline.Token);
+            // Docker can take tens of seconds to start a container under parallel CI load. That latency is not
+            // under test, so the start gets its own budget and each iteration's checks get a fresh deadline.
+            using (var startDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(2)))
+            {
+                await container.StartAsync(startDeadline.Token);
+            }
+
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var start = await container.ExecAsync(
                 [$"{binary}-server", "--port", "12345", "--daemonize", "yes", "--save", "", "--appendonly", "no"], deadline.Token);
             start.ExitCode.Should().Be(0, start.Stdout + start.Stderr);
