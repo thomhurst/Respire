@@ -1571,3 +1571,15 @@ Respire.RespireSetMemberExpiryResult.ConditionNotMet = 0 -> Respire.RespireSetMe
 Respire.RespireSetMemberExpiryResult.Deleted = 2 -> Respire.RespireSetMemberExpiryResult
 Respire.RespireSetMemberExpiryResult.NoExpiry = -1 -> Respire.RespireSetMemberExpiryResult
 Respire.RespireSetMemberExpiryResult.NoSuchMember = -2 -> Respire.RespireSetMemberExpiryResult
+Respire.IRespireBatchKeyProtectionCommands
+Respire.IRespireBatchKeyProtectionCommands.GetProtection(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireKeyProtection>!
+Respire.IRespireBatchKeyProtectionCommands.Protect(Respire.RespireKey key, Respire.RespireKeyProtection protection = Respire.RespireKeyProtection.NoEvict) -> Respire.RespirePending<bool>!
+Respire.IRespireBatchKeyProtectionCommands.Unprotect(Respire.RespireKey key, Respire.RespireKeyProtection protection = Respire.RespireKeyProtection.NoEvict) -> Respire.RespirePending<bool>!
+Respire.IRespireKeyProtectionCommands
+Respire.IRespireKeyProtectionCommands.GetProtectionAsync(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireKeyProtection>
+Respire.IRespireKeyProtectionCommands.ProtectAsync(Respire.RespireKey key, Respire.RespireKeyProtection protection = Respire.RespireKeyProtection.NoEvict, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Respire.IRespireKeyProtectionCommands.ScanProtectedAsync(Respire.RespireKeyProtection protection = Respire.RespireKeyProtection.NoEvict, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<string!>!
+Respire.IRespireKeyProtectionCommands.UnprotectAsync(Respire.RespireKey key, Respire.RespireKeyProtection protection = Respire.RespireKeyProtection.NoEvict, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Respire.RespireKeyProtection
+Respire.RespireKeyProtection.NoEvict = 1 -> Respire.RespireKeyProtection
+Respire.RespireKeyProtection.None = 0 -> Respire.RespireKeyProtection

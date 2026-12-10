@@ -801,11 +801,11 @@ public static class RespireCommands
 
         /// <summary><c>BLESS CLEAR</c>.</summary>
         [RespireCommandCatalogName("BLESS CLEAR")]
-        public static readonly RespireCommand BLESS_CLEAR = new("BLESS CLEAR", RespireCommandSource.Redis, RespireCacheMutation.Mutation, retryCategory: RespireCommandRetryCategory.Never);
+        public static readonly RespireCommand BLESS_CLEAR = new("BLESS CLEAR", RespireCommandSource.Redis, RespireCacheMutation.Mutation, retryCategory: RespireCommandRetryCategory.WriteAccumulating);
 
         /// <summary><c>BLESS GET</c>.</summary>
         [RespireCommandCatalogName("BLESS GET")]
-        public static readonly RespireCommand BLESS_GET = new("BLESS GET", RespireCommandSource.Redis, RespireCacheMutation.ReadOnly, retryCategory: RespireCommandRetryCategory.Never);
+        public static readonly RespireCommand BLESS_GET = new("BLESS GET", RespireCommandSource.Redis, RespireCacheMutation.ReadOnly, retryCategory: RespireCommandRetryCategory.ReadOnly);
 
         /// <summary><c>BLESS SCAN</c>.</summary>
         [RespireCommandCatalogName("BLESS SCAN")]
@@ -813,7 +813,7 @@ public static class RespireCommands
 
         /// <summary><c>BLESS SET</c>.</summary>
         [RespireCommandCatalogName("BLESS SET")]
-        public static readonly RespireCommand BLESS_SET = new("BLESS SET", RespireCommandSource.Redis, RespireCacheMutation.Mutation, retryCategory: RespireCommandRetryCategory.Never);
+        public static readonly RespireCommand BLESS_SET = new("BLESS SET", RespireCommandSource.Redis, RespireCacheMutation.Mutation, retryCategory: RespireCommandRetryCategory.WriteAccumulating);
 
         /// <summary><c>COPY</c>.</summary>
         public static readonly RespireCommand COPY = new("COPY", RespireCommandSource.Redis | RespireCommandSource.Valkey, RespireCacheMutation.Mutation, retryCategory: RespireCommandRetryCategory.WriteAccumulating);
@@ -4210,10 +4210,10 @@ internal static class CommandRetryCategoryMetadata
             ["BITRANGEINTARRAY"] = RespireCommandRetryCategory.ReadOnly,
             ["BITROAROP"] = RespireCommandRetryCategory.Never,
             ["BLESS"] = RespireCommandRetryCategory.Never,
-            ["BLESS CLEAR"] = RespireCommandRetryCategory.Never,
-            ["BLESS GET"] = RespireCommandRetryCategory.Never,
+            ["BLESS CLEAR"] = RespireCommandRetryCategory.WriteAccumulating,
+            ["BLESS GET"] = RespireCommandRetryCategory.ReadOnly,
             ["BLESS SCAN"] = RespireCommandRetryCategory.Never,
-            ["BLESS SET"] = RespireCommandRetryCategory.Never,
+            ["BLESS SET"] = RespireCommandRetryCategory.WriteAccumulating,
             ["BLMOVE"] = RespireCommandRetryCategory.WriteAccumulating,
             ["BLMOVEM"] = RespireCommandRetryCategory.Never,
             ["BLMPOP"] = RespireCommandRetryCategory.WriteAccumulating,

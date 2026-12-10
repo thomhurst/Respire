@@ -204,8 +204,9 @@ public class CommandCatalogTests
     [Arguments("ZMOVEMEMBER", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
     [Arguments("BZMOVE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
     [Arguments("BITRANGEINTARRAY", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
-    [Arguments("BLESS SET", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.Never)]
-    [Arguments("BLESS GET", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
+    [Arguments("BLESS SET", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BLESS CLEAR", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BLESS GET", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.ReadOnly)]
     [Arguments("BLESS SCAN", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
     public async Task Redis812CommandsCarryAuditedMetadata(
         string name, RespireCacheMutation cacheMutation, bool isReadOnly, RespireCommandRetryCategory retryCategory)

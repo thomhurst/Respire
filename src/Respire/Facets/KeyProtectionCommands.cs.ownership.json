@@ -1,0 +1,22 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireKeyProtectionCommands",
+      "OwnerType": "Respire.KeyCommands",
+      "Members": [
+        "GetProtectionAsync(RespireKey,CancellationToken):ValueTask<RespireKeyProtection>",
+        "ProtectAsync(RespireKey,RespireKeyProtection,CancellationToken):ValueTask<bool>",
+        "ScanProtectedAsync(RespireKeyProtection,int?,CancellationToken):IAsyncEnumerable<string>",
+        "UnprotectAsync(RespireKey,RespireKeyProtection,CancellationToken):ValueTask<bool>"
+      ],
+      "Contract": "Public entries start the failure-only owner before preflight. Private borrowed implementations share its retry history through send, typed conversion and cleanup. DispatchResponseSource owns final result inspection; its Fail boundary owns synchronous preflight failures. Successful calls acquire no ErrorObservation lease storage.",
+      "Overrides": {
+        "GetProtectionAsync(RespireKey,CancellationToken):ValueTask<RespireKeyProtection>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "ProtectAsync(RespireKey,RespireKeyProtection,CancellationToken):ValueTask<bool>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "UnprotectAsync(RespireKey,RespireKeyProtection,CancellationToken):ValueTask<bool>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}
