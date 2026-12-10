@@ -59,6 +59,9 @@ internal sealed class InflightRing
 
     public int Count => (int)(Volatile.Read(ref _positions.Tail) - Volatile.Read(ref _positions.Head));
 
+    /// <summary>Monotonic tail position; only the producer can advance it.</summary>
+    internal long ProducerPosition => Volatile.Read(ref _positions.Tail);
+
     /// <summary>Monotonic head position; only the consumer can advance it.</summary>
     internal long ConsumerPosition => Volatile.Read(ref _positions.Head);
 

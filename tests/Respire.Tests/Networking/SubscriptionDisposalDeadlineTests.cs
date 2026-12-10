@@ -28,8 +28,37 @@ public class SubscriptionDisposalDeadlineTests
 
         await news.DisposeAsync().AsTask().WaitAsync(Deadline);
 
-        // Closing the stalled connection also ends the unanswered SUBSCRIBE.
-        await Assert.That(async () => await lost.WaitAsync(Deadline)).ThrowsException();
+        await AssertEndsWithoutReplyAsync(lost);
+    }
+
+    [Test]
+    public async Task DisposeBehindUnansweredSubscribeCompletesWhileMessagesArrive()
+    {
+        // Messages keep arriving on the subscription connection, but none of them answers the
+        // stalled SUBSCRIBE, so they must not hide the stall.
+        await using var server = CreateServer();
+        server.SuppressReply = static command => command == "SUBSCRIBE lost";
+        await using var client = CreateClient(server.Port);
+        var news = await client.SubscribeAsync("news");
+        await using var chatter = await client.SubscribeAsync("chatter");
+        var connectionId = ConnectionOf(server, "SUBSCRIBE chatter");
+        var lost = client.SubscribeAsync("lost").AsTask();
+        await WaitForCommandAsync(server, "SUBSCRIBE lost");
+
+        using var stopMessages = new CancellationTokenSource();
+        var messages = SendMessagesAsync(server, connectionId, stopMessages.Token);
+
+        try
+        {
+            await news.DisposeAsync().AsTask().WaitAsync(Deadline);
+        }
+        finally
+        {
+            await stopMessages.CancelAsync();
+            await messages;
+        }
+
+        await AssertEndsWithoutReplyAsync(lost);
     }
 
     [Test]
@@ -76,6 +105,45 @@ public class SubscriptionDisposalDeadlineTests
             ConnectTimeout = ControlTimeout,
         });
 #pragma warning restore RESP010
+    }
+
+    private static async Task AssertEndsWithoutReplyAsync(Task<RespireSubscription> lost)
+    {
+        // Closing the stalled connection ends the unanswered SUBSCRIBE; it must not keep hanging.
+        await Task.WhenAny(lost, Task.Delay(Deadline));
+        await Assert.That(lost.IsCompleted).IsTrue();
+        await Assert.That(lost.IsFaulted || lost.IsCanceled).IsTrue();
+    }
+
+    private static int ConnectionOf(FakeRespServer server, string command)
+    {
+        var commands = server.ReceivedCommands;
+        var connections = server.ReceivedConnectionIds;
+        var index = commands.ToList().IndexOf(command);
+        return connections[index];
+    }
+
+    private static async Task SendMessagesAsync(FakeRespServer server, int connectionId, CancellationToken cancellationToken)
+    {
+        var message = Encoding.ASCII.GetBytes("*3\r\n$7\r\nmessage\r\n$7\r\nchatter\r\n$5\r\nhello\r\n");
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            try
+            {
+                await server.SendRawAsync(message, connectionId);
+                await Task.Delay(20, cancellationToken);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception error) when (error is IOException or System.Net.Sockets.SocketException or ObjectDisposedException)
+            {
+                // The client closed the stalled connection.
+                return;
+            }
+        }
     }
 
     private static Task WaitForCommandAsync(FakeRespServer server, string command)
