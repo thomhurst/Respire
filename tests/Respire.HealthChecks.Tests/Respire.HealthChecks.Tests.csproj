@@ -10,6 +10,5 @@
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
     <Compile Include="../Respire.Tests/Networking/FakeRespServer.cs" Link="FakeRespServer.cs" />
-    <Compile Include="../ClusterSeedFixtureDefaults.cs" Link="ClusterSeedFixtureDefaults.cs" />
   </ItemGroup>
 </Project>

@@ -4846,6 +4846,7 @@ public class ClusterTests
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
+            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
             AllowAdmin = true,
         });
 #pragma warning restore RESP010
@@ -4883,6 +4884,7 @@ public class ClusterTests
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
+            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
         });
 #pragma warning restore RESP010
 
@@ -4961,6 +4963,7 @@ public class ClusterTests
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
+            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
         });
 #pragma warning restore RESP010
 

@@ -2687,7 +2687,7 @@ public class ClusterNodeIdentityTests
             Topology("127.0.0.1", target.Port, "node-1"), Topology("127.0.0.1", target.Port, "node-1"));
 #pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
         await using var client = await RespireClient.ConnectAsync(
-            Options(seed.Port) with { RetainClusterSeedTransports = false });
+            Options(seed.Port));
 #pragma warning restore RESP010
         var router = client.Core.Cluster!;
 
@@ -2704,6 +2704,48 @@ public class ClusterNodeIdentityTests
         await Assert.That(router.GetKnownSlotOwner(0)?.Port).IsEqualTo(target.Port);
         var keyless = await router.GetConnectionAsync(null, default, discovery: null, observation: default);
         await Assert.That(keyless.Port).IsEqualTo(target.Port);
+    }
+
+    [Test]
+    public async Task RetiredSeedIsRedialledWhenNoKnownPrimaryAnswers()
+    {
+        // The seed stands in for a load balancer: its first connection publishes the original
+        // primary, and a later connection publishes the primary that replaced it.
+        await using var replacement = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(2);
+        var target = new FakeRespServer(FakeRespServer.PongReply);
+        var original = Topology("127.0.0.1", target.Port, "node-1");
+        var replaced = Topology("127.0.0.1", replacement.Port, "node-2");
+        seed.ReplyOverride = (connectionId, _) => connectionId == 0 ? original : replaced;
+
+        try
+        {
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
+            await using var client = await RespireClient.ConnectAsync(Options(seed.Port));
+#pragma warning restore RESP010
+            var router = client.Core.Cluster!;
+            await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+            await seed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Every known primary is now gone, so the only way back in is the configured seed address.
+            await target.DisposeAsync();
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+
+            await Assert.That(seed.ReceivedConnectionIds).Contains(1);
+            await Assert.That(router.GetKnownSlotOwner(0)?.Port).IsEqualTo(replacement.Port);
+
+            // The redialled seed stays until the replacement primary has connected, then the next
+            // discovery retires it again.
+            await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+            var keyless = await router.GetConnectionAsync(null, default, discovery: null, observation: default);
+            await Assert.That(keyless.Port).IsEqualTo(replacement.Port);
+        }
+        finally
+        {
+            await target.DisposeAsync();
+        }
     }
 
     [Test]

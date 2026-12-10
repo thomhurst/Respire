@@ -46,6 +46,7 @@ internal static class RedirectEndpoint
         }
 
         // Every spelling of either address starts with '0' or ':'; skip parsing host names.
+        // Shorthand IPv4 spellings count too: TryParse reads "0" as 0.0.0.0.
         if (host.IsEmpty || (host[0] != '0' && host[0] != ':'))
         {
             return false;

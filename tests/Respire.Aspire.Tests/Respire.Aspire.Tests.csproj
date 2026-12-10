@@ -13,6 +13,5 @@
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
     <Compile Include="../Respire.Tests/Networking/FakeRespServer.cs" Link="FakeRespServer.cs" />
-    <Compile Include="../ClusterSeedFixtureDefaults.cs" Link="ClusterSeedFixtureDefaults.cs" />
   </ItemGroup>
 </Project>
