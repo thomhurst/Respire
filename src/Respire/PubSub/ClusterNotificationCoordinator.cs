@@ -131,6 +131,9 @@ internal sealed class ClusterNotificationNode(RespireEndpoint endpoint)
     internal readonly Lock Gate = new();
     internal readonly ByteRouteDictionary<List<RespireSubscription>>[] Routes = [new(), new(), new()];
     internal RespireConnection? Connection;
+    // The replacement connection while saved routes replay on it, before it becomes Connection. The hub's
+    // _gate guards it, so a removal waiting for the control gate can close it when a replay reply never arrives.
+    internal RespireConnection? ReplayConnection;
     internal long Epoch;
     internal long PendingEpoch;
     internal long IssuedEpoch;

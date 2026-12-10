@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -114,6 +115,33 @@ public class ClusterSubscriptionDisposalDeadlineTests
         {
             await pending.Result.DisposeAsync();
         }
+    }
+
+    [Test]
+    public async Task NotificationDisposeBehindStalledRecoveryReplayCompletes()
+    {
+        // Recovery replays saved routes on a replacement node connection before publishing it, and
+        // holds the control gate while it does. A replayed PSUBSCRIBE that never gets a reply must
+        // not keep a removal waiting for that gate forever.
+        await using var first = new FakeRespServer(20);
+        await using var second = new FakeRespServer(20);
+        Configure(first, first.Port, second.Port);
+        Configure(second, first.Port, second.Port);
+        await using var client = CreateClient(first.Port);
+        var replayed = RespireChannel.KeySpacePrefix("replayed:", 0);
+        var kept = await client.SubscribeAsync(replayed);
+        var removed = await client.SubscribeAsync(RespireChannel.KeySpacePrefix("removed:", 0));
+        var suppress = new StrongBox<bool>(true);
+        second.SuppressReply = command => Volatile.Read(ref suppress.Value) && command == $"PSUBSCRIBE {replayed}";
+
+        second.CloseConnections();
+        await WaitForCommandCountAsync(second, $"PSUBSCRIBE {replayed}", 2);
+
+        await removed.DisposeAsync().AsTask().WaitAsync(Deadline);
+
+        // Let a later recovery finish so it does not outlive the test.
+        Volatile.Write(ref suppress.Value, false);
+        await kept.DisposeAsync().AsTask().WaitAsync(Deadline);
     }
 
     private static RespireClient CreateClient(int port)

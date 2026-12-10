@@ -545,6 +545,12 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
                 {
                     samples.Add(new(nodeConnection, nodeConnection.SampleReceive(), null, node));
                 }
+
+                // Recovery replays saved routes on a replacement before publishing it, while holding this gate.
+                if (node.ReplayConnection is { } replayConnection)
+                {
+                    samples.Add(new(replayConnection, replayConnection.SampleReceive(), null, node));
+                }
             }
         }
     }
@@ -560,10 +566,11 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         lock (_gate)
         {
             var current = sample.Primary is { } primary
-                ? primary.Connection
-                : sample.Node!.Retired ? null : sample.Node.Connection;
+                ? ReferenceEquals(primary.Connection, sample.Connection)
+                : !sample.Node!.Retired && (ReferenceEquals(sample.Node.Connection, sample.Connection)
+                    || ReferenceEquals(sample.Node.ReplayConnection, sample.Connection));
 
-            if (!ReferenceEquals(current, sample.Connection))
+            if (!current)
             {
                 return;
             }
