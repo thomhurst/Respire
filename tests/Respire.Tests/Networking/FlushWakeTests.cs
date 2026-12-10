@@ -84,6 +84,33 @@ public class FlushWakeTests
     }
 
     [Test]
+    public async Task SequentialCommandsThatParkTheFlushLoopNeverForceAYield()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+
+        await Task.Run(async () =>
+        {
+            // Three times the forced-yield cap: each command is sent from a parked loop, so no
+            // run of consecutive batches ever reaches the cap.
+            for (var i = 0; i < 24; i++)
+            {
+                while (!connection.IsFlushLoopWaiting)
+                {
+                    await Task.Delay(1, deadline.Token);
+                }
+
+                using var reply = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame))
+                    .AsTask().WaitAsync(deadline.Token);
+                await Assert.That(reply.AsString()).IsEqualTo("PONG");
+            }
+        }, deadline.Token);
+
+        await Assert.That(connection.FlushForcedYieldCount).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task DedicatedThreadWriterOnAnIdleConnectionGetsItsReply()
     {
         await using var server = new FakeRespServer(FakeRespServer.PongReply);

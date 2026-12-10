@@ -166,8 +166,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     // Delivery before the next receive on an idle connection (see DeliverThenReceive).
     // _receiveDeferred is set under the write gate while the receive loop delivers with no
-    // receive outstanding; the flush loop reads it under the same gate before every send.
+    // receive outstanding; the flush loop reads and clears it under the same gate before a send.
     private bool _receiveDeferred;
+    private long _flushForcedYields;
     // 0 while a deferred receive waits to start, otherwise 1. Whoever swaps in 1 starts it.
     private int _deferredReceiveClaim = 1;
     private Action? _deferredReceiveContinuation;
@@ -242,6 +243,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     public bool IsConnected => !Volatile.Read(ref _dead);
 
     internal bool IsFlushLoopWaiting => _flushSignal.IsWaiting;
+
+    // Read-only diagnostic seam; only the flush loop's forced-yield path writes it.
+    internal long FlushForcedYieldCount => Volatile.Read(ref _flushForcedYields);
 
     internal int PendingResponseCount
     {
@@ -3560,10 +3564,33 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             while (true)
             {
-                await _flushSignal.WaitAsync().ConfigureAwait(false);
+                var wait = _flushSignal.WaitAsync();
+                var parks = !wait.IsCompleted;
+                await wait.ConfigureAwait(false);
+
+                // A parked loop released its thread, so whichever thread woke it starts a fresh
+                // run. A pending signal kept the thread, so the consecutive count carries on,
+                // and a run that reached the cap on a drained buffer yields now.
+                if (parks)
+                {
+                    synchronousBatches = 0;
+                }
+                else if (synchronousBatches >= MaxSynchronousBatchesBeforeYield)
+                {
+                    synchronousBatches = 0;
+                    _flushForcedYields++;
+                    await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+                }
 
                 while (true)
                 {
+                    // Only this loop swaps _activeBuffer, and every producer and Abort signal
+                    // after publishing, so an empty buffer seen here parks without the gate.
+                    if (_activeBuffer.VolatileCount == 0 && !Volatile.Read(ref _dead))
+                    {
+                        break;
+                    }
+
                     int sendingReplyCount;
                     bool receiveDeferred;
 
@@ -3580,6 +3607,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         }
 
                         receiveDeferred = _receiveDeferred;
+                        _receiveDeferred = false;
 
                         Volatile.Write(ref _sending, true);
                         sending = _activeBuffer;
@@ -3595,11 +3623,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     }
 
                     // These commands' replies need a receive. A continuation delivered ahead of
-                    // it may be the sender, and may block until its reply arrives.
-                    if (receiveDeferred)
-                    {
-                        TryStartDeferredReceive();
-                    }
+                    // it may be the sender, and may block until its reply arrives. The send
+                    // starts first, so the receive does not poll an empty socket ahead of the
+                    // command's bytes; a send that suspends starts the receive before awaiting.
+                    // A send that throws reaches Abort, which also starts it.
 
                     // Never cancelled: a partial RESP frame on the wire is unrecoverable.
                     var memory = sending.HasBorrowedPayloads ? ReadOnlyMemory<byte>.Empty : sending.WrittenMemory;
@@ -3611,6 +3638,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         if (!pending.IsCompletedSuccessfully)
                         {
                             synchronousBatches = -1;
+                            receiveDeferred = StartDeferredReceiveIf(receiveDeferred);
                         }
 
                         await pending.ConfigureAwait(false);
@@ -3629,6 +3657,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             else
                             {
                                 synchronousBatches = -1;
+                                receiveDeferred = StartDeferredReceiveIf(receiveDeferred);
                                 sent = await pending.ConfigureAwait(false);
                             }
 
@@ -3643,12 +3672,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         if (!pending.IsCompletedSuccessfully)
                         {
                             synchronousBatches = -1;
+                            receiveDeferred = StartDeferredReceiveIf(receiveDeferred);
                         }
 
                         await pending.ConfigureAwait(false);
                         RecordWrite(memory.Length);
                     }
 
+                    StartDeferredReceiveIf(receiveDeferred);
                     MarkRepliesSent(sendingReplyCount);
 
                     // The socket write has completed; publish idle before completing the buffer
@@ -3675,7 +3706,16 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                     if (++synchronousBatches >= MaxSynchronousBatchesBeforeYield)
                     {
+                        // A drained buffer parks instead: the thread is released without a
+                        // pool hop that would only find nothing to send. The count stays, so
+                        // a pending signal that keeps the loop running yields at the wake.
+                        if (_activeBuffer.VolatileCount == 0 && !Volatile.Read(ref _dead))
+                        {
+                            break;
+                        }
+
                         synchronousBatches = 0;
+                        _flushForcedYields++;
                         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                     }
                 }
@@ -4619,6 +4659,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         // A receive that has already completed queues the continuation to the pool instead of
         // running it on this stack.
         receive.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(continuation);
+    }
+
+    /// <summary>
+    /// Starts the deferred receive when <paramref name="receiveDeferred"/> is set. Returns
+    /// false, so the flush loop can clear its flag and start the receive once per batch.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool StartDeferredReceiveIf(bool receiveDeferred)
+    {
+        if (receiveDeferred)
+        {
+            TryStartDeferredReceive();
+        }
+
+        return false;
     }
 
     private void MarkReplyReceived()
