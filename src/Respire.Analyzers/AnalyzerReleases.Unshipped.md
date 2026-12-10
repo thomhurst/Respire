@@ -11,3 +11,4 @@ RESP009 | Respire | Warning | SyncOverAsyncAnalyzer: await Respire operations
 RESP010 | Respire | Warning | ShortLivedClientAnalyzer: share a long-lived client
 RESP011 | Respire | Warning | UnboundedReadAnalyzer: scan or page large collections
 RESP012 | Respire | Warning | BlockingSubscriptionHandlerAnalyzer: avoid blocking subscription consumers
+RESP013 | Respire | Warning | DynamicScriptSourceAnalyzer: create scripts from constant source

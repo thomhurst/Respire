@@ -19,6 +19,7 @@ var value = await client.Scripts.ExecuteStringAsync(read, keys: ["key"]);
 ```
 
 - Keys go to `KEYS[...]` and get the client's key prefix. Arguments go to `ARGV[...]` unchanged.
+- Keep the source text fixed. The server compiles and caches every distinct script body, so source built per call, for example by interpolating a value into the Lua, loads a new script every time. Before Redis 7.4 those scripts stay until `SCRIPT FLUSH` or a restart and server memory grows without bound; Redis 7.4 and later evict the least recently used ones, including scripts you reuse. Pass changing values through `KEYS` and `ARGV`; the [RESP013](../diagnostics/RESP013.md) analyzer warning flags source built at run time.
 - In Cluster, every key a script touches must map to one hash slot. Use a shared hash tag such as `{order:42}`.
 
 A script that writes can opt into key-level invalidation when client-side caching is enabled.

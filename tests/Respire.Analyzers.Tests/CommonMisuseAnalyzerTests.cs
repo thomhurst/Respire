@@ -522,11 +522,57 @@ public class CommonMisuseAnalyzerTests
                     await foreach (var number in numbers) Thread.Sleep(1);
                 }
             }
+            class RespireScript
+            {
+                public static RespireScript Create(string source) => new();
+                void Use(int limit) => Create($"return {limit}");
+            }
             """;
         await Verify("net11.0", new ShortLivedClientAnalyzer(), source);
         await Verify("net11.0", new UnboundedReadAnalyzer(), source);
         await Verify("net11.0", new BlockingSubscriptionHandlerAnalyzer(), source);
+        await Verify("net11.0", new DynamicScriptSourceAnalyzer(), source);
     }
+
+    [Test]
+    [Arguments("net10.0")]
+    [Arguments("net11.0")]
+    public Task ScriptSourceBuiltAtRunTime(string framework) => Verify(framework, new DynamicScriptSourceAnalyzer(), """
+        class Consumer
+        {
+            const string Prefix = "local key = KEYS[1]\n";
+            static readonly string Helpers = Load();
+            static readonly RespireScript Shared = RespireScript.Create(Helpers + "return redis.call('GET', key)");
+            static readonly RespireScript Interpolated = RespireScript.Create($"{Helpers} return 1");
+            static RespireScript Initialized { get; } = RespireScript.Create(Helpers + "return 2");
+            static readonly Func<int, RespireScript> Factory = n => RespireScript.Create({|RESP013:$"return {n}"|});
+            static RespireScript Getter => RespireScript.Create({|RESP013:Helpers + "return 4"|});
+            readonly RespireScript instance = RespireScript.Create({|RESP013:Helpers + "return 5"|});
+
+            static Consumer()
+            {
+                _ = RespireScript.Create(string.Concat(Helpers, "return 6"));
+                Func<RespireScript> nested = () => RespireScript.Create({|RESP013:string.Concat(Helpers, "return 7")|});
+            }
+
+            static string Load() => "local key = KEYS[1]\n";
+
+            void Run(int limit, string source, string field)
+            {
+                _ = RespireScript.Create({|RESP013:$"return redis.call('INCRBY', KEYS[1], {limit})"|});
+                _ = RespireScript.Create({|RESP013:"return redis.call('HGET', KEYS[1], '" + field + "')"|}, readOnly: true);
+                _ = RespireScript.Create(readOnly: false, accessesOnlyDeclaredKeys: true,
+                    source: {|RESP013:string.Format("return {0}", limit)|});
+                _ = RespireScript.Create({|RESP013:"return redis.call('GET', '{key}')".Replace("{key}", field)|});
+                _ = RespireScript.Create({|RESP013:string.Join("\n", Helpers, "return 8")|});
+                _ = RespireScript.Create("return redis.call('INCRBY', KEYS[1], ARGV[1])");
+                _ = RespireScript.Create(Prefix + "return redis.call('GET', key)");
+                _ = RespireScript.Create($"{Prefix}return 9");
+                _ = RespireScript.Create(source);
+                _ = RespireScript.Create(Helpers);
+            }
+        }
+        """);
 
     [Test]
     public Task GeneratedCodeIsIgnored() => Verify("net11.0", new UnboundedReadAnalyzer(), """

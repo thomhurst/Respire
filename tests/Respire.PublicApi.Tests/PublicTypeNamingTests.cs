@@ -12,6 +12,7 @@ public class PublicTypeNamingTests
     {
         "Respire.Analyzers.BlockingSubscriptionHandlerAnalyzer",
         "Respire.Analyzers.DiagnosticIds",
+        "Respire.Analyzers.DynamicScriptSourceAnalyzer",
         "Respire.Analyzers.PendingReadBeforeFlushAnalyzer",
         "Respire.Analyzers.ShortLivedClientAnalyzer",
         "Respire.Analyzers.StackExchangeMigrationAnalyzer",

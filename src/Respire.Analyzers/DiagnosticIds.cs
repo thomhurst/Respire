@@ -39,5 +39,8 @@ public static class DiagnosticIds
     /// <summary>A subscription consumer blocks its processing thread.</summary>
     public const string BlockingSubscriptionHandler = "RESP012";
 
+    /// <summary>A script's Lua source is built from run-time values.</summary>
+    public const string DynamicScriptSource = "RESP013";
+
     internal const string Category = "Respire";
 }
