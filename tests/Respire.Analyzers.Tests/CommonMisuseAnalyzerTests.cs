@@ -575,6 +575,24 @@ public class CommonMisuseAnalyzerTests
         """);
 
     [Test]
+    [Arguments("net10.0")]
+    [Arguments("net11.0")]
+    public Task RawLexBoundSyntax(string framework) => Verify(framework, new RawLexBoundSyntaxAnalyzer(), """
+        class Consumer
+        {
+            async Task Read(IRespireClient client)
+            {
+                _ = await client.SortedSets.RangeByLexAsync("names", new RespireLexRange({|RESP014:"(ccc"|}, {|RESP014:"+"|}));
+                _ = await client.SortedSets.CountByLexAsync("names", new RespireLexRange({|RESP014:"-"|}, RespireLexBound.Exclusive("m")));
+                _ = await client.SortedSets.CountByLexAsync("names", new RespireLexRange("a", "m"));
+                _ = await client.SortedSets.CountByLexAsync("names", new RespireLexRange(RespireLexBound.Inclusive("(a"), RespireLexBound.Max));
+                _ = await client.SortedSets.CountByLexAsync("names", new RespireLexRange(
+                    RespireLexBound.Inclusive(new byte[] { 0 }), RespireLexBound.Exclusive(new byte[] { 255 })));
+            }
+        }
+        """);
+
+    [Test]
     public Task GeneratedCodeIsIgnored() => Verify("net11.0", new UnboundedReadAnalyzer(), """
         class Consumer
         {

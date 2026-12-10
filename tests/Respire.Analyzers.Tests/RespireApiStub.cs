@@ -77,6 +77,21 @@ internal static class RespireApiStub
                 public RespirePending<string> GetStringAsync(string key, string field) => new RespirePending<string>();
             }
 
+            public readonly struct RespireLexBound
+            {
+                public static RespireLexBound Min => default;
+                public static RespireLexBound Max => default;
+                public static RespireLexBound Inclusive(string value) => default;
+                public static RespireLexBound Exclusive(string value) => default;
+                public static implicit operator RespireLexBound(string value) => default;
+            }
+
+            public readonly struct RespireLexRange
+            {
+                public RespireLexRange(RespireLexBound Minimum, RespireLexBound Maximum) { }
+                public RespireLexRange(string minimum, string maximum) { }
+            }
+
             public sealed class RespireClient
             {
                 public ValueTask<RespireResult> ExecuteAsync(string command, params string[] args) => default;

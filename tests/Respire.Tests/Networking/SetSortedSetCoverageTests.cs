@@ -82,6 +82,56 @@ public class SetSortedSetCoverageTests
     }
 
     [Test]
+    public async Task BinaryLexBounds_SendPrefixedRawBytes()
+    {
+        var membersReply = "*0\r\n"u8.ToArray();
+        await using var server = new FakeRespServer(membersReply, membersReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        byte[] low = [0x00, 0xFF];
+        byte[] high = [0x80, 0x01];
+        var range = new RespireLexRange(RespireLexBound.Inclusive(low), RespireLexBound.Exclusive(high));
+
+        _ = await client.SortedSets.RangeByLexAsync("scores", range);
+        var batch = client.CreateBatch();
+        _ = batch.SortedSets.RangeByLex("scores", range);
+        await batch.ExecuteAsync();
+
+        await Assert.That(server.ReceivedArguments).Count().IsEqualTo(2);
+
+        foreach (var arguments in server.ReceivedArguments)
+        {
+            await Assert.That(arguments[2].SequenceEqual(new byte[] { (byte)'[', 0x00, 0xFF })).IsTrue();
+            await Assert.That(arguments[3].SequenceEqual(new byte[] { (byte)'(', 0x80, 0x01 })).IsTrue();
+        }
+    }
+
+    [Test]
+    public async Task LexBounds_CompareBinaryMembersByContent()
+    {
+        var bound = RespireLexBound.Exclusive(new byte[] { 1, 2 });
+
+        await Assert.That(bound).IsEqualTo(RespireLexBound.Exclusive(new byte[] { 1, 2 }));
+        await Assert.That(bound.GetHashCode()).IsEqualTo(RespireLexBound.Exclusive(new byte[] { 1, 2 }).GetHashCode());
+        await Assert.That(bound).IsNotEqualTo(RespireLexBound.Inclusive(new byte[] { 1, 2 }));
+        await Assert.That(bound).IsNotEqualTo(RespireLexBound.Exclusive(new byte[] { 1, 3 }));
+        await Assert.That(bound.IsExclusive).IsTrue();
+        await Assert.That(bound.Value).IsNull();
+    }
+
+    [Test]
+    public async Task LexBounds_DoNotInterpretRedisSyntaxInStrings()
+    {
+        var membersReply = "*0\r\n"u8.ToArray();
+        await using var server = new FakeRespServer(membersReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        _ = await client.SortedSets.RangeByLexAsync("scores", new RespireLexRange(
+            RespireLexBound.Inclusive("(a"), RespireLexBound.Inclusive("+")));
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(new[] { "ZRANGE scores [(a [+ BYLEX" });
+    }
+
+    [Test]
     public async Task SortedSetAdvancedRanges_RejectInvalidBoundsAndPagingBeforeSending()
     {
         await using var server = new FakeRespServer();
@@ -96,7 +146,7 @@ public class SetSortedSetCoverageTests
             .ThrowsExactly<ArgumentOutOfRangeException>();
         await Assert.That(() => RespireScoreBound.Exclusive(double.NaN))
             .ThrowsExactly<ArgumentOutOfRangeException>();
-        await Assert.That(() => RespireLexBound.Inclusive(null!))
+        await Assert.That(() => RespireLexBound.Inclusive((string)null!))
             .ThrowsExactly<ArgumentNullException>();
 
         var batch = client.CreateBatch();

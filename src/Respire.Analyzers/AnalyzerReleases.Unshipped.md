@@ -12,3 +12,4 @@ RESP010 | Respire | Warning | ShortLivedClientAnalyzer: share a long-lived clien
 RESP011 | Respire | Warning | UnboundedReadAnalyzer: scan or page large collections
 RESP012 | Respire | Warning | BlockingSubscriptionHandlerAnalyzer: avoid blocking subscription consumers
 RESP013 | Respire | Warning | DynamicScriptSourceAnalyzer: create scripts from constant source
+RESP014 | Respire | Warning | RawLexBoundSyntaxAnalyzer: use RespireLexBound members for Redis range syntax

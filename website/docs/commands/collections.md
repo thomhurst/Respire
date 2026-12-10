@@ -391,6 +391,8 @@ RespireSortedSetEntry<int>[] players =
 ```
 
 - Score and lex bounds are inclusive by default. Use `Exclusive(...)` for an open bound, and `Min` / `Max` for infinity.
+- A string lex bound is an inclusive bound for that exact member. Redis range syntax in the string is not read: `"(a"`, `"-"` and `"+"` are members, so the query returns the wrong range. Use `RespireLexBound.Exclusive("a")`, `RespireLexBound.Min` and `RespireLexBound.Max`. Analyzer [RESP014](../diagnostics/RESP014.md) flags these strings.
+- For binary members, pass bytes to `RespireLexBound.Inclusive(...)` or `RespireLexBound.Exclusive(...)`. Lex ranges compare members byte by byte.
 - `offset` requires `count`, because Redis sends them together as `LIMIT offset count`.
 - Intersection, union, and difference each have read and `Store` forms.
 - Typed rank ranges, score ranges, and pops return `RespireSortedSetEntry<T>`, keeping scores.

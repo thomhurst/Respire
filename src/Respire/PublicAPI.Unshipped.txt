@@ -1503,3 +1503,5 @@ Respire.IRespireBitmapPositionsCommands
 Respire.IRespireBitmapPositionsCommands.PositionsAsync(Respire.RespireKey key, bool value, long start, long end, Respire.RespireBitIndexUnit unit = Respire.RespireBitIndexUnit.Byte, long? limit = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long[]!>
 Respire.IRespireBatchBitmapPositionsCommands
 Respire.IRespireBatchBitmapPositionsCommands.Positions(Respire.RespireKey key, bool value, long start, long end, Respire.RespireBitIndexUnit unit = Respire.RespireBitIndexUnit.Byte, long? limit = null) -> Respire.RespirePending<long[]!>!
+static Respire.RespireLexBound.Exclusive(System.ReadOnlyMemory<byte> value) -> Respire.RespireLexBound
+static Respire.RespireLexBound.Inclusive(System.ReadOnlyMemory<byte> value) -> Respire.RespireLexBound

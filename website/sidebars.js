@@ -200,7 +200,7 @@ const sidebars = {
         {
           type: 'category',
           label: 'Analyzer warnings',
-          items: ['diagnostics/RESP010', 'diagnostics/RESP011', 'diagnostics/RESP012', 'diagnostics/RESP013'],
+          items: ['diagnostics/RESP010', 'diagnostics/RESP011', 'diagnostics/RESP012', 'diagnostics/RESP013', 'diagnostics/RESP014'],
         },
         {
           type: 'category',
