@@ -53,12 +53,15 @@ public class BoundaryTests(RedisTestContainer fixture)
         await Assert.That(stored.AsBytes().SequenceEqual((byte[]?)value!)).IsTrue();
 
         var view = client.WithKeyPrefix("interop:");
-        await Assert.That(async () => await view.ExecuteStackExchangeAsync(
-            RespireCommands.String.SET, ["key", value])).Throws<NotSupportedException>();
+        await view.ExecuteStackExchangeAsync(RespireCommands.String.SET, ["catalog", value]);
         await view.Strings.SetAsync(((RedisKey)"key").ToRespireKey(), value.ToRespireValue());
-        using var prefixed = await client.ExecuteAsync("GET", "interop:key");
-        await Assert.That(prefixed.AsBytes().SequenceEqual((byte[]?)value!)).IsTrue();
-        await Assert.That(await client.GetStringAsync("key")).IsNull();
+
+        foreach (var name in new[] { "key", "catalog" })
+        {
+            using var prefixed = await client.ExecuteAsync("GET", "interop:" + name);
+            await Assert.That(prefixed.AsBytes().SequenceEqual((byte[]?)value!)).IsTrue();
+            await Assert.That(await client.GetStringAsync(name)).IsNull();
+        }
     }
 
     [Test]
