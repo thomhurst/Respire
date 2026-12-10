@@ -257,6 +257,38 @@ long estimate = await redis.Sets.UnionCountAsync(
 
 `Approximate` returns Redis's union cardinality estimate; leave it false for an exact count. The fake server always counts exactly. Immediate overloads also accept a key span and cancellation token.
 
+### Member expiry (Redis 8.12+)
+
+Redis 8.12 can expire individual set members. When a member's expiry passes, Redis removes that member and leaves the rest of the set alone.
+
+Member expiry is an optional capability that the built-in facets implement: `Sets` implements `IRespireSetMemberExpiryCommands`, and the batch and transaction `Sets` facets implement `IRespireBatchSetMemberExpiryCommands`. A decorator of `IRespireSetCommands` exposes these methods only if it implements the capability interface too.
+
+```csharp
+if (redis.Sets is not IRespireSetMemberExpiryCommands sets)
+{
+    throw new NotSupportedException("This client does not support set member expiry.");
+}
+
+bool changed = await sets.AddWithExpiryAsync("online", TimeSpan.FromMinutes(5), "ada", "grace");
+bool addedNew = await sets.AddWithExpiryAsync(
+    "online", TimeSpan.FromMinutes(5), RespireSetWhen.NotExists, "linus");
+
+RespireSetMemberExpiryResult[] extended = await sets.ExpireAsync(
+    "online", TimeSpan.FromMinutes(10), RespireExpireWhen.GreaterThan, "ada", "grace");
+RespireTtlResult[] ttls = await sets.ExpiryAsync("online", "ada", "grace");
+RespireExpiryTimeResult[] times = await sets.ExpiryTimeAsync("online", "ada");
+RespireSetMemberExpiryResult[] persisted = await sets.ExpireAsync("online", RespireExpiry.Persist, "ada");
+```
+
+- `AddWithExpiryAsync` uses `SADDEX`. A relative or absolute expiry is sent in milliseconds (`PX` or `PXAT`). `RespireExpiry.Keep` keeps the expiry of members that already exist (`KEEPTTL`), and `RespireExpiry.None` clears it.
+- `RespireSetWhen.NotExists` (`MNX`) adds only when none of the listed members exist, and `RespireSetWhen.Exists` (`MXX`) only when all of them exist.
+- `AddWithExpiryAsync` returns `true` when the set changed: a member was added, or a member's expiry was set or cleared. It returns `false` when the condition fails or nothing changed. Plain `AddAsync` (`SADD`) never sets member expiry.
+- `ExpireAsync` uses `SPEXPIRE` for a relative expiry, `SPEXPIREAT` for an absolute one, and `SPERSIST` for `RespireExpiry.Persist`. `RespireExpireWhen` adds `NX`, `XX`, `GT` or `LT`; `SPERSIST` takes no condition. Like Redis key expiry, `GT` and `LT` treat a member without expiry as never expiring.
+- `ExpireAsync` returns one `RespireSetMemberExpiryResult` per member, in input order: `Applied`, `ConditionNotMet`, `NoSuchMember` (missing key or member), `NoExpiry` (persist on a member without expiry), or `Deleted` (the expiry time had already passed, so Redis removed the member).
+- `ExpiryAsync` (`SPTTL`) returns the remaining time to live per member. `ExpiryTimeAsync` (`SPEXPIRETIME`) returns the absolute expiry time; pass `RespireExpiryTimePrecision.Seconds` for `SEXPIRETIME`. Both read results the same way as their hash-field counterparts.
+- Every method needs at least one member. Queued forms are `AddWithExpiry`, `Expire`, `Expiry` and `ExpiryTime`, on batches and transactions. Immediate overloads also accept a member span and a cancellation token.
+- These methods send the Redis 8.12 form of `SADDEX`. Dragonfly's `SADDEX` takes different arguments, so call it with `RespireCommands.Dragonfly.SADDEX` as described in [Compatible servers](../guides/server-extensions.md). Older Redis versions and Valkey reject these commands as unknown.
+
 ### Scanning sets and sorted sets
 
 `Sets.ScanAsync` ([SSCAN](https://redis.io/docs/latest/commands/sscan/)) and `SortedSets.ScanAsync` ([ZSCAN](https://redis.io/docs/latest/commands/zscan/)) enumerate members incrementally. To stop and resume a scan, read one page at a time. Page reads are optional capabilities that the built-in facets implement: `Sets` implements `IRespireSetScanPageCommands`, whose `ScanPageAsync` returns a `RespireSetScanPage` with `Members`, and `SortedSets` implements `IRespireSortedSetScanPageCommands`, whose `ScanPageAsync` returns a `RespireSortedSetScanPage` with `Entries` (member and score). Both pages have an unsigned 64-bit `Cursor` and `IsComplete`, like [hash field pages](#scanning-fields):

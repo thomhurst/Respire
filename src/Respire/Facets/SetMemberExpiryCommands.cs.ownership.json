@@ -1,0 +1,34 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireSetMemberExpiryCommands",
+      "OwnerType": "Respire.SetCommands",
+      "Members": [
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<bool>",
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,RespireSetWhen,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<bool>",
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,RespireSetWhen,RespireValue,CancellationToken):ValueTask<bool>",
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,RespireSetWhen,params ReadOnlySpan<RespireValue>):ValueTask<bool>",
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,RespireValue,CancellationToken):ValueTask<bool>",
+        "AddWithExpiryAsync(RespireKey,RespireExpiry,params ReadOnlySpan<RespireValue>):ValueTask<bool>",
+        "ExpireAsync(RespireKey,RespireExpiry,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpireAsync(RespireKey,RespireExpiry,RespireExpireWhen,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpireAsync(RespireKey,RespireExpiry,RespireExpireWhen,RespireValue,CancellationToken):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpireAsync(RespireKey,RespireExpiry,RespireExpireWhen,params ReadOnlySpan<RespireValue>):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpireAsync(RespireKey,RespireExpiry,RespireValue,CancellationToken):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpireAsync(RespireKey,RespireExpiry,params ReadOnlySpan<RespireValue>):ValueTask<RespireSetMemberExpiryResult[]>",
+        "ExpiryAsync(RespireKey,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireTtlResult[]>",
+        "ExpiryAsync(RespireKey,RespireValue,CancellationToken):ValueTask<RespireTtlResult[]>",
+        "ExpiryAsync(RespireKey,params ReadOnlySpan<RespireValue>):ValueTask<RespireTtlResult[]>",
+        "ExpiryTimeAsync(RespireKey,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireExpiryTimeResult[]>",
+        "ExpiryTimeAsync(RespireKey,RespireExpiryTimePrecision,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireExpiryTimeResult[]>",
+        "ExpiryTimeAsync(RespireKey,RespireExpiryTimePrecision,RespireValue,CancellationToken):ValueTask<RespireExpiryTimeResult[]>",
+        "ExpiryTimeAsync(RespireKey,RespireExpiryTimePrecision,params ReadOnlySpan<RespireValue>):ValueTask<RespireExpiryTimeResult[]>",
+        "ExpiryTimeAsync(RespireKey,RespireValue,CancellationToken):ValueTask<RespireExpiryTimeResult[]>",
+        "ExpiryTimeAsync(RespireKey,params ReadOnlySpan<RespireValue>):ValueTask<RespireExpiryTimeResult[]>"
+      ],
+      "Contract": "Start the caller owner before validation or command construction. Keep it through dispatch, native result inspection, typed conversion and cleanup. Delegated methods borrow it; cache hits and successful calls keep the default failure-only owner."
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}
