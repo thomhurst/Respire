@@ -201,7 +201,7 @@ public class SortedSetMoveTests
         using var batch = view.CreateBatch();
         await using var transaction = view.CreateTransaction();
 
-        foreach (var sortedSets in new[] { batch.SortedSets, transaction.SortedSets })
+        foreach (var sortedSets in new[] { (IRespireBatchSortedSetMoveCommands)batch.SortedSets, (IRespireBatchSortedSetMoveCommands)transaction.SortedSets })
         {
             await Assert.That(() => sortedSets.Move("{a}:s", "{b}:d")).Throws<RespireCrossSlotException>();
             await Assert.That(() => sortedSets.MoveRangeByScore("{a}:s", "{b}:d", RespireScoreRange.All)).Throws<RespireCrossSlotException>();
