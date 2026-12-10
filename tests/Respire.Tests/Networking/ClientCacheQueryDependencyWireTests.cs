@@ -58,10 +58,23 @@ public class ClientCacheQueryDependencyWireTests
             await Assert.That(cache.Count).IsEqualTo(0);
             await Assert.That(target.ReceivedCommands.Contains("CLIENT CACHING YES")).IsFalse();
             await Assert.That(await client.Strings.LengthAsync("key")).IsEqualTo(4);
-            await Assert.That(await client.Strings.LengthAsync("key")).IsEqualTo(4);
-            await Assert.That(cache.Count).IsEqualTo(1);
-            await Assert.That(target.ReceivedCommands.Count(command => command == "STRLEN key")).IsEqualTo(2);
-            await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(1);
+
+            if (moved)
+            {
+                await Assert.That(await client.Strings.LengthAsync("key")).IsEqualTo(4);
+                await Assert.That(cache.Count).IsEqualTo(1);
+                await Assert.That(target.ReceivedCommands.Count(command => command == "STRLEN key")).IsEqualTo(2);
+                await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(1);
+            }
+            else
+            {
+                // An OPTIN read sent after ASK is untracked on the target, so its reply is never cached.
+                await Assert.That(await client.Strings.LengthAsync("key")).IsEqualTo(5);
+                await Assert.That(cache.Count).IsEqualTo(0);
+                await Assert.That(target.ReceivedCommands.Count(command => command == "STRLEN key")).IsEqualTo(3);
+                await Assert.That(target.ReceivedCommands.Contains("CLIENT CACHING YES")).IsFalse();
+            }
+
             await Assert.That(Pending(client)).IsEqualTo(0);
         }
         finally { cache.CompleteMutation(in mutation); }

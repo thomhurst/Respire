@@ -183,13 +183,16 @@ public partial class TopologyCommandRetryTests
 #pragma warning restore RESP010
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("value");
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("value");
-        await Assert.That(targetReads).IsEqualTo(2);
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
-        var sourceReads = redirect == "ASK" ? 2 : 1;
+        // CLIENT CACHING would clear ASKING, so an OPTIN read sent after ASK is untracked and its reply is
+        // not cached: the second read goes back through the source.
+        var ask = redirect == "ASK";
+        await Assert.That(targetReads).IsEqualTo(ask ? 3 : 2);
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(ask ? 0 : 1);
+        var sourceReads = ask ? 3 : 1;
         await Assert.That(source.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(sourceReads);
         await Assert.That(source.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(sourceReads);
-        await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(2);
-        await Assert.That(target.ReceivedCommands.Count(command => command == "ASKING")).IsEqualTo(redirect == "ASK" ? 2 : 0);
+        await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(ask ? 0 : 2);
+        await Assert.That(target.ReceivedCommands.Count(command => command == "ASKING")).IsEqualTo(ask ? 3 : 0);
         await Assert.That(evidence.Retries.GetValueOrDefault("attempted")).IsEqualTo(1);
         await Assert.That(evidence.Retries.GetValueOrDefault("succeeded")).IsEqualTo(1);
         await Assert.That(evidence.InternalErrors).IsEqualTo(sourceReads + 1);

@@ -1350,13 +1350,14 @@ public class ClientSideCacheTests
     }
 
     [Test]
-    [Arguments(int.MaxValue)]
-    [Arguments(1)]
-    public async Task ClusterAskRedirect_TracksReadOnTarget(int maximumBytesPerRead)
+    [Arguments(int.MaxValue, RespireClientTrackingMode.OptIn)]
+    [Arguments(1, RespireClientTrackingMode.OptIn)]
+    [Arguments(int.MaxValue, RespireClientTrackingMode.OptOut)]
+    public async Task ClusterAskRedirect_SendsAskingAloneAndDoesNotCacheReply(
+        int maximumBytesPerRead, RespireClientTrackingMode mode)
     {
         await using var target = new FakeRespServer(
             HelloReply,
-            FakeRespServer.OkReply,
             FakeRespServer.OkReply,
             FakeRespServer.OkReply,
             "$5\r\nvalue\r\n"u8.ToArray())
@@ -1371,7 +1372,7 @@ public class ClientSideCacheTests
             // batch so tracking setup never waits for ASKING before it can complete.
             if (command == "ASKING")
             {
-                target.MinimumCommandsBeforeReply = 3;
+                target.MinimumCommandsBeforeReply = 2;
             }
 
             return null;
@@ -1389,17 +1390,67 @@ public class ClientSideCacheTests
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
-            ClientSideCache = new(),
+            ClientSideCache = new() { TrackingMode = mode },
+        });
+#pragma warning restore RESP010
+        // In OPTOUT mode only a bypassing read sends a caching prelude (CLIENT CACHING NO).
+        var reader = mode == RespireClientTrackingMode.OptOut ? client.WithoutClientCache() : client;
+
+        await Assert.That(await reader.GetStringAsync("key")).IsEqualTo("value");
+
+        // CLIENT CACHING would clear the ASKING flag, so the target receives ASKING alone.
+        // Without the caching prelude the target may not track the key, so the reply is not cached.
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
+        await Assert.That(string.Join("|", target.ReceivedCommands)).IsEqualTo(
+            $"HELLO 3|CLIENT TRACKING ON {(mode == RespireClientTrackingMode.OptOut ? "OPTOUT" : "OPTIN")}|ASKING|GET key");
+        await Assert.That(seed.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(RespireClientTrackingMode.OptIn)]
+    [Arguments(RespireClientTrackingMode.OptOut)]
+    public async Task ClusterAskRedirect_FollowsSecondRedirectFromAskTarget(RespireClientTrackingMode mode)
+    {
+        var slot = ClusterHash.GetSlot("key");
+        var tracking = mode == RespireClientTrackingMode.OptOut ? "OPTOUT" : "OPTIN";
+        await using var final = new FakeRespServer(
+            HelloReply,
+            FakeRespServer.OkReply,
+            FakeRespServer.OkReply,
+            "$5\r\nvalue\r\n"u8.ToArray());
+        await using var target = new FakeRespServer(
+            HelloReply,
+            FakeRespServer.OkReply,
+            FakeRespServer.OkReply,
+            Encoding.ASCII.GetBytes($"-ASK {slot} 127.0.0.1:{final.Port}\r\n"));
+        var ask = Encoding.ASCII.GetBytes($"-ASK {slot} 127.0.0.1:{target.Port}\r\n");
+
+        // Only OPTIN sends a CLIENT CACHING YES prelude before the first read.
+        await using var seed = mode == RespireClientTrackingMode.OptIn
+            ? new FakeRespServer(HelloReply, FakeRespServer.OkReply, "*0\r\n"u8.ToArray(), FakeRespServer.OkReply, ask)
+            : new FakeRespServer(HelloReply, FakeRespServer.OkReply, "*0\r\n"u8.ToArray(), ask);
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate cache state, topology, and scripted replies.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            UseCluster = true,
+            Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
+            ClientSideCache = new() { TrackingMode = mode },
         });
 #pragma warning restore RESP010
 
+        // The ASK target redirects again; the read must follow it instead of failing.
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("value");
-        await Assert.That(await client.GetStringAsync("key")).IsEqualTo("value");
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(1);
 
         await Assert.That(string.Join("|", target.ReceivedCommands)).IsEqualTo(
-            "HELLO 3|CLIENT TRACKING ON OPTIN|ASKING|CLIENT CACHING YES|GET key");
-        await Assert.That(seed.ReceivedCommands.Count(command => command == "GET key")).IsEqualTo(1);
+            $"HELLO 3|CLIENT TRACKING ON {tracking}|ASKING|GET key");
+        await Assert.That(string.Join("|", final.ReceivedCommands)).IsEqualTo(
+            $"HELLO 3|CLIENT TRACKING ON {tracking}|ASKING|GET key");
+
+        if (mode == RespireClientTrackingMode.OptIn)
+        {
+            await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
+        }
     }
 
     [Test]

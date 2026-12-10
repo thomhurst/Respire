@@ -276,17 +276,20 @@ public class RespireOptionsTests
     }
 
     [Test]
-    public async Task ClusterOptInCache_RequiresThreeInflightSlotsForAskRedirects()
+    public async Task ClusterOptInCache_RequiresTwoInflightSlotsForAskRedirects()
     {
         var options = ValidOptions() with
         {
             UseCluster = true,
-            MaxInflightCommands = 2,
+            MaxInflightCommands = 1,
             ClientSideCache = new(),
         };
 
         await Assert.That(() => RespireClient.Create(options))
             .ThrowsExactly<RespireConfigurationException>();
+
+        // An ASK resend carries ASKING alone, never CLIENT CACHING, so two slots suffice.
+        await using var client = RespireClient.Create(options with { MaxInflightCommands = 2 });
     }
 
     [Test]

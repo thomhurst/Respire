@@ -533,11 +533,12 @@ await using var redis = await RespireClient.ConnectAsync(new RespireOptions
 | Mode | Non-Cluster | Cluster |
 |---|---|---|
 | `Broadcast` | 1 | 2 (`ASKING` + read) |
-| `OptIn` | 2 (`CLIENT CACHING YES` + read) | 3 |
-| `OptOut` | 1 for ordinary reads; 2 for bypass reads (`CLIENT CACHING NO` + read) | 2 for ordinary reads; 3 for bypass reads |
+| `OptIn` | 2 (`CLIENT CACHING YES` + read) | 2 |
+| `OptOut` | 1 for ordinary reads; 2 for bypass reads (`CLIENT CACHING NO` + read) | 2 |
 
-Because bypass reads remain available in `OptOut` mode, its minimum `MaxInflightCommands` is 2
-outside Cluster and 3 in Cluster, the same as `OptIn`.
+An `ASK` retry in Cluster sends `ASKING` and the read without `CLIENT CACHING`, so no cached read
+sends more than two commands together. Because bypass reads remain available in `OptOut` mode,
+its minimum `MaxInflightCommands` is 2, the same as `OptIn`.
 
 See [CLIENT TRACKING](https://redis.io/docs/latest/commands/client-tracking/) and the
 [broadcast reference](https://redis.io/docs/latest/develop/reference/client-side-caching/#broadcasting-mode).
@@ -658,8 +659,9 @@ The `Respire` OpenTelemetry meter emits:
   write to an unrelated key does not affect it.
 - Reads that start while a local write is in flight are not cached, even if they finish after it.
 - Respire flushes the cache after writes with unknown keys and on detected connection loss,
-  reconnect, Cluster `MOVED`/`ASK` redirects, and topology changes. In `OptIn` mode an `ASK` retry
-  sends `ASKING`, `CLIENT CACHING YES`, and the read together, so the migration target tracks the key.
+  reconnect, Cluster `MOVED`/`ASK` redirects, and topology changes. An `ASK` retry sends only
+  `ASKING` and the read, because `CLIENT CACHING` would clear the `ASKING` flag. In `OptIn` mode the
+  migration target therefore does not track that read, and Respire does not cache its reply.
 - Like every server-assisted client cache, Respire cannot see invalidations across an undetected
   network partition. `LocalExpiration` adds a staleness bound but does not replace tracking. For
   bounded failure detection, configure `TcpKeepAliveTime`, which also covers idle connections, keep

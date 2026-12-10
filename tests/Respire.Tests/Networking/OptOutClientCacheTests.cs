@@ -479,17 +479,17 @@ public class OptOutClientCacheTests
         var commands = target.ReceivedCommands.ToArray();
         await Assert.That(commands.Contains("CLIENT TRACKING ON OPTOUT")).IsTrue();
         await Assert.That(commands.Contains("CLIENT CACHING YES")).IsFalse();
-        await Assert.That(commands.Contains("CLIENT CACHING NO")).IsEqualTo(bypass);
+        // CLIENT CACHING would clear the ASKING flag, so an ASK resend sends ASKING alone.
+        await Assert.That(commands.Contains("CLIENT CACHING NO")).IsEqualTo(bypass && redirect == "MOVED");
         var readIndex = Array.IndexOf(commands, "GET key");
-
-        if (bypass)
-        {
-            await Assert.That(commands[readIndex - 1]).IsEqualTo("CLIENT CACHING NO");
-        }
 
         if (redirect == "ASK")
         {
-            await Assert.That(commands[readIndex - (bypass ? 2 : 1)]).IsEqualTo("ASKING");
+            await Assert.That(commands[readIndex - 1]).IsEqualTo("ASKING");
+        }
+        else if (bypass)
+        {
+            await Assert.That(commands[readIndex - 1]).IsEqualTo("CLIENT CACHING NO");
         }
 
         await Assert.That(client.ClientSideCache!.Count).IsEqualTo(bypass ? 0 : 1);
@@ -515,17 +515,6 @@ public class OptOutClientCacheTests
         await Assert.That(replica.ReceivedCommands.Contains("GET key")).IsTrue();
         await Assert.That(replica.ReceivedCommands.Any(command => command.StartsWith("CLIENT CACHING", StringComparison.Ordinal))).IsFalse();
         await Assert.That(primary.ReceivedCommands.Contains("GET key")).IsFalse();
-    }
-
-    [Test]
-    public async Task AskingAndOptOutPreludeAreOneValidatedSequence()
-    {
-        await using var server = new FakeRespServer(FakeRespServer.OkReply, FakeRespServer.OkReply, Value);
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
-        var get = new Cmd1(Verbs.Get, "key");
-        using var reply = await ClusterRouter.SendTrackedAskingAsync(connection, in get, default, optOut: true);
-        await Assert.That(reply.AsString()).IsEqualTo("value");
-        await Assert.That(server.ReceivedCommands.ToArray()).IsEquivalentTo(new[] { "ASKING", "CLIENT CACHING NO", "GET key" });
     }
 
     [Test]
@@ -592,12 +581,9 @@ public class OptOutClientCacheTests
         await Assert.That(await text.ReadToEndAsync()).IsEqualTo("value");
         var commands = target.ReceivedCommands.ToArray();
         var readIndex = Array.IndexOf(commands, "GET key");
-        await Assert.That(commands[readIndex - 1]).IsEqualTo("CLIENT CACHING NO");
 
-        if (redirect == "ASK")
-        {
-            await Assert.That(commands[readIndex - 2]).IsEqualTo("ASKING");
-        }
+        // CLIENT CACHING would clear the ASKING flag, so an ASK resend sends ASKING alone.
+        await Assert.That(commands[readIndex - 1]).IsEqualTo(redirect == "ASK" ? "ASKING" : "CLIENT CACHING NO");
 
         await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
     }
@@ -620,7 +606,7 @@ public class OptOutClientCacheTests
 
     [Test]
     [Arguments(false, 1)]
-    [Arguments(true, 2)]
+    [Arguments(true, 1)]
     public async Task OptOutReservesSpaceForBypassPreludes(bool cluster, int capacity)
     {
         await Assert.That(() => RespireClient.Create(new RespireOptions
@@ -630,6 +616,24 @@ public class OptOutClientCacheTests
             MaxInflightCommands = capacity,
             ClientSideCache = new() { TrackingMode = RespireClientTrackingMode.OptOut },
         })).ThrowsExactly<RespireConfigurationException>();
+    }
+
+    [Test]
+    [Arguments(RespireClientTrackingMode.OptIn)]
+    [Arguments(RespireClientTrackingMode.OptOut)]
+    public async Task ClusterCachingAcceptsTwoInflightCommandsBecauseAskSendsNoCachingPrelude(
+        RespireClientTrackingMode mode)
+    {
+#pragma warning disable RESP010 // Configuration validation only; the client never connects.
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Endpoints = [new("localhost", 1)],
+            UseCluster = true,
+            MaxInflightCommands = 2,
+            ClientSideCache = new() { TrackingMode = mode },
+        });
+#pragma warning restore RESP010
+        await Assert.That(client.Core.Options.MaxInflightCommands).IsEqualTo(2);
     }
 
     private static FakeRespServer Server() => new(Hello)

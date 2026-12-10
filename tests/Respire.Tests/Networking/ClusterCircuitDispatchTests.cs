@@ -277,7 +277,8 @@ public class ClusterCircuitDispatchTests
         {
             Protocol = RespireProtocol.Resp3,
             MaintenanceNotifications = RespireMaintenanceNotificationMode.Enabled,
-            MaxInflightCommands = tracked ? 4 : 2,
+            // An ASK resend is ASKING plus the read, so one held reply forces a capacity wait.
+            MaxInflightCommands = 2,
             CommandTimeout = TimeSpan.FromSeconds(10),
             ClientSideCache = tracked ? new() : null,
         });
@@ -287,26 +288,15 @@ public class ClusterCircuitDispatchTests
         var targetNode = router.GetMultiplexer(Endpoint(target));
         router.SetSlotOwner(ClusterHash.GetSlot("hold"), targetNode);
 
-        if (tracked)
-        {
-            router.SetSlotOwner(ClusterHash.GetSlot("hold2"), targetNode);
-        }
-
         await client.GetStringAsync("hold");
         var original = targetNode.GetConnection();
         target.SuppressReply = command => command.StartsWith("GET hold", StringComparison.Ordinal);
         var held = client.WithoutClientCache().GetStringAsync("hold").AsTask();
-        var heldSecond = tracked ? client.WithoutClientCache().GetStringAsync("hold2").AsTask() : null;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         while (target.ReceivedCommands.Count(command => command == "GET hold") < 2)
         {
             await Task.Delay(1, timeout.Token);
-        }
-
-        if (tracked)
-        {
-            await Received(target, "GET hold2");
         }
 
         var circuit = Circuit(client, target);
@@ -370,17 +360,7 @@ public class ClusterCircuitDispatchTests
         {
             await target.SendRawAsync(Bulk, target.ReceivedConnectionIds[^1]);
 
-            if (tracked)
-            {
-                await target.SendRawAsync(Bulk, target.ReceivedConnectionIds[^1]);
-            }
-
             await held;
-
-            if (tracked)
-            {
-                await heldSecond!;
-            }
         }
     }
 
@@ -499,7 +479,7 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
-    public async Task TrackedAskingCapacityWaitUsesOriginalDeadline()
+    public async Task AskingCapacityWaitUsesOriginalDeadline()
     {
         await using var server = Server();
 #pragma warning disable RESP010 // Test-owned client isolates endpoint circuit history and dispatch admission for this scenario.
@@ -514,8 +494,11 @@ public class ClusterCircuitDispatchTests
         server.SuppressReply = command => command.StartsWith("GET hold", StringComparison.Ordinal);
         var held = connection.SendAsync(new Cmd1(Verbs.Get, "hold")).AsTask();
         var heldSecond = connection.SendAsync(new Cmd1(Verbs.Get, "hold2")).AsTask();
+        // Three held replies leave one slot, so the two-command ASKING group must wait.
+        var heldThird = connection.SendAsync(new Cmd1(Verbs.Get, "hold3")).AsTask();
         await Received(server, "GET hold");
         await Received(server, "GET hold2");
+        await Received(server, "GET hold3");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
 
         try
@@ -523,8 +506,8 @@ public class ClusterCircuitDispatchTests
             var command = new Cmd1(Verbs.Get, "deadline");
             var error = await Failure(async () =>
             {
-                using var response = await ClusterRouter.SendTrackedAskingAsync(connection, in command,
-                    deadline.Token, "GET", pinToConnection: true, commandDeadline: CommandDeadline.After(50));
+                using var response = await ClusterRouter.SendAskingAsync(connection, in command,
+                    deadline.Token, "GET", CommandDeadline.After(50), pinToConnection: true);
             });
             await Assert.That(error).IsTypeOf<RespireTimeoutException>();
             await Assert.That(server.ReceivedCommands.Contains("ASKING")).IsFalse();
@@ -534,8 +517,10 @@ public class ClusterCircuitDispatchTests
         {
             await server.SendRawAsync(Bulk, server.ReceivedConnectionIds[^1]);
             await server.SendRawAsync(Bulk, server.ReceivedConnectionIds[^1]);
+            await server.SendRawAsync(Bulk, server.ReceivedConnectionIds[^1]);
             using var response = await held;
             using var secondResponse = await heldSecond;
+            using var thirdResponse = await heldThird;
         }
     }
 

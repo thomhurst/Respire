@@ -3001,6 +3001,19 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         return response;
     }
 
+    // An ASK resend cannot carry CLIENT CACHING (it would clear ASKING). In OPTIN mode the
+    // target then does not track the read, so its reply must not be cached. OPTOUT tracks
+    // reads by default, and BCAST needs no per-read prelude.
+    private bool AskResendIsUntracked(bool track) => !_optOutTracking && NeedsCachingPrelude(track);
+
+    // Rebase the cache read before the continuity flush: the rebased token keeps the
+    // pre-flush epoch, so the untracked ASK reply cannot be published to the cache.
+    private void FenceUntrackedAskRead(Action? onRedirect)
+    {
+        onRedirect?.Invoke();
+        _core.ClientCache?.FlushForContinuityLoss();
+    }
+
 #if NET
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -3077,7 +3090,13 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                         observation.Handled(retirement);
                     }
 
-                    if (!ReadFallbackPolicy.IsReplicaConnection(connection))
+                    var untrackedAsk = sendAsking && AskResendIsUntracked(track);
+
+                    if (untrackedAsk)
+                    {
+                        FenceUntrackedAskRead(onRedirect);
+                    }
+                    else if (!ReadFallbackPolicy.IsReplicaConnection(connection))
                     {
                         _core.ClientCache?.FlushForContinuityLoss();
                     }
@@ -3087,7 +3106,12 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                         ? await cluster.GetReplacementConnectionAsync(connection, slot, null, backlogAcquisition.Token, discovery, observation, preferredZone).ConfigureAwait(false)
                         : await cluster.GetReadReplacementConnectionAsync(slot, readFrom, backlogAcquisition.Token, discovery, observation, preferredZone).ConfigureAwait(false);
                     discoveryPending = false;
-                    onRedirect?.Invoke();
+
+                    if (!untrackedAsk)
+                    {
+                        onRedirect?.Invoke();
+                    }
+
                     continue;
                 }
 
@@ -3109,7 +3133,18 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                     throw ReadFallbackPolicy.CreateStrictReplicaAskException(error, slot);
                 }
 
-                _core.ClientCache?.FlushForContinuityLoss();
+                var ask = error.Code == RespireErrorCodes.Ask;
+                var untrackedAskRedirect = ask && AskResendIsUntracked(track);
+
+                if (untrackedAskRedirect)
+                {
+                    FenceUntrackedAskRead(onRedirect);
+                }
+                else
+                {
+                    _core.ClientCache?.FlushForContinuityLoss();
+                }
+
                 cluster.RecordRejection(ref discovery, connection, error);
 
                 if (observation.IsEmpty)
@@ -3125,15 +3160,19 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 connection = await cluster.GetRedirectConnectionAsync(error, connection, backlogAcquisition.Token, slot, discovery, observation, preferredZone)
                     .ConfigureAwait(false);
 
-                if (error.Code != RespireErrorCodes.Ask && readFrom != RespireReadFrom.Primary)
+                if (!ask && readFrom != RespireReadFrom.Primary)
                 {
                     connection = await cluster.SelectReadConnectionAfterRedirectAsync(
                         connection, slot, readFrom, backlogAcquisition.Token, discovery, observation, preferredZone).ConfigureAwait(false);
                 }
 
                 discoveryPending = false;
-                sendAsking = error.Code == RespireErrorCodes.Ask;
-                onRedirect?.Invoke();
+                sendAsking = ask;
+
+                if (!untrackedAskRedirect)
+                {
+                    onRedirect?.Invoke();
+                }
             }
         }
         catch (Exception error)
@@ -3205,16 +3244,13 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         if (sendAsking)
         {
-            if (sendCaching)
-            {
-                return ClusterRouter.SendTrackedAskingAsync(
-                    connection, in command, cancellationToken, operation, preferredZone, observation,
-                    pinToConnection, commandDeadline, optOut: _optOutTracking);
-            }
-
-            return ClusterRouter.SendAskingAsync(
-                connection, in command, cancellationToken, operation, commandDeadline,
-                preferredZone: preferredZone, observation: observation, pinToConnection: pinToConnection);
+            // ASKING and CLIENT CACHING each apply only to the next command, and either one
+            // clears the other's flag. An ASK resend therefore sends only ASKING. The cluster
+            // redirect owner fences an OPTIN read so its untracked reply is never cached. The read's
+            // error reply is returned, so the owner can follow a further MOVED or ASK.
+            return ClusterRouter.SendAskingReplyAsync(
+                connection, in command, cancellationToken, operation, preferredZone, observation,
+                pinToConnection, commandDeadline);
         }
 
         if (!sendCaching)
