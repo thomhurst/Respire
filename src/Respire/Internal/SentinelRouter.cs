@@ -349,7 +349,8 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
     }
 
     /// <summary>
-    /// Ensures a <c>ROLE</c>-validated primary is current. Checks the published primary with <c>ROLE</c>.
+    /// Ensures a <c>ROLE</c>-validated primary is current. Checks the published primary with <c>ROLE</c>
+    /// (see <see cref="CheckPrimaryAsync"/> for the fallback when the credentials may not run it).
     /// On a mismatch, or when the probed generation was retired while answering, retires only that
     /// generation and rediscovers; discovery validates the replacement with <c>ROLE</c> before publishing it.
     /// Completes when a validated primary is current; otherwise throws, and discovery failures propagate.
@@ -380,11 +381,16 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
         await GetGenerationAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<bool> HasPrimaryRoleAsync(Generation generation, CancellationToken cancellationToken)
+    private async ValueTask<bool> HasPrimaryRoleAsync(Generation generation, CancellationToken cancellationToken)
     {
-        using var role = await generation.Multiplexer.GetConnection()
-            .SendAsync(new Cmd(Verbs.Role), cancellationToken).ConfigureAwait(false);
-        return Generation.IsPrimary(in role);
+        var (evidence, _, _) = await CheckPrimaryAsync(generation.Multiplexer.GetConnection(), cancellationToken).ConfigureAwait(false);
+
+        if (evidence == PrimaryEvidence.Unverified)
+        {
+            WarnUnverifiedPrimary(generation.Endpoint);
+        }
+
+        return evidence != PrimaryEvidence.NotPrimary;
     }
 
     private async ValueTask<Generation> ReuseOrConnectGenerationAsync(Generation current, RespireOptions options,
@@ -860,16 +866,21 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
 
         public async ValueTask ValidateAsync(RespireConnection connection, CancellationToken cancellationToken)
         {
-            using var reply = await connection.SendAsync(new Cmd(Verbs.Role), cancellationToken).ConfigureAwait(false);
+            var (evidence, error, command) = await CheckPrimaryAsync(connection, cancellationToken).ConfigureAwait(false);
 
-            if (!IsPrimary(in reply))
+            if (evidence == PrimaryEvidence.NotPrimary)
             {
                 _owner.Invalidate(this);
                 var message = $"Sentinel candidate at {Endpoint} did not confirm a valid primary ROLE. Check the Sentinel service name and failover state.";
                 var endpoint = new RespireEndpoint(connection.Host, connection.Port);
-                throw reply.IsError
-                    ? new RespireConnectionException(message, new RespireServerException(reply.GetErrorMessage(), "ROLE") { Endpoint = endpoint }) { Endpoint = endpoint }
+                throw error is not null
+                    ? new RespireConnectionException(message, new RespireServerException(error, command!) { Endpoint = endpoint }) { Endpoint = endpoint }
                     : new RespireConnectionException(message) { Endpoint = endpoint };
+            }
+
+            if (evidence == PrimaryEvidence.Unverified)
+            {
+                _owner.WarnUnverifiedPrimary(Endpoint);
             }
 
             lock (_connectionsGate)

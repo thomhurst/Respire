@@ -817,7 +817,7 @@ await using var redis = await RespireClient.ConnectAsync(
 
 - Configured Sentinels are tried in order, then up to 64 peers learned from `SENTINEL SENTINELS`. Respire moves on when discovery times out, returns invalid data, or names a primary it cannot reach.
 - `Create` performs no I/O; the first operation discovers the primary.
-- Every data connection must report primary `ROLE`; replicas and denied or malformed replies are rejected. Grant `ROLE` to the data credentials.
+- Every data connection must confirm that it reached the primary; replicas and malformed replies are rejected. Respire checks `ROLE` first. If the data credentials may not run `ROLE` (`NOPERM`, or the command is renamed), Respire reads the `role:` field of `INFO replication` instead. If `INFO` is denied as well, or its reply has no `role:` field, Respire trusts the primary Sentinel named and logs `SentinelPrimaryRoleUnverified` once. Without either command, Respire cannot detect a demoted primary by probing; it still fails over on `READONLY` replies, disconnects, and Sentinel events. Grant `ROLE` (or `INFO`) to the data credentials, for example `+role +info`.
 - Discovery has its own deadline; connection setup gets a fresh `ConnectTimeout`. See the [Sentinel client specification](https://redis.io/docs/latest/develop/reference/sentinel-clients/).
 
 **Failover:**

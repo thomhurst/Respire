@@ -229,7 +229,7 @@ public class SentinelTests
     [Arguments("*2\r\n$8\r\nsentinel\r\n*0\r\n")]
     [Arguments("+master\r\n")]
     [Arguments("*1\r\n$6\r\nmaster\r\n")]
-    [Arguments("-NOPERM ROLE is denied\r\n")]
+    [Arguments("-LOADING Redis is loading the dataset in memory\r\n")]
     public async Task ConnectAsync_RejectsStaleOrInvalidPrimaryAndTriesDiscoveredPeer(string invalidRole)
     {
         await using var stale = new FakeRespServer(Encoding.ASCII.GetBytes(invalidRole));
