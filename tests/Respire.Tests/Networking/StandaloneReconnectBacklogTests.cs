@@ -632,6 +632,15 @@ public class StandaloneReconnectBacklogTests
     }
 
     [Test]
+    public async Task BacklogPolicyViewKeepsExistingImplementationsBinaryCompatible()
+    {
+        // Implementations built against 2.1.2 do not define this member, so the interface must supply a body.
+        var method = typeof(IRespireClient).GetMethod(nameof(IRespireClient.WithBacklogPolicy))!;
+
+        await Assert.That(method.IsAbstract).IsFalse();
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task EnabledCommandRetriesRemainInsideTheQueuedOperation(bool longTimeout)

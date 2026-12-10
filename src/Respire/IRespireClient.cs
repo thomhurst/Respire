@@ -480,9 +480,15 @@ public partial interface IRespireClient : IAsyncDisposable
     /// new view is a no-op.
     /// </para>
     /// <para>
-    /// Custom implementations and decorators must implement this member. Decorators should forward it.
+    /// Decorators should forward this member. The default implementation, used by custom
+    /// implementations that do not override it, throws <see cref="NotSupportedException"/>.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="policy"/> is not a defined policy.</exception>
-    IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy);
+    /// <exception cref="NotSupportedException">This implementation does not support backlog policy views.</exception>
+    IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy)
+    {
+        // A default body keeps this addition binary compatible with implementations built against 2.1.2.
+        throw new NotSupportedException($"{GetType().FullName} does not support backlog policy views.");
+    }
 }
