@@ -47,6 +47,17 @@ script computes key names or calls commands that can change other keys.
 | `ExecuteIntegerAsync` | A RESP integer as `long`. Other reply types, including null, throw `RespireProtocolException`. |
 | `ExecuteStringAsync` | The reply as `string`, or `null`. |
 
+A `RespireResult` converts its reply on request, and a reply that cannot convert throws `InvalidCastException` rather than returning a default:
+
+| Accessor | Accepts | Throws for |
+| --- | --- | --- |
+| `AsInteger` | Integers, booleans (1 or 0), and string replies holding integer text such as `"42"` | Null, doubles, aggregates, error elements, and other text |
+| `AsBoolean` | Booleans, and integers or integer text (non-zero is `true`) | The same replies as `AsInteger` |
+| `AsString` | String, integer, double, boolean and big number replies; null returns `""` | Arrays, maps, sets, pushes, attributes, and error elements |
+| `AsDouble` | Doubles, and text that parses as a number, including `inf` and `-inf` | Other replies, with `FormatException` |
+
+Check `IsNull`, `Type` or `IsError` first when a script can return different reply types, or use `As<long?>()` to read a null reply as `null`.
+
 Typed helpers dispose their replies for you. `ExecuteSpanAsync` copies the span collections before returning, so you can reuse the span storage immediately. Binary key and argument buffers stay borrowed: keep them unchanged until the operation completes.
 
 Script and function execution methods also accept a single key with cancellation,

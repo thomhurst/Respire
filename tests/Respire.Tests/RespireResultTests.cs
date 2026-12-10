@@ -220,6 +220,110 @@ public class RespireResultTests
         await Assert.That(() => result.AsDouble()).Throws<FormatException>();
     }
 
+    [Test]
+    public async Task AsInteger_ReadsIntegerAndBooleanReplies()
+    {
+        using var integer = new RespireResult(RespValue.Integer(-7));
+        using var trueFlag = new RespireResult(RespValue.Boolean(true));
+        using var falseFlag = new RespireResult(RespValue.Boolean(false));
+
+        await Assert.That(integer.AsInteger()).IsEqualTo(-7L);
+        await Assert.That(trueFlag.AsInteger()).IsEqualTo(1L);
+        await Assert.That(falseFlag.AsInteger()).IsEqualTo(0L);
+    }
+
+    [Test]
+    [Arguments("42", 42L)]
+    [Arguments("-42", -42L)]
+    [Arguments("0", 0L)]
+    [Arguments("9223372036854775807", long.MaxValue)]
+    public async Task AsInteger_ParsesIntegerText(string reply, long expected)
+    {
+        using var bulk = new RespireResult(RespValue.BulkString(reply));
+        using var simple = new RespireResult(RespValue.SimpleString(reply));
+
+        await Assert.That(bulk.AsInteger()).IsEqualTo(expected);
+        await Assert.That(simple.AsInteger()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("4.5")]
+    [Arguments("42 ")]
+    [Arguments("forty-two")]
+    [Arguments("9223372036854775808")]
+    public async Task AsInteger_ThrowsForNonIntegerText(string reply)
+    {
+        using var result = new RespireResult(RespValue.BulkString(reply));
+
+        await Assert.That(() => result.AsInteger()).ThrowsExactly<InvalidCastException>();
+    }
+
+    [Test]
+    public async Task AsInteger_ThrowsForNullDoubleAggregateAndErrorReplies()
+    {
+        using var nullReply = new RespireResult(RespValue.Null);
+        using var doubleReply = new RespireResult(RespValue.Double(2.0));
+        using var array = new RespireResult(RespValue.Array(RespValue.Integer(1)));
+        using var error = new RespireResult(RespValue.Array(RespValue.Error("ERR 1")));
+
+        await Assert.That(() => nullReply.AsInteger()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => doubleReply.AsInteger()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => array.AsInteger()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => error[0].AsInteger()).ThrowsExactly<InvalidCastException>();
+    }
+
+    [Test]
+    public async Task AsBoolean_ReadsBooleanIntegerAndIntegerTextReplies()
+    {
+        using var flag = new RespireResult(RespValue.Boolean(true));
+        using var integer = new RespireResult(RespValue.Integer(0));
+        using var bulkOne = new RespireResult(RespValue.BulkString("1"));
+        using var simpleZero = new RespireResult(RespValue.SimpleString("0"));
+
+        await Assert.That(flag.AsBoolean()).IsTrue();
+        await Assert.That(integer.AsBoolean()).IsFalse();
+        await Assert.That(bulkOne.AsBoolean()).IsTrue();
+        await Assert.That(simpleZero.AsBoolean()).IsFalse();
+    }
+
+    [Test]
+    public async Task AsBoolean_ThrowsForNullTextAndAggregateReplies()
+    {
+        using var nullReply = new RespireResult(RespValue.Null);
+        using var text = new RespireResult(RespValue.BulkString("yes"));
+        using var array = new RespireResult(RespValue.Array(RespValue.Integer(1)));
+
+        await Assert.That(() => nullReply.AsBoolean()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => text.AsBoolean()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => array.AsBoolean()).ThrowsExactly<InvalidCastException>();
+    }
+
+    [Test]
+    public async Task AsString_FormatsScalarRepliesAndReturnsEmptyForNull()
+    {
+        using var bulk = new RespireResult(RespValue.BulkString("value"));
+        using var integer = new RespireResult(RespValue.Integer(-3));
+        using var flag = new RespireResult(RespValue.Boolean(true));
+        using var nullReply = new RespireResult(RespValue.Null);
+
+        await Assert.That(bulk.AsString()).IsEqualTo("value");
+        await Assert.That(integer.AsString()).IsEqualTo("-3");
+        await Assert.That(flag.AsString()).IsEqualTo("True");
+        await Assert.That(nullReply.AsString()).IsEqualTo(string.Empty);
+    }
+
+    [Test]
+    public async Task AsString_ThrowsForAggregateAndErrorReplies()
+    {
+        using var array = new RespireResult(RespValue.Array(RespValue.BulkString("a")));
+        using var nested = new RespireResult(RespValue.Array(RespValue.Error("ERR nested")));
+
+        await Assert.That(() => array.AsString()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => nested[0].AsString()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(nested[0].ErrorMessage).IsEqualTo("ERR nested");
+    }
+
     private sealed record Payload(string Value);
 
     private sealed class FaultingCopyMemory : MemoryManager<byte>

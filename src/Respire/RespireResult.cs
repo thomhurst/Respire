@@ -1,3 +1,4 @@
+using System.Buffers.Text;
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
@@ -96,11 +97,41 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
     /// <summary>The server error text.</summary>
     public string ErrorMessage => Value.GetErrorMessage();
 
-    /// <summary>Decodes a string-like result as UTF-8.</summary>
-    public string AsString() => Value.AsString();
+    /// <summary>
+    /// The reply as text. String replies are decoded as UTF-8, and integer, double, boolean and big
+    /// number replies are formatted with the invariant culture. A null reply returns an empty string.
+    /// </summary>
+    /// <exception cref="InvalidCastException">The reply is an aggregate (array, map, set, push or
+    /// attribute) or an error element.</exception>
+    public string AsString()
+    {
+        var value = Value;
 
-    /// <summary>Reads an integer result.</summary>
-    public long AsInteger() => Value.AsInteger();
+        if (value.IsError || IsAggregate(value.Type))
+        {
+            throw CannotConvert(value.Type, "a string");
+        }
+
+        return value.AsString();
+    }
+
+    /// <summary>
+    /// The reply as a 64-bit integer. RESP integers are returned as-is, RESP booleans as 1 or 0, and
+    /// string replies are parsed as invariant integer text (for example a bulk string <c>"42"</c>).
+    /// </summary>
+    /// <exception cref="InvalidCastException">The reply is null, a double, an aggregate, an error
+    /// element, or text that is not a 64-bit integer.</exception>
+    public long AsInteger()
+    {
+        var value = Value;
+
+        if (TryReadInteger(in value, out long parsed))
+        {
+            return parsed;
+        }
+
+        throw CannotConvert(value, "an integer");
+    }
 
     internal long ReadRequiredInteger()
     {
@@ -143,12 +174,58 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
         };
     }
 
-    /// <summary>Reads a RESP boolean or integer flag.</summary>
+    /// <summary>
+    /// The reply as a flag. RESP booleans are returned as-is. Integer replies, and string replies
+    /// holding integer text such as <c>"1"</c>, are true when non-zero.
+    /// </summary>
+    /// <exception cref="InvalidCastException">The reply is null, a double, an aggregate, an error
+    /// element, or text that is not an integer.</exception>
     public bool AsBoolean()
     {
         var value = Value;
-        return value.Type == RespireDataType.Boolean ? value.AsBoolean() : value.AsInteger() != 0;
+
+        if (TryReadInteger(in value, out long parsed))
+        {
+            return parsed != 0;
+        }
+
+        throw CannotConvert(value, "a boolean");
     }
+
+    private static bool TryReadInteger(in RespValue value, out long parsed)
+    {
+        switch (value.Type)
+        {
+            case RespireDataType.Integer:
+                parsed = value.AsInteger();
+                return true;
+            case RespireDataType.Boolean:
+                parsed = value.AsBoolean() ? 1 : 0;
+                return true;
+            case RespireDataType.SimpleString:
+            case RespireDataType.BulkString:
+            case RespireDataType.VerbatimString:
+            case RespireDataType.BigNumber:
+                var text = value.AsSpan();
+                return Utf8Parser.TryParse(text, out parsed, out int consumed) && consumed == text.Length;
+            default:
+                parsed = 0;
+                return false;
+        }
+    }
+
+    private static bool IsAggregate(RespireDataType type)
+        => type is RespireDataType.Array or RespireDataType.Map or RespireDataType.Set
+            or RespireDataType.Push or RespireDataType.Attribute;
+
+    private static InvalidCastException CannotConvert(in RespValue value, string target)
+        => value.Type is RespireDataType.SimpleString or RespireDataType.BulkString
+            or RespireDataType.VerbatimString or RespireDataType.BigNumber
+            ? new InvalidCastException($"The {value.Type} reply '{value.AsString()}' is not {target}.")
+            : CannotConvert(value.Type, target);
+
+    private static InvalidCastException CannotConvert(RespireDataType type, string target)
+        => new($"A {type} reply cannot be read as {target}.");
 
     /// <summary>Returns the borrowed raw bytes for a string-like result.</summary>
     public ReadOnlySpan<byte> AsSpan() => Value.AsSpan();
