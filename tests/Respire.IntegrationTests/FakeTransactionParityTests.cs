@@ -142,7 +142,7 @@ public class FakeTransactionParityTests(Redis7ReferenceContainer fixture)
         await AssertWatchTracksMutationsAsync(Options(fake, protocol), useFake);
     }
 
-    internal static async Task AssertWatchTracksMutationsAsync(RespireOptions options, bool useFake, bool requireArrays = false)
+    internal static async Task AssertWatchTracksMutationsAsync(RespireOptions options, bool useFake, bool requireArrays = false, bool requireSortedSetMoves = false)
     {
         await using var session = await TestRespSession.ConnectAsync(options);
         await using var writer = await TestRespSession.ConnectAsync(options);
@@ -357,6 +357,12 @@ public class FakeTransactionParityTests(Redis7ReferenceContainer fixture)
             {
                 unsupported.Where(command => command.StartsWith("AR", StringComparison.Ordinal)).Should().BeEmpty(
                     "the acceptance server must execute every array WATCH parity vector");
+            }
+
+            if (requireSortedSetMoves)
+            {
+                unsupported.Should().NotContain(["ZMOVE", "BZMOVE", "ZMOVEMEMBER"],
+                    "the acceptance server must execute every sorted-set move WATCH parity vector");
             }
         }
 

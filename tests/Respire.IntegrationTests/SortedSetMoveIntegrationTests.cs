@@ -95,6 +95,15 @@ public class SortedSetMoveIntegrationTests(Redis812Container fixture)
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task Redis812WatchTracksSortedSetMoveMutations(int protocol)
+    {
+        // The fake server runs the same vectors in FakeTransactionParityTests; this run checks them against Redis 8.12.
+        await FakeTransactionParityTests.AssertWatchTracksMutationsAsync(fixture.Options(protocol), useFake: false, requireSortedSetMoves: true);
+    }
+
+    [Test]
     [Arguments(2, false)]
     [Arguments(3, false)]
     [Arguments(2, true)]
