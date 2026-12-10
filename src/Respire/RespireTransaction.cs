@@ -449,13 +449,14 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     }
 
     // UNWATCH clears the WATCH state so the dedicated connection can return to its pool.
+    // It shares the commit's deadline and cancellation, so cleanup cannot outlive the commit budget.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<bool> TryUnwatchAsync()
+    private async ValueTask<bool> TryUnwatchAsync(CommandDeadline deadline, CancellationToken cancellationToken)
     {
         try
         {
-            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), CommandDeadline.None, CancellationToken.None).ConfigureAwait(false))
+            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), deadline, cancellationToken).ConfigureAwait(false))
             {
             }
 
@@ -537,7 +538,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                     op.Abort();
                 }
 
-                returnWatchConnection = await TryUnwatchAsync().ConfigureAwait(false);
+                returnWatchConnection = await TryUnwatchAsync(deadline, cancellationToken).ConfigureAwait(false);
                 return false;
             }
 

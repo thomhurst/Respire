@@ -213,6 +213,38 @@ public class GuardConditionTests
     }
 
     [Test]
+    public async Task FailedConditionCleanupHonorsCancellation()
+    {
+        await using var server = new RespireFakeServer();
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { CommandTimeout = null });
+        await client.SetAsync("counter", "5");
+        var gate = new RespireFakeGate();
+        using var paused = server.InjectFault("UNWATCH", RespireFakeFault.Pause(gate));
+        using var cancellation = new CancellationTokenSource();
+
+        try
+        {
+            await using var transaction = await client.CreateTransactionAsync("output");
+            var pending = transaction.Set("output", "written");
+            var commit = transaction.CommitAsync(
+                RespireCondition.NumberIs("counter", RespireComparison.GreaterThan, 5), cancellation.Token).AsTask();
+
+            // Without a command timeout, only the caller's token can end an unanswered UNWATCH.
+            await paused.Matched.WaitAsync(TimeSpan.FromSeconds(10));
+            cancellation.Cancel();
+
+            await Assert.That(await commit.WaitAsync(TimeSpan.FromSeconds(10))).IsFalse();
+            await Assert.That(pending.Status).IsEqualTo(RespirePendingStatus.Aborted);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        await Assert.That(await client.ExistsAsync("output")).IsFalse();
+    }
+
+    [Test]
     public async Task EmptyGuardedCommitStillValidatesWatch()
     {
         await using var server = new RespireFakeServer();
