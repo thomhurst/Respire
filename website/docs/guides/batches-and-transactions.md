@@ -258,6 +258,32 @@ Respire checks `INFO SERVER` on the selected physical connection before sending 
 
 In Cluster, every condition key and queued command key must share one hash slot, including after prefixing. Use matching hash tags such as `{account}`. Cross-slot conditions fail locally before MULTI; the transaction remains available for a corrected commit.
 
+## Numeric and JSON path conditions
+
+Pass a numeric or JSON path condition to a watched transaction's `CommitAsync` to commit only when a stored number or JSON value matches. These conditions work on any Redis or Valkey server; JSON path conditions need RedisJSON or Valkey JSON.
+
+```csharp
+await using var transaction = await redis.CreateTransactionAsync("{account}:balance", cancellationToken);
+transaction.Strings.Increment("{account}:balance", 10);
+bool committed = await transaction.CommitAsync(
+[
+    RespireCondition.NumberIs("{account}:withdrawals", RespireComparison.LessThan, 5),
+    RespireCondition.JsonPathEquals("{account}:profile", "$.status", "\"active\""),
+], cancellationToken);
+```
+
+- `NumberIs(key, comparison, value)`: requires a string key holding a number that compares to `value` as `Equal`, `LessThan`, `LessThanOrEqual`, `GreaterThan` or `GreaterThanOrEqual`. Use the `long` overload for exact comparison against an integer, including stored values with a fraction or outside the 64-bit range, and the `double` overload for floating-point values.
+- `JsonPathEquals(key, path, json)`: requires the JSONPath to select exactly one value equal to the JSON text. The comparison is structural: whitespace and object property order do not matter, and `1` equals `1.0`. The expected value can nest at most 64 levels deep; deeper JSON text throws `JsonException` when you create the condition, and a stored value nested deeper fails the condition.
+- `JsonPathIs(key, path, comparison, value)`: requires the JSONPath to select exactly one number that compares to `value`.
+
+The client checks these conditions, not the server. At commit, Respire adds each condition key to WATCH, reads it on the transaction's connection with `GET` or `JSON.GET`, and compares the result. When every condition matches, it sends EXEC. If another client changes a condition key after the read, WATCH aborts EXEC, so a commit never uses a stale comparison. Each commit costs one WATCH round trip and one read round trip per condition. For a hot path, a Lua script that reads and writes on the server avoids those round trips.
+
+A false result means a condition did not match or a watched key changed. Pendings report `Aborted`, as with any WATCH abort. A missing key, a value that is not a number, or a JSONPath that selects no value or several values fails the condition. The `long` overloads compare exactly only for number text of at most 4,096 characters with an exponent between -4,096 and 4,096; longer text or a larger exponent counts as not a number, so `1e4097` fails `NumberIs(key, RespireComparison.GreaterThan, long.MaxValue)`. A key of the wrong type throws the server's `WRONGTYPE` error and faults every pending. JSONPaths must start with `$`.
+
+You can combine these conditions with the key and value conditions above in one commit. The key and value conditions still go to the server as EXEC options, so they still need Valkey 9.2 or later. Unwatched transactions reject numeric and JSON path conditions with `ArgumentException`, and a watched transaction created without WATCH keys throws `InvalidOperationException`. In Cluster, condition keys must share the transaction's hash slot, and a slot that moves during the condition reads throws `RespireTransactionRetryException`, as it does during EXEC. Pipeline and command hooks see a commit whose condition fails as aborted.
+
+`RunTransactionAsync` and `RunTransactionWithReadsAsync` commit for you, so they do not take conditions. Inside their callbacks, read the value and decide what to queue instead.
+
 ## Transient retries for batches and transactions
 
 With `RespireOptions.RetryPolicy` set, batches and unconditional unwatched transactions retry as whole units. The client never resends only the failed commands.

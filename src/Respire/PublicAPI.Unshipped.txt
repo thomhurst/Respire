@@ -54,6 +54,19 @@ static Respire.RespireCondition.ValueEquals(Respire.RespireKey key, Respire.Resp
 static Respire.RespireCondition.ValueNotEquals(Respire.RespireKey key, Respire.RespireValue value) -> Respire.RespireCondition!
 static Respire.RespireCondition.KeyExists(Respire.RespireKey key) -> Respire.RespireCondition!
 static Respire.RespireCondition.KeyNotExists(Respire.RespireKey key) -> Respire.RespireCondition!
+static Respire.RespireCondition.NumberIs(Respire.RespireKey key, Respire.RespireComparison comparison, long value) -> Respire.RespireCondition!
+static Respire.RespireCondition.NumberIs(Respire.RespireKey key, Respire.RespireComparison comparison, double value) -> Respire.RespireCondition!
+static Respire.RespireCondition.JsonPathEquals(Respire.RespireKey key, string! path, string! json) -> Respire.RespireCondition!
+static Respire.RespireCondition.JsonPathIs(Respire.RespireKey key, string! path, Respire.RespireComparison comparison, long value) -> Respire.RespireCondition!
+static Respire.RespireCondition.JsonPathIs(Respire.RespireKey key, string! path, Respire.RespireComparison comparison, double value) -> Respire.RespireCondition!
+Respire.RespireComparison
+Respire.RespireComparison.Equal = 0 -> Respire.RespireComparison
+Respire.RespireComparison.LessThan = 1 -> Respire.RespireComparison
+Respire.RespireComparison.LessThanOrEqual = 2 -> Respire.RespireComparison
+Respire.RespireComparison.GreaterThan = 3 -> Respire.RespireComparison
+Respire.RespireComparison.GreaterThanOrEqual = 4 -> Respire.RespireComparison
+Respire.RespireWatchedTransaction.CommitAsync(Respire.RespireCondition! condition, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Respire.RespireWatchedTransaction.CommitAsync(System.ReadOnlySpan<Respire.RespireCondition!> conditions, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 Respire.RespireTransaction.CommitAsync(Respire.RespireCondition! condition, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 Respire.RespireTransaction.CommitAsync(System.ReadOnlySpan<Respire.RespireCondition!> conditions, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 Respire.RespireOptions.LibraryName.get -> string?

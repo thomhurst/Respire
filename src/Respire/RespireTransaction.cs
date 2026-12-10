@@ -18,7 +18,7 @@ namespace Respire;
 /// Single-shot and not thread-safe: build, commit once, discard. Always commit or dispose a
 /// transaction so its buffer is released. Concrete transactions expose different commit results:
 /// <see cref="RespireTransaction"/> supports optional EXEC conditions, while <see cref="RespireWatchedTransaction"/>
-/// reports a WATCH abort.
+/// reports a WATCH abort and also supports numeric and JSON path conditions.
 /// </remarks>
 public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespireCommandQueue, IPendingSink
 {
@@ -36,6 +36,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     private bool _hasCursorContinuation;
     private bool _hasOptOutRead;
     private bool _completed;
+    private RespireCondition[]? _guards;
     private RetryCategorySet _retryCategories;
 
     // The transport records the accepting socket after any pre-admission maintenance reroute.
@@ -309,6 +310,13 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         {
             ArgumentNullException.ThrowIfNull(condition);
 
+            if (condition.IsGuard)
+            {
+                throw new ArgumentException(
+                    "Numeric and JSON path conditions require a watched transaction. Create one with CreateTransactionAsync.",
+                    nameof(conditions));
+            }
+
             if (_client.Core.Cluster is not null)
             {
                 ValidateClusterKey(condition.Key, ref slot);
@@ -327,7 +335,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
             foreach (var condition in conditions)
             {
-                writer.WriteBulkString(condition.Token);
+                writer.WriteBulkString(condition.Token!);
                 _client.Key(condition.Key).WriteTo(ref writer);
 
                 if (condition.HasOperand)
@@ -344,6 +352,128 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
         return CommitCoreAsync(cancellationToken);
     }
+
+    // Numeric and JSON path conditions are read on the WATCH connection after watching their keys,
+    // inside the shared commit lifecycle so hooks, telemetry and error reporting observe them.
+    // A change to an evaluated key after the read makes EXEC abort, so a stale decision never commits.
+    private protected ValueTask<bool> CommitGuardedAsync(ReadOnlySpan<RespireCondition> conditions, CancellationToken cancellationToken)
+    {
+        ThrowIfCompleted();
+        ArgumentOutOfRangeException.ThrowIfZero(conditions.Length);
+        int? slot = _hasClusterSlot ? _clusterSlot : null;
+        var guards = new List<RespireCondition>(conditions.Length);
+        var serverConditions = new List<RespireCondition>(conditions.Length);
+
+        foreach (var condition in conditions)
+        {
+            ArgumentNullException.ThrowIfNull(condition);
+
+            if (_client.Core.Cluster is not null)
+            {
+                ValidateClusterKey(condition.Key, ref slot);
+            }
+
+            (condition.IsGuard ? guards : serverConditions).Add(condition);
+        }
+
+        if (guards.Count == 0)
+        {
+            return CommitConditionalAsync(conditions, cancellationToken);
+        }
+
+        if (_watchConnection is null)
+        {
+            throw new InvalidOperationException(
+                "Numeric and JSON path conditions require a transaction created with at least one WATCH key.");
+        }
+
+        _guards = [.. guards];
+
+        try
+        {
+            // EXEC must run even without queued commands: only EXEC proves WATCH still holds.
+            return serverConditions.Count == 0
+                ? CommitCoreAsync(cancellationToken, validateEmptyWatch: true)
+                : CommitConditionalAsync([.. serverConditions], cancellationToken);
+        }
+        catch (Exception)
+        {
+            // A synchronous rejection leaves the transaction uncommitted and reusable.
+            _guards = null;
+            throw;
+        }
+    }
+
+    // Watches every guard key, then reads and compares each one. False means a condition did not match.
+    // Every send uses the commit's deadline, so the reads and EXEC share one CommandTimeout budget.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+    private async ValueTask<bool> GuardsMatchAsync(RespireCondition[] guards, CommandDeadline deadline, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var keys = new RespireValue[guards.Length];
+
+            for (var index = 0; index < guards.Length; index++)
+            {
+                keys[index] = _client.Key(guards[index].Key);
+            }
+
+            using (await SendGuardAsync("WATCH", new CmdN(Verbs.Watch, keys), deadline, cancellationToken).ConfigureAwait(false))
+            {
+            }
+
+            for (var index = 0; index < guards.Length; index++)
+            {
+                var guard = guards[index];
+                using var reply = guard.Guard == RespireCondition.GuardKind.Number
+                    ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), deadline, cancellationToken).ConfigureAwait(false)
+                    : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), deadline, cancellationToken)
+                        .ConfigureAwait(false);
+
+                if (reply.IsNull || !guard.Matches(reply.AsSpan()))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+        catch (RespireServerException rejection) when (_client.Core.Cluster is { } cluster
+            && ClusterRouter.CanRecover(rejection, _hasClusterSlot ? _clusterSlot : null))
+        {
+            // As with EXEC, a moved slot invalidates this WATCH: the caller must start a fresh attempt.
+            cluster.LearnWatchedRoute(rejection, _watchConnection!, _hasClusterSlot ? _clusterSlot : null);
+            throw new RespireTransactionRetryException(rejection);
+        }
+    }
+
+    // UNWATCH clears the WATCH state so the dedicated connection can return to its pool.
+    // It shares the commit's deadline and cancellation, so cleanup cannot outlive the commit budget.
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+    private async ValueTask<bool> TryUnwatchAsync(CommandDeadline deadline, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), deadline, cancellationToken).ConfigureAwait(false))
+            {
+            }
+
+            return true;
+        }
+        catch (Exception)
+        {
+            // The caller discards the connection instead of reusing uncertain WATCH state.
+            return false;
+        }
+    }
+
+    private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CommandDeadline deadline,
+        CancellationToken cancellationToken)
+        => _client.SendOnConnectionAsync(operation, _watchConnection!, new ProtocolCommand<CmdN>(command), cancellationToken,
+            sendAsking: WatchRequiresAsking, commandDeadline: deadline, allowStreamingConnectionReroute: false,
+            pinToConnection: true);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -399,6 +529,17 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 }
 
                 return true;
+            }
+
+            if (_guards is { } guards && !await GuardsMatchAsync(guards, deadline, cancellationToken).ConfigureAwait(false))
+            {
+                foreach (var op in _ops)
+                {
+                    op.Abort();
+                }
+
+                returnWatchConnection = await TryUnwatchAsync(deadline, cancellationToken).ConfigureAwait(false);
+                return false;
             }
 
             if (_ops.Count != 0 && core.ClientCache is { } cache)
@@ -1482,7 +1623,8 @@ public sealed class RespireTransaction : RespireTransactionBase
 
     /// <summary>Executes only when the condition matches; false aborts all pendings as with WATCH.</summary>
     /// <remarks>Requires Valkey 9.2+ and INFO SERVER permission. All keys must share a Cluster slot.
-    /// Does not use WATCH or automatic command retries. Hash import sessions are not supported.</remarks>
+    /// Does not use WATCH or automatic command retries. Hash import sessions are not supported.
+    /// Numeric and JSON path conditions throw <see cref="ArgumentException"/>; use a watched transaction for them.</remarks>
     public ValueTask<bool> CommitAsync(RespireCondition condition, CancellationToken cancellationToken = default)
         => CommitConditionalAsync([condition], cancellationToken);
 
@@ -1548,6 +1690,19 @@ public sealed class RespireWatchedTransaction : RespireTransactionBase
     /// </summary>
     public ValueTask<bool> CommitAsync(CancellationToken cancellationToken = default)
         => CommitCoreAsync(cancellationToken);
+
+    /// <summary>Executes only when the condition matches; false aborts all pendings, as a WATCH abort does.</summary>
+    /// <remarks>Numeric and JSON path conditions add their keys to WATCH and read them on the transaction's connection
+    /// before EXEC: one WATCH plus one GET or JSON.GET round trip per condition. A change to those keys after the read
+    /// aborts EXEC. Key and value conditions still require Valkey 9.2+ conditional EXEC. False means a condition failed
+    /// or a watched key changed. The transaction must have been created with at least one WATCH key.</remarks>
+    public ValueTask<bool> CommitAsync(RespireCondition condition, CancellationToken cancellationToken = default)
+        => CommitGuardedAsync([condition], cancellationToken);
+
+    /// <summary>Executes only when every condition matches. At least one condition is required.</summary>
+    /// <inheritdoc cref="CommitAsync(RespireCondition, CancellationToken)" path="/remarks"/>
+    public ValueTask<bool> CommitAsync(ReadOnlySpan<RespireCondition> conditions, CancellationToken cancellationToken = default)
+        => CommitGuardedAsync(conditions, cancellationToken);
 
     // A read-only retry callback still needs EXEC to validate its decision against WATCH.
     internal ValueTask<bool> CommitWithWatchValidationAsync(CancellationToken cancellationToken)

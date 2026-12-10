@@ -17,6 +17,26 @@
     {
       "Member": "Respire.RespireCondition.ValueNotEquals(RespireKey,RespireValue):RespireCondition",
       "Reason": "Local condition validation and construction with owned key and operand snapshots; no command dispatch."
+    },
+    {
+      "Member": "Respire.RespireCondition.JsonPathEquals(RespireKey,string,string):RespireCondition",
+      "Reason": "Local path validation, JSON parsing and construction with an owned key snapshot; no command dispatch."
+    },
+    {
+      "Member": "Respire.RespireCondition.JsonPathIs(RespireKey,string,RespireComparison,double):RespireCondition",
+      "Reason": "Local path and operand validation and construction with an owned key snapshot; no command dispatch."
+    },
+    {
+      "Member": "Respire.RespireCondition.JsonPathIs(RespireKey,string,RespireComparison,long):RespireCondition",
+      "Reason": "Local path and operand validation and construction with an owned key snapshot; no command dispatch."
+    },
+    {
+      "Member": "Respire.RespireCondition.NumberIs(RespireKey,RespireComparison,double):RespireCondition",
+      "Reason": "Local operand validation and construction with an owned key snapshot; no command dispatch."
+    },
+    {
+      "Member": "Respire.RespireCondition.NumberIs(RespireKey,RespireComparison,long):RespireCondition",
+      "Reason": "Local operand validation and construction with an owned key snapshot; no command dispatch."
     }
   ]
 }

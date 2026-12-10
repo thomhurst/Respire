@@ -46,11 +46,17 @@ public class DeferredApiNamingTests
         await Assert.That(commit).IsNotNull();
         await Assert.That(commit!.ReturnType)
             .IsEqualTo(typeof(ValueTask));
-        var watchedCommit = typeof(RespireWatchedTransaction)
+        var watchedCommit = typeof(RespireWatchedTransaction).GetMethod("CommitAsync", [typeof(CancellationToken)]);
+        await Assert.That(watchedCommit).IsNotNull();
+
+        var watchedCommitReturnTypes = typeof(RespireWatchedTransaction)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
-            .Single(method => method.Name == "CommitAsync");
-        await Assert.That(watchedCommit.ReturnType)
-            .IsEqualTo(typeof(ValueTask<bool>));
+            .Where(static method => method.Name == "CommitAsync")
+            .Select(static method => method.ReturnType)
+            .Distinct()
+            .ToArray();
+
+        await Assert.That(watchedCommitReturnTypes).IsEquivalentTo(new[] { typeof(ValueTask<bool>) });
     }
 
     [Test]
