@@ -120,6 +120,8 @@ static Respire.RespireDedicatedPoolOptions.operator !=(Respire.RespireDedicatedP
 static Respire.RespireDedicatedPoolOptions.operator ==(Respire.RespireDedicatedPoolOptions? left, Respire.RespireDedicatedPoolOptions? right) -> bool
 Respire.RespireOptions.SplitCrossSlotCommands.get -> bool
 Respire.RespireOptions.SplitCrossSlotCommands.init -> void
+Respire.RespireOptions.BatchScriptDigests.get -> bool
+Respire.RespireOptions.BatchScriptDigests.init -> void
 Respire.RespireClusterPartitionException
 Respire.RespireClusterPartitionException.CommandName.get -> string!
 Respire.RespireClusterPartitionException.Slot.get -> int

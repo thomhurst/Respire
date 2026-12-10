@@ -69,7 +69,10 @@ public class ScriptCacheIntegrationTests
         // SCRIPT FLUSH is server-wide, so this test must not use the shared Redis fixture.
         await using var server = await ContainerStartRetry.StartRedisAsync(() => new RedisBuilder("redis:7.4.11-alpine").Build(), 6379);
         await using var client = await RespireClient.ConnectAsync(
-            $"redis://{server.Hostname}:{server.GetMappedPublicPort(6379)}?connections=1");
+            RespireOptions.Parse($"redis://{server.Hostname}:{server.GetMappedPublicPort(6379)}?connections=1") with
+            {
+                BatchScriptDigests = true,
+            });
         var script = RespireScript.Create("return redis.call('INCR', KEYS[1])");
 
         for (var round = 1; round <= 3; round++)

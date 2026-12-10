@@ -2895,6 +2895,7 @@ public class ClusterTests
             UseCluster = true,
             Connections = 1,
             ClusterTopologyRefreshInterval = null,
+            BatchScriptDigests = true,
             Endpoints = [new("127.0.0.1", primary.Port)],
         });
 

@@ -70,12 +70,32 @@ public class ScriptCacheCommandTests
     }
 
     [Test]
+    public async Task BatchesSendScriptSourceByDefault()
+    {
+        var script = RespireScript.Create("return ARGV[1]");
+        await using var server = new FakeRespServer("$1\r\na\r\n"u8.ToArray(), "$1\r\nb\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        for (var round = 0; round < 2; round++)
+        {
+            using var batch = client.CreateBatch();
+            var pending = batch.Scripts.Evaluate(script, args: [round == 0 ? "a" : "b"]);
+            await batch.ExecuteAsync();
+            pending.Result.Dispose();
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(
+            new[] { "EVAL return ARGV[1] 0 a", "EVAL return ARGV[1] 0 b" },
+            CollectionOrdering.Matching);
+    }
+
+    [Test]
     public async Task BatchesSendScriptSourceOncePerConnectionThenDigest()
     {
         var script = RespireScript.Create("return ARGV[1]");
         await using var server = new FakeRespServer(
             "$1\r\na\r\n"u8.ToArray(), "$1\r\nb\r\n"u8.ToArray(), "$1\r\nc\r\n"u8.ToArray());
-        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        await using var client = await ConnectDigestClientAsync(server.Port);
 
         using var first = client.CreateBatch();
         var a = first.Scripts.Evaluate(script, args: ["a"]);
@@ -115,7 +135,7 @@ public class ScriptCacheCommandTests
             "-NOSCRIPT No matching script. Please use EVAL.\r\n"u8.ToArray(),
             "$5\r\nvalue\r\n"u8.ToArray(),
             "$1\r\nk\r\n"u8.ToArray());
-        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        await using var client = await ConnectDigestClientAsync(server.Port);
 
         using var warm = client.CreateBatch();
         var warmed = warm.Scripts.Evaluate(script, ["k"]);
@@ -146,7 +166,7 @@ public class ScriptCacheCommandTests
         var script = RespireScript.Create("return 1");
         await using var server = new FakeRespServer(
             ":1\r\n"u8.ToArray(), FakeRespServer.OkReply, "+QUEUED\r\n"u8.ToArray(), "*1\r\n:1\r\n"u8.ToArray());
-        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        await using var client = await ConnectDigestClientAsync(server.Port);
 
         using var batch = client.CreateBatch();
         var warmed = batch.Scripts.Evaluate(script);
@@ -201,4 +221,13 @@ public class ScriptCacheCommandTests
         await Assert.That(() => batch.Scripts.Exists()).ThrowsExactly<ArgumentException>();
         await Assert.That(() => batch.Scripts.Flush((RespireScriptFlushMode)99)).ThrowsExactly<ArgumentOutOfRangeException>();
     }
+
+    private static ValueTask<RespireClient> ConnectDigestClientAsync(int port)
+        => RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", port) },
+            Connections = 1,
+            BatchScriptDigests = true,
+        });
 }
