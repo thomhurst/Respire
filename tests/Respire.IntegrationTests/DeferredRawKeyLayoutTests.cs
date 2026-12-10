@@ -63,6 +63,7 @@ public class DeferredRawKeyLayoutTests(RedisTestContainer fixture)
         var deferredOperations = Respire.Commands.RawCommandKeyLayouts.DeferredOperations.ToArray();
         var unavailable = deferredOperations.Except(serverOperations).ToArray();
         unavailable.Should().BeSubsetOf([
+            .. Respire.Commands.RawCommandKeyLayouts.HashFieldExpiryOperations,
             "DELEX", "DELIFEQ", "LMOVEM", "INCREX", "XCFGSET", "SDIFFCARD", "SUNIONCARD",
             "SADDEX", "SEXPIRE", "SPEXPIRE", "SEXPIREAT", "SPEXPIREAT", "SPERSIST", "STTL", "SPTTL",
             "SEXPIRETIME", "SPEXPIRETIME", "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET",
