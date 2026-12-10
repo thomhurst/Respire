@@ -30,6 +30,77 @@ public class ConnectionStringCompatibilityTests
     }
 
     [Test]
+    [Arguments("localhost:6379,password=\"ab,cd\"", "ab,cd")]
+    [Arguments("localhost:6379,password = \"ab,cd\" ,ssl=false", "ab,cd")]
+    [Arguments("localhost:6379,password=\" a,\"\"b \"", " a,\"b ")]
+    [Arguments("localhost:6379,password=\"\"", "")]
+    [Arguments("localhost:6379,password=ab\"cd", "ab\"cd")]
+    public async Task QuotedPasswordKeepsCommasSpacesAndQuotes(string connectionString, string expectedPassword)
+    {
+        var options = RespireOptions.Parse(connectionString);
+
+        await Assert.That(options.Password).IsEqualTo(expectedPassword);
+        await Assert.That(options.Endpoints).IsEquivalentTo([new RespireEndpoint("localhost", 6379)]);
+    }
+
+    [Test]
+    public async Task QuotedValuesDoNotAddClusterSeeds()
+    {
+        var options = RespireOptions.Parse(
+            "cache-a:7000,cluster=true,password=\"ab,cache-b:7001\",name=\"app,1\",sentinelPassword=\"x,y\"");
+
+        await Assert.That(options.Endpoints).IsEquivalentTo([new RespireEndpoint("cache-a", 7000)]);
+        await Assert.That(options.Password).IsEqualTo("ab,cache-b:7001");
+        await Assert.That(options.ClientName).IsEqualTo("app,1");
+        await Assert.That(options.SentinelPassword).IsEqualTo("x,y");
+    }
+
+    [Test]
+    [Arguments("localhost:6379,password=ab,secretTail")]
+    [Arguments("localhost:6379,cluster=true,password=ab,secretTail")]
+    [Arguments("localhost:6379,cluster=true,password=ab,secretTail:7000,ssl=true")]
+    [Arguments("sentinel,serviceName=primary,sentinelPassword=ab,secretTail")]
+    [Arguments("localhost:6379,cluster=true,password=ab,!secretTail")]
+    public async Task EndpointAfterUnquotedPasswordIsRejected(string connectionString)
+    {
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
+
+        await Assert.That(error.Message).Contains("=\"...\"");
+        await Assert.That(error.Message).Contains("redis://");
+        await Assert.That(error.Message).DoesNotContain("secretTail");
+    }
+
+    [Test]
+    [Arguments("localhost:6379,password=\"ab,cd", "no closing quote")]
+    [Arguments("localhost:6379,password=\"ab\"cd,ssl=false", "must be followed by a comma")]
+    public async Task MalformedQuotedValueIsRejected(string connectionString, string expectedMessage)
+    {
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
+
+        await Assert.That(error.Message).Contains(expectedMessage);
+    }
+
+    [Test]
+    [Arguments("localhost,password=ab,secretTail=\"unfinished")]
+    [Arguments("localhost,password=ab,secretTail=\"x\"y")]
+    public async Task MalformedQuotedValueErrorDoesNotEchoOptionName(string connectionString)
+    {
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
+
+        await Assert.That(error.Message).DoesNotContain("secretTail");
+    }
+
+    [Test]
+    public async Task EndpointsBeforeOrAfterOtherOptionsStillParse()
+    {
+        var options = RespireOptions.Parse("cache-a:7000,password=secret,ssl=false,cache-b:7001,cluster=true");
+
+        await Assert.That(options.Password).IsEqualTo("secret");
+        await Assert.That(options.Endpoints).IsEquivalentTo([
+            new RespireEndpoint("cache-a", 7000), new RespireEndpoint("cache-b", 7001)]);
+    }
+
+    [Test]
     public async Task TlsDefaultPortAppliesToEachEndpointWithoutAPort()
     {
         var options = RespireOptions.Parse("first,second:7000,[::1],cluster=true,ssl=true,abortConnect=false");

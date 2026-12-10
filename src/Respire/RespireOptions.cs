@@ -1653,6 +1653,111 @@ public sealed record RespireOptions
         return protocols;
     }
 
+    /// <summary>
+    /// One comma-delimited segment. <see cref="Name"/> is null for an endpoint, whose text is in <see cref="Value"/>.
+    /// </summary>
+    private readonly record struct ConnectionStringSegment(string? Name, string Value, bool Quoted);
+
+    /// <summary>
+    /// Splits a comma-delimited connection string into trimmed endpoint and option segments. An option value that
+    /// starts with a double quote runs to the matching closing quote, so it can contain commas, keep leading and
+    /// trailing spaces, and write a literal quote as two quotes (<c>password="a,""b"</c>).
+    /// </summary>
+    private static List<ConnectionStringSegment> SplitConnectionStringSegments(string connectionString)
+    {
+        List<ConnectionStringSegment> segments = [];
+        var position = 0;
+
+        while (position <= connectionString.Length)
+        {
+            var comma = connectionString.IndexOf(',', position);
+            var end = comma < 0 ? connectionString.Length : comma;
+            var text = connectionString.AsSpan(position, end - position).Trim();
+            var equals = text.IndexOf('=');
+
+            if (text.IsEmpty)
+            {
+                // Skip empty segments.
+            }
+            else if (equals < 0 || text[0] == '!')
+            {
+                segments.Add(new ConnectionStringSegment(null, text.ToString(), Quoted: false));
+            }
+            else
+            {
+                var name = text[..equals].Trim().ToString();
+                var value = text[(equals + 1)..].TrimStart();
+
+                if (value.IsEmpty || value[0] != '"')
+                {
+                    segments.Add(new ConnectionStringSegment(name, value.ToString(), Quoted: false));
+                }
+                else
+                {
+                    // Only whitespace separates the first '=' of the segment from the opening quote.
+                    var quoteStart = connectionString.IndexOf('"', connectionString.IndexOf('=', position) + 1);
+                    var closingQuote = ReadQuotedConnectionStringValue(connectionString, quoteStart, out var unquoted);
+                    segments.Add(new ConnectionStringSegment(name, unquoted, Quoted: true));
+
+                    var next = closingQuote + 1;
+
+                    while (next < connectionString.Length && char.IsWhiteSpace(connectionString[next]))
+                    {
+                        next++;
+                    }
+
+                    if (next < connectionString.Length && connectionString[next] != ',')
+                    {
+                        // The option name is not echoed: after an unquoted password it can be password text.
+                        throw new ArgumentException(
+                            "A quoted option value must be followed by a comma or the end of the string.",
+                            ConnectionStringParameterName);
+                    }
+
+                    comma = next < connectionString.Length ? next : -1;
+                }
+            }
+
+            if (comma < 0)
+            {
+                break;
+            }
+
+            position = comma + 1;
+        }
+
+        return segments;
+    }
+
+    private static int ReadQuotedConnectionStringValue(string connectionString, int quoteStart, out string value)
+    {
+        var builder = new System.Text.StringBuilder();
+        var position = quoteStart + 1;
+
+        while (true)
+        {
+            var quote = connectionString.IndexOf('"', position);
+
+            if (quote < 0)
+            {
+                throw new ArgumentException(
+                    "A quoted option value has no closing quote.", ConnectionStringParameterName);
+            }
+
+            builder.Append(connectionString, position, quote - position);
+
+            if (quote + 1 < connectionString.Length && connectionString[quote + 1] == '"')
+            {
+                builder.Append('"');
+                position = quote + 2;
+                continue;
+            }
+
+            value = builder.ToString();
+            return quote;
+        }
+    }
+
     private static RespireOptions ParseStackExchangeConnectionString(string connectionString, bool validateOptions)
     {
         List<string> endpointTexts = [];
@@ -1680,21 +1785,34 @@ public sealed record RespireOptions
         var maintenance = RespireMaintenanceNotificationMode.Disabled;
         var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var segments = connectionString.Split(
-            ',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string? unquotedPasswordOption = null;
 
-        foreach (var segment in segments)
+        foreach (var segment in SplitConnectionStringSegments(connectionString))
         {
-            int equals = segment.IndexOf('=');
-
-            if (equals < 0 || segment.StartsWith('!'))
+            if (segment.Name is null)
             {
-                endpointTexts.Add(segment);
+                if (unquotedPasswordOption is not null)
+                {
+                    // The segment is probably the rest of a password that contains a comma.
+                    throw new ArgumentException(
+                        $"An endpoint follows option '{unquotedPasswordOption}'. If the password contains a comma, " +
+                        $"quote it ({unquotedPasswordOption}=\"...\") or use a redis:// URI with the password percent-encoded. " +
+                        "Otherwise, list endpoints before options.",
+                        ConnectionStringParameterName);
+                }
+
+                endpointTexts.Add(segment.Value);
                 continue;
             }
 
-            var name = segment[..equals].Trim();
-            var value = segment[(equals + 1)..].Trim();
+            var name = segment.Name;
+            var value = segment.Value;
+
+            unquotedPasswordOption = !segment.Quoted
+                && (name.Equals("password", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("sentinelPassword", StringComparison.OrdinalIgnoreCase))
+                ? name
+                : null;
 
             if (mode.TryApply(name, value))
             {
