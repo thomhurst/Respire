@@ -54,9 +54,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     private static PooledByteBufferWriter? s_serializationBuffer;
 
     private RespireClient(
-        ClientCore core, KeyPrefix? keyPrefix, bool ownsCore, RespireReadFrom? readFrom = null, bool bypassClientCache = false,
-        bool snapshotPrefixedBinaryKeys = false, KeyPrefix? pubSubPrefix = null, CommandRetryPolicy? commandRetries = null,
-        RespireBacklogPolicy? backlogPolicy = null)
+        ClientCore core, KeyPrefix? keyPrefix, bool ownsCore, RespireReadFrom? readFrom, bool bypassClientCache,
+        bool snapshotPrefixedBinaryKeys, KeyPrefix? pubSubPrefix, CommandRetryPolicy? commandRetries,
+        RespireBacklogPolicy? backlogPolicy)
     {
         _core = core;
         CommandRetries = commandRetries ?? core.CommandRetries;
@@ -228,7 +228,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 ? new KeyPrefix(pubSubText) : new KeyPrefix(options.PubSubPrefix.ToBytes());
         }
 
-        return new RespireClient(new ClientCore(options), keyPrefix: prefix, ownsCore: true, pubSubPrefix: pubSubPrefix);
+        return new RespireClient(new ClientCore(options), keyPrefix: prefix, ownsCore: true, readFrom: null,
+            bypassClientCache: false, snapshotPrefixedBinaryKeys: false, pubSubPrefix: pubSubPrefix, commandRetries: null,
+            backlogPolicy: null);
     }
 
     /// <inheritdoc/>
@@ -342,10 +344,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     public IRespireClient WithKeyPrefix(string prefix)
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
-        return new RespireClient(_core, _keyPrefix is null ? new KeyPrefix(prefix) : _keyPrefix.Append(prefix),
-            ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(keyPrefix: _keyPrefix is null ? new KeyPrefix(prefix) : _keyPrefix.Append(prefix));
     }
 
     /// <inheritdoc/>
@@ -361,10 +360,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return WithKeyPrefix(text);
         }
 
-        return new RespireClient(_core, _keyPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _keyPrefix.Append(prefix),
-            ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(keyPrefix: _keyPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _keyPrefix.Append(prefix));
     }
 
     /// <inheritdoc/>
@@ -372,11 +368,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
         Utf8RouteName.Validate(prefix);
-        return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
-            bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys,
-            pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix) : _pubSubPrefix.Append(prefix),
-            commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix) : _pubSubPrefix.Append(prefix));
     }
 
     /// <inheritdoc/>
@@ -392,11 +384,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return WithPubSubPrefix(text);
         }
 
-        return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
-            bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys,
-            pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _pubSubPrefix.Append(prefix),
-            commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _pubSubPrefix.Append(prefix));
     }
 
     /// <inheritdoc/>
@@ -431,19 +419,14 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             throw new InvalidOperationException("Replica read routing requires Cluster, Sentinel discovery, or configured ReplicaEndpoints.");
         }
 
-        return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: readFrom,
-            bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(readFrom: readFrom);
     }
 
     /// <inheritdoc/>
     public IRespireClient WithoutClientCache()
         => ReadCache is null
             ? this
-            : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: true,
-                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-                backlogPolicy: _backlogPolicy);
+            : CloneWith(bypassClientCache: true);
 
     /// <inheritdoc/>
     public IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy)
@@ -455,9 +438,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         return policy == _backlogPolicy
             ? this
-            : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-                backlogPolicy: policy);
+            : CloneWith(backlogPolicy: policy);
     }
 
     /// <summary>The backlog policy that this client or view applies during recovery.</summary>
@@ -473,10 +454,20 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return this;
         }
 
-        return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: policy,
-            backlogPolicy: _backlogPolicy);
+        return CloneWith(commandRetries: policy);
     }
+
+    // Every view starts from all of this client's settings and overrides only the arguments given, so a
+    // view setting added later is forwarded through every chain of views without editing each view method.
+    private RespireClient CloneWith(
+        KeyPrefix? keyPrefix = null, KeyPrefix? pubSubPrefix = null, RespireReadFrom? readFrom = null,
+        bool? bypassClientCache = null, bool? snapshotPrefixedBinaryKeys = null, CommandRetryPolicy? commandRetries = null,
+        RespireBacklogPolicy? backlogPolicy = null)
+        => new(_core, keyPrefix ?? _keyPrefix, ownsCore: false, readFrom: readFrom ?? _readFrom,
+            bypassClientCache: bypassClientCache ?? _bypassClientCache,
+            snapshotPrefixedBinaryKeys: snapshotPrefixedBinaryKeys ?? _snapshotPrefixedBinaryKeys,
+            pubSubPrefix: pubSubPrefix ?? _pubSubPrefix, commandRetries: commandRetries ?? CommandRetries,
+            backlogPolicy: backlogPolicy ?? _backlogPolicy);
 
     /// <summary>The cache consulted for reads; null when caching is disabled or bypassed by this view.</summary>
     internal ClientSideCacheCoordinator? ReadCache => _bypassClientCache ? null : _core.ClientCache;
@@ -2030,9 +2021,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return cached;
         }
 
-        var created = new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
-            bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: true, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-            backlogPolicy: _backlogPolicy);
+        var created = CloneWith(snapshotPrefixedBinaryKeys: true);
         return Interlocked.CompareExchange(ref _deferredBatchClient, created, null) ?? created;
     }
 
@@ -3603,10 +3592,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     internal RespireClient PrimaryReadView
         => _readFrom == RespireReadFrom.Primary
             ? this
-            : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: RespireReadFrom.Primary,
-                bypassClientCache: _bypassClientCache,
-                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
-                backlogPolicy: _backlogPolicy);
+            : CloneWith(readFrom: RespireReadFrom.Primary);
 
 #if NET
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
