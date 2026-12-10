@@ -621,6 +621,7 @@ internal sealed class SentinelMonitoring(
             TcpKeepAliveRetryCount = options.TcpKeepAliveRetryCount,
             SubscriptionBufferSize = options.SubscriptionBufferSize,
             SubscriptionOverflow = options.SubscriptionOverflow,
+            SubscriptionPingInterval = options.SubscriptionPingInterval,
             ReceiveBufferSize = options.ReceiveBufferSize,
             WriteBufferSize = options.WriteBufferSize,
             MaxInflightCommands = options.MaxInflightCommands,

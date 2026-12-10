@@ -21,4 +21,10 @@ internal static partial class RespireLog
 
     internal static void ReadOnlyReplacementDeferred(this ILogger logger, string host, int port, TimeSpan delay, Exception? exception)
         => ReadOnlyReplacementDeferredMessage(logger, host, port, delay, exception);
+
+    [LoggerMessage(149, LogLevel.Debug, "Subscription keep-alive PING to {Host}:{Port} was rejected or returned an error; the connection stays open and is checked again at the next interval", EventName = "SubscriptionPingFailed")]
+    private static partial void SubscriptionPingFailedMessage(ILogger logger, string host, int port, Exception? exception);
+
+    internal static void SubscriptionPingFailed(this ILogger logger, string host, int port, Exception? exception)
+        => SubscriptionPingFailedMessage(logger, host, port, exception);
 }

@@ -292,6 +292,7 @@ public class DependencyInjectionOptionsTests
             ["TcpKeepAliveRetryCount"] = "5",
             ["SubscriptionBufferSize"] = "333",
             ["SubscriptionOverflow"] = "DropNewest",
+            ["SubscriptionPingInterval"] = "00:00:45",
             ["ReceiveBufferSize"] = "32768",
             ["WriteBufferSize"] = "16384",
             ["MaxInflightCommands"] = "444",
@@ -694,6 +695,25 @@ public class DependencyInjectionOptionsTests
 
         var options = RespireConfiguration.Apply(Section(values), new RespireOptions());
         await Assert.That(options.ConnectionIdleReadTimeout)
+            .IsEqualTo(expected is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : (TimeSpan?)null);
+    }
+
+    [Test]
+    [Arguments(false, null, 60_000)]
+    [Arguments(true, null, null)]
+    [Arguments(true, "", null)]
+    [Arguments(true, "00:00:07", 7_000)]
+    public async Task Configuration_SubscriptionPingIntervalIsDisabledByAPresentNullOrEmptyValue(bool present, string? interval, int? expected)
+    {
+        var values = new Dictionary<string, string?>();
+
+        if (present)
+        {
+            values["SubscriptionPingInterval"] = interval;
+        }
+
+        var options = RespireConfiguration.Apply(Section(values), new RespireOptions());
+        await Assert.That(options.SubscriptionPingInterval)
             .IsEqualTo(expected is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : (TimeSpan?)null);
     }
 

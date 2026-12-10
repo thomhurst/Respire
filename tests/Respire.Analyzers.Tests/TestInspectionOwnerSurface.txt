@@ -291,7 +291,7 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 119
+# Count: Respire.Networking.RespireConnection | 120
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
@@ -419,6 +419,7 @@ Respire.Networking.RespireConnection | property WriteBufferCapacity [internal; g
 # Designated borrowed view; source keys retain readonly/ref and compiled metadata checks stack-only visibility.
 Respire.Networking.RespireConnection | readonly ref struct TestInspection(RespireConnection)
 Respire.Networking.RespireConnection | readonly struct CredentialSequenceLease(SemaphoreSlim?)
+Respire.Networking.RespireConnection | method StartKeepAlive(TimeSpan) : void
 # Count: Respire.Networking.RespireConnection.CommandWriteObservation | 2
 # Operational per-attempt write evidence used by command and watched transaction replay.
 Respire.Networking.RespireConnection.CommandWriteObservation | method CaptureCompletedOutcome() : CommandWriteOutcome

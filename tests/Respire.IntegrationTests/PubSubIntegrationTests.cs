@@ -302,6 +302,33 @@ public class PubSubIntegrationTests
         }
     }
 
+    [Test]
+    [Arguments(RespireProtocol.Resp2, RespireSubscriptionKind.Channel)]
+    [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Channel)]
+    [Arguments(RespireProtocol.Resp2, RespireSubscriptionKind.Pattern)]
+    [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Pattern)]
+    public async Task SubscriptionPings_KeepHealthyConnection(RespireProtocol protocol, RespireSubscriptionKind kind)
+    {
+        var changes = 0;
+        await using var client = await RespireClient.ConnectAsync(Options(null, protocol) with
+        {
+            SubscriptionPingInterval = TimeSpan.FromMilliseconds(50),
+        });
+        client.ConnectionStateChanged += _ => Interlocked.Increment(ref changes);
+        RespireChannel channel = IsolatedChannel("ping:x");
+        RespireChannel target = kind == RespireSubscriptionKind.Pattern ? RespireChannel.Pattern(channel.Bytes.ToArray()) : channel;
+        await using var subscription = await client.SubscribeAsync(target);
+
+        // Many PING round trips in subscribed mode, in both protocols, without a reconnect.
+        await Task.Delay(TimeSpan.FromMilliseconds(600));
+
+        var messageTask = ReadFirstAsync(subscription);
+        (await client.PublishAsync(channel, "after-pings")).Should().Be(1);
+        var message = await messageTask.WaitAsync(TimeSpan.FromSeconds(5));
+        message.Text.Should().Be("after-pings");
+        Volatile.Read(ref changes).Should().Be(0);
+    }
+
     private RespireOptions Options(RespireFakeServer? server, RespireProtocol protocol)
         => (server?.CreateOptions() ?? RespireOptions.Parse(_fixture.ConnectionString)) with
         {

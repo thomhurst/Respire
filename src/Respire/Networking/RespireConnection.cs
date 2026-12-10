@@ -4682,7 +4682,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             {
                 // Redis can remove a sharded subscription unsolicited when its slot moves.
                 // Such a frame must not consume another control command's FIFO entry.
-                if (_subscriptionPushFilter?.Invoke(in value, _inflight.Count != 0) == true)
+                if (_subscriptionPushFilter?.Invoke(in value, HeadAwaitsSubscriptionReply()) == true)
                 {
                     value.Dispose();
                     return true;

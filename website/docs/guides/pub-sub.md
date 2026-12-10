@@ -180,6 +180,23 @@ Subscriptions resubscribe after reconnection. `RespireOptions.ReconnectPolicy` c
 
 See [connection recovery](reconnect-policy.md#pubsub-reconnection-and-resubscription) for attempts, cancellation, events, and telemetry.
 
+### Dead connection detection
+
+A subscription connection is idle while no messages arrive. A NAT, load balancer or container overlay network (such as Docker Swarm) can silently drop that idle flow. Messages then stop arriving, and the socket still looks open.
+
+To catch this, every subscription connection sends `PING` every `RespireOptions.SubscriptionPingInterval` (default 60 seconds). If a `PING` gets no reply within the same interval, Respire closes the connection and recovers it like any other connection failure: it resubscribes, and each subscription receives a reconnect gap. The `ConnectionIdleReadTimeout` watchdog also applies while a `PING` waits for its reply, so with the defaults a dropped connection is closed about 90 seconds after its last reply.
+
+```csharp
+var options = new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("localhost", 6379) },
+    // Check more often when an intermediate device drops idle flows quickly.
+    SubscriptionPingInterval = TimeSpan.FromSeconds(15),
+};
+```
+
+Set `SubscriptionPingInterval` to `null` to turn the check off. In configuration, a `SubscriptionPingInterval` key set to an empty string turns it off; omit the key to keep the default. Any reply, including a server error, counts as proof that the connection is alive. The check applies to regular, pattern and sharded subscriptions, and to Cluster keyspace notification connections.
+
 The subscription buffer is bounded:
 
 | Option | Default | Meaning |

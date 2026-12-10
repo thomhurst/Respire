@@ -108,6 +108,7 @@ public class SentinelTests
             TcpKeepAliveRetryCount = 18,
             SubscriptionBufferSize = 19,
             SubscriptionOverflow = RespireSubscriptionOverflow.DropNewest,
+            SubscriptionPingInterval = TimeSpan.FromSeconds(23),
             ReceiveBufferSize = 20_000,
             WriteBufferSize = 21_000,
             MaxInflightCommands = 22,
@@ -130,7 +131,8 @@ public class SentinelTests
             nameof(RespireOptions.CredentialRefreshBeforeExpiry), nameof(RespireOptions.CredentialRefreshRetryDelay),
             nameof(RespireOptions.TcpKeepAliveTime), nameof(RespireOptions.TcpKeepAliveInterval),
             nameof(RespireOptions.TcpKeepAliveRetryCount), nameof(RespireOptions.SubscriptionBufferSize),
-            nameof(RespireOptions.SubscriptionOverflow), nameof(RespireOptions.ReceiveBufferSize),
+            nameof(RespireOptions.SubscriptionOverflow), nameof(RespireOptions.SubscriptionPingInterval),
+            nameof(RespireOptions.ReceiveBufferSize),
             nameof(RespireOptions.WriteBufferSize), nameof(RespireOptions.MaxInflightCommands),
             nameof(RespireOptions.LoggerFactory),
         ];

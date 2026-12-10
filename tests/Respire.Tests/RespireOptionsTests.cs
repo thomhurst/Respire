@@ -365,6 +365,7 @@ public class RespireOptionsTests
     [Arguments(nameof(RespireOptions.WriteBufferSize))]
     [Arguments(nameof(RespireOptions.MaxInflightCommands))]
     [Arguments(nameof(RespireOptions.SubscriptionBufferSize))]
+    [Arguments(nameof(RespireOptions.SubscriptionPingInterval))]
     [Arguments(nameof(RespireOptions.TcpKeepAliveTime))]
     [Arguments(nameof(RespireOptions.TcpKeepAliveInterval))]
     [Arguments(nameof(RespireOptions.TcpKeepAliveRetryCount))]
@@ -384,6 +385,7 @@ public class RespireOptionsTests
             nameof(RespireOptions.WriteBufferSize) => ValidOptions() with { WriteBufferSize = 0 },
             nameof(RespireOptions.MaxInflightCommands) => ValidOptions() with { MaxInflightCommands = 0 },
             nameof(RespireOptions.SubscriptionBufferSize) => ValidOptions() with { SubscriptionBufferSize = 0 },
+            nameof(RespireOptions.SubscriptionPingInterval) => ValidOptions() with { SubscriptionPingInterval = TimeSpan.Zero },
             nameof(RespireOptions.TcpKeepAliveTime) => ValidOptions() with
             {
                 TcpKeepAliveTime = TimeSpan.FromMilliseconds(999),

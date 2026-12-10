@@ -90,6 +90,7 @@ internal static partial class RespireConfiguration
         TcpKeepAliveRetryCount = OptionalInt32(section, "TcpKeepAliveRetryCount", options.TcpKeepAliveRetryCount),
         SubscriptionBufferSize = section.GetValue("SubscriptionBufferSize", options.SubscriptionBufferSize),
         SubscriptionOverflow = section.GetValue("SubscriptionOverflow", options.SubscriptionOverflow),
+        SubscriptionPingInterval = PresentNullableTimeSpan(section, "SubscriptionPingInterval", options.SubscriptionPingInterval),
         ReceiveBufferSize = section.GetValue("ReceiveBufferSize", options.ReceiveBufferSize),
         WriteBufferSize = section.GetValue("WriteBufferSize", options.WriteBufferSize),
         MaxInflightCommands = section.GetValue("MaxInflightCommands", options.MaxInflightCommands),
@@ -294,6 +295,10 @@ internal static partial class RespireConfiguration
 
         return Parse(section.GetSection(key), value => TimeSpan.Parse(value, CultureInfo.InvariantCulture));
     }
+
+    /// <summary>Preserves absent values and treats a present null or empty time span as null.</summary>
+    private static TimeSpan? PresentNullableTimeSpan(IConfigurationSection section, string key, TimeSpan? fallback)
+        => GetConfiguredChild(section, key) is null ? fallback : OptionalTimeSpan(section, key, fallback: null);
 
     /// <summary>Preserves absent values and treats an empty or null configured string as null.</summary>
     private static string? OptionalString(IConfigurationSection section, string key, string? fallback)
