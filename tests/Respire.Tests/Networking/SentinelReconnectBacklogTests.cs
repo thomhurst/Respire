@@ -558,7 +558,7 @@ public partial class SentinelRoutingTests
             {
                 static byte[]? Reply(int _, string command) => command == "HELLO 3"
                     ? "%1\r\n$5\r\nproto\r\n:3\r\n"u8.ToArray()
-                    : command.StartsWith("GET ", StringComparison.Ordinal) ? BacklogValueReply : null;
+                    : command.StartsWith("GET ", StringComparison.Ordinal) ? BacklogValueReply : ScanPageReply(command);
 
                 fixture.Original = Primary(Reply);
                 fixture.Replacement = Primary(Reply);

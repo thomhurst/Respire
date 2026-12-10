@@ -39,7 +39,8 @@ public sealed partial class RespireClient
     // uses the snapshot. Each transport source still retains its own fence until FIFO retirement.
     private ValueTask<RespValue> SendImmediateWithRetriesAsync<TCommand>(string operation, TCommand command,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool track = false, bool optOut = false,
-        Action? onTrackingReady = null, bool retainTracking = false, bool cacheRead = false)
+        Action? onTrackingReady = null, bool retainTracking = false, bool cacheRead = false,
+        ReadAffinity? cursorPin = null)
         where TCommand : struct, IRespCommand
     {
         if (ShouldSkipTracking(operation, in command))
@@ -52,6 +53,7 @@ public sealed partial class RespireClient
         cancellationToken.ThrowIfCancellationRequested();
         var backlogConnection = UsesPrimaryBacklog ? SelectPrimaryBacklogConnection(cancellationToken) : null;
         var state = ImmediateRetryState.Rent(in command);
+        state.CursorPin = cursorPin;
         var retryCommand = new ImmediateRetryCommand<TCommand>(command, state, track, optOut);
         ClientSideCacheCoordinator.QueryRequest? trackingRead;
 
@@ -167,6 +169,8 @@ public sealed partial class RespireClient
 
                     ThrowIfRetryStopped(operation, token, deadline);
                     state.IsRetry = attempt > 1;
+                    // A cursor's first page pins the primary that accepts this attempt.
+                    state.CursorPin?.Primary = connection.Multiplexer;
                     // The transport owns the deadline once it starts handling the send,
                     // including any allowance for maintenance.
                     var result = await connection.SendAttemptAsync(command, callerToken, operation, deadline,
@@ -346,6 +350,9 @@ public sealed partial class RespireClient
                             trackedTarget?.RegisterRead(trackingRead);
                         }
 
+                        // A cursor's first page pins the server that accepts this send, including a
+                        // redirect target, so a continuation never reaches another server.
+                        state.CursorPin?.Primary = connection.Multiplexer;
                         var result = await connection.SendAttemptAsync(useTracking ? command : command.WithoutTracking(),
                             callerToken, operation, deadline,
                             repliesBeforeFinal: useTracking && track ? 1 : 0,

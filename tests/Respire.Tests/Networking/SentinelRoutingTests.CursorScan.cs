@@ -1,4 +1,5 @@
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -92,6 +93,39 @@ public partial class SentinelRoutingTests
             releaseFirstPage.TrySetResult();
             await enumerator.DisposeAsync();
         }
+    }
+
+    [Test]
+    [Arguments(RespireBacklogPolicy.Queue, false)]
+    [Arguments(RespireBacklogPolicy.Queue, true)]
+    [Arguments(RespireBacklogPolicy.FailFast, false)]
+    [Arguments(RespireBacklogPolicy.FailFast, true)]
+    public async Task PrimaryPolicyScanStartedWhileThePrimaryIsRetiredContinuesOnTheElectedPrimary(
+        RespireBacklogPolicy policy, bool retries)
+    {
+        await using var fixture = await SentinelBacklogFixture.CreateAsync(policy: policy, retryPolicy: retries
+            ? new() { MaxAttempts = 2, InitialBackoff = TimeSpan.Zero, MaxBackoff = TimeSpan.Zero }
+            : null);
+        await Assert.That(fixture.Client.Core.Sentinel!.Current!.IsRetired).IsTrue();
+        await Assert.That(fixture.Client.UsesPrimaryBacklog).IsEqualTo(policy == RespireBacklogPolicy.Queue);
+        var keys = new List<string>();
+        // The first page waits for Sentinel to elect the replacement while the original is retired.
+        var scan = Task.Run(async () =>
+        {
+            await foreach (var key in fixture.Client.Keys.ScanAsync())
+            {
+                keys.Add(key);
+            }
+        });
+        await fixture.Selecting.Task.WaitAsync(Limit);
+        fixture.Resume.TrySetResult();
+        await scan.WaitAsync(Limit);
+
+        await Assert.That(keys).IsEquivalentTo(["a", "b"], CollectionOrdering.Matching);
+        await Assert.That(fixture.Replacement.ReceivedCommands.Count(command => command.StartsWith("SCAN ", StringComparison.Ordinal)))
+            .IsEqualTo(2);
+        await Assert.That(fixture.Original.ReceivedCommands.Any(command => command.StartsWith("SCAN ", StringComparison.Ordinal)))
+            .IsFalse();
     }
 
     private static byte[]? ScanPageReply(string command)
