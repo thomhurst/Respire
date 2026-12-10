@@ -7,9 +7,11 @@ using StackExchange.Redis;
 
 namespace Respire.StackExchangeCompat;
 
-internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, RespireClient client, EndPoint endpoint) : IServer
+internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, RespireEndpoint node, EndPoint endpoint) : IServer
 {
-    internal RespireClient Client => client;
+    // The multiplexer owns the node's client and may close it when the node leaves the topology.
+    // Resolving it per call lets a retained handle reconnect instead of failing.
+    internal RespireClient Client => owner.GetServerClient(node);
 
     public IConnectionMultiplexer Multiplexer => owner;
 
@@ -19,6 +21,8 @@ internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, R
     {
         get
         {
+            var client = Client;
+
             try
             {
                 owner.Wait(owner.Run(async token =>
@@ -38,7 +42,7 @@ internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, R
     }
 
     public bool IsReplica => owner.Wait(owner.Run(async token =>
-        (await client.Server.RoleAsync(token).ConfigureAwait(false)).Kind == RespireServerRoleKind.Replica));
+        (await Client.Server.RoleAsync(token).ConfigureAwait(false)).Kind == RespireServerRoleKind.Replica));
 
     private static void ValidateFlags(CommandFlags flags)
     {
@@ -51,7 +55,7 @@ internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, R
     public Task<string?> InfoRawAsync(RedisValue section = default, CommandFlags flags = CommandFlags.None)
     {
         ValidateFlags(flags);
-        return owner.Run<string?>(async token => await client.Server.InfoAsync(section.IsNull ? null : (string?)section, token).ConfigureAwait(false));
+        return owner.Run<string?>(async token => await Client.Server.InfoAsync(section.IsNull ? null : (string?)section, token).ConfigureAwait(false));
     }
 
     public string? InfoRaw(RedisValue section = default, CommandFlags flags = CommandFlags.None) => owner.Wait(InfoRawAsync(section, flags));
@@ -59,7 +63,7 @@ internal sealed partial class CompatServer(RespireConnectionMultiplexer owner, R
     public Task<DateTime> TimeAsync(CommandFlags flags = CommandFlags.None)
     {
         ValidateFlags(flags);
-        return owner.Run(async token => (await client.Server.TimeAsync(token).ConfigureAwait(false)).UtcDateTime);
+        return owner.Run(async token => (await Client.Server.TimeAsync(token).ConfigureAwait(false)).UtcDateTime);
     }
 
     public DateTime Time(CommandFlags flags = CommandFlags.None) => owner.Wait(TimeAsync(flags));
