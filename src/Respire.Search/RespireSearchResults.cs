@@ -400,7 +400,7 @@ public sealed record RespireSearchResult(long Total, IReadOnlyList<RespireSearch
             }
             else
             {
-                fields[key] = value.IsNull ? null : value.AsString();
+                fields[key] = value.IsNull ? null : value.AsStringOrEmpty();
                 structuredFields[key] = RespireSearchValue.From(value);
             }
         }
@@ -716,7 +716,7 @@ public sealed record RespireSearchValue(
         var bytes = value.Type is RespireDataType.BulkString or RespireDataType.VerbatimString or RespireDataType.BulkError
             ? value.AsBytes().AsMemory()
             : (ReadOnlyMemory<byte>?)null;
-        return new(value.Type, value.IsNull ? null : value.AsString(), [], bytes);
+        return new(value.Type, value.IsNull ? null : value.AsStringOrEmpty(), [], bytes);
     }
 }
 
@@ -786,7 +786,7 @@ internal static class RespireSearchReply
         {
             var name = values[i].AsString();
             var value = values[i + 1];
-            fields[name] = value.IsNull ? null : value.AsString();
+            fields[name] = value.IsNull ? null : value.AsStringOrEmpty();
             structured[name] = RespireSearchValue.From(value);
         }
 

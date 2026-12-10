@@ -85,7 +85,7 @@ public interface IRespireFunctionCommands
         return result.ReadRequiredInteger();
     }
 
-    /// <summary>Calls a function and reads its string result, or null.</summary>
+    /// <summary>Calls a function and reads its string result, or null. A table reply throws <see cref="InvalidCastException"/>.</summary>
     async ValueTask<string?> ExecuteStringAsync(RespireFunction function, RespireKey[]? keys = null,
         RespireValue[]? args = null, CancellationToken cancellationToken = default)
     {

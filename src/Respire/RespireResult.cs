@@ -116,6 +116,12 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
     }
 
     /// <summary>
+    /// The reply as text, or an empty string for aggregates and error elements. For parsers that
+    /// keep structured or error values separately and only need text for scalar fields.
+    /// </summary>
+    internal string AsStringOrEmpty() => Value.AsString();
+
+    /// <summary>
     /// The reply as a 64-bit integer. RESP integers are returned as-is, RESP booleans as 1 or 0, and
     /// string replies are parsed as invariant integer text (for example a bulk string <c>"42"</c>).
     /// </summary>

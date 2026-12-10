@@ -45,7 +45,7 @@ script computes key names or calls commands that can change other keys.
 | `ExecuteLeaseAsync` / `ExecuteLeaseSpanAsync` | A pooled `RespireResult`. Dispose it with `using`. |
 | `ExecuteAsync<T>` | The reply deserialized with the client serializer. |
 | `ExecuteIntegerAsync` | A RESP integer as `long`. Other reply types, including null, throw `RespireProtocolException`. |
-| `ExecuteStringAsync` | The reply as `string`, or `null`. |
+| `ExecuteStringAsync` | The reply as `string`, or `null`. A table reply throws `InvalidCastException`. |
 
 A `RespireResult` converts its reply on request, and a reply that cannot convert throws `InvalidCastException` rather than returning a default:
 
