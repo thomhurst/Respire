@@ -1,14 +1,23 @@
 using Respire.Commands;
 using Respire.Internal;
+using Respire.Networking;
 using Respire.Protocol;
 
 namespace Respire;
 
 /// <summary>
 /// Lua scripts queued on a <see cref="RespireBatch"/> or <see cref="RespireTransaction"/>.
-/// Deferred scripts use EVAL (EVAL_RO for read-only scripts) directly so they are valid
-/// inside MULTI/EXEC without requiring a post-execution NOSCRIPT retry.
 /// </summary>
+/// <remarks>
+/// A batch sends a script's full source with EVAL (EVAL_RO for read-only scripts) the first time a
+/// connection runs it, then sends only its SHA1 digest with EVALSHA (EVALSHA_RO). When Redis no longer
+/// has the script (after SCRIPT FLUSH, a restart, or script eviction), the batch resends that script
+/// with EVAL in queue order after the pipeline is sent, so the script runs after the commands queued
+/// behind it. A batch always sends EVAL while it waits in the reconnect backlog, retries as a whole,
+/// or runs with <see cref="RespireOptions.CircuitBreaker"/> set.
+/// A transaction always sends EVAL, because a NOSCRIPT inside MULTI/EXEC fails that command while
+/// the rest of the transaction commits.
+/// </remarks>
 public interface IRespireBatchScriptCommands
 {
     /// <summary>
@@ -75,6 +84,31 @@ internal readonly struct BatchScriptCommand(
     internal bool AccessesOnlyDeclaredKeys => script?.AccessesOnlyDeclaredKeys == true;
 
     internal ReadOnlySpan<RespireValue> MutatedKeys => tail.AsSpan(1, keyCount);
+
+    /// <summary>
+    /// Chooses the digest form for a connection that has already sent this script's source.
+    /// Otherwise records the source send and returns false, so the caller sends this EVAL as queued.
+    /// </summary>
+    internal bool TryUseDigest(RespireConnection connection, out BatchScriptCommand digest)
+    {
+        if (script is null || submission is not null)
+        {
+            digest = default;
+            return false;
+        }
+
+        if (connection.IsScriptKnown(script.Sha1))
+        {
+            digest = new BatchScriptCommand(script.EvalShaVerb, script.Sha1, tail, keyCount, retryCategory, script: script);
+            return true;
+        }
+
+        connection.MarkScriptKnown(script.Sha1);
+        digest = default;
+        return false;
+    }
+
+    internal RespireScript? Script => script;
 
     public RespireCommandRetryCategory RetryCategory => retryCategory;
 

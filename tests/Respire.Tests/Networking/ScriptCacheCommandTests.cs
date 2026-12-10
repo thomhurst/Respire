@@ -1,4 +1,5 @@
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -66,6 +67,100 @@ public class ScriptCacheCommandTests
         await Assert.That(commands).IsEquivalentTo([
             "SCRIPT LOAD return KEYS[1]", $"SCRIPT EXISTS {script.Sha1}", "SCRIPT FLUSH SYNC",
             "EVAL_RO return KEYS[1] 1 tenant:key"]);
+    }
+
+    [Test]
+    public async Task BatchesSendScriptSourceOncePerConnectionThenDigest()
+    {
+        var script = RespireScript.Create("return ARGV[1]");
+        await using var server = new FakeRespServer(
+            "$1\r\na\r\n"u8.ToArray(), "$1\r\nb\r\n"u8.ToArray(), "$1\r\nc\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        using var first = client.CreateBatch();
+        var a = first.Scripts.Evaluate(script, args: ["a"]);
+        var b = first.Scripts.Evaluate(script, args: ["b"]);
+        await first.ExecuteAsync();
+
+        using var second = client.CreateBatch();
+        var c = second.Scripts.Evaluate(script, args: ["c"]);
+        await second.ExecuteAsync();
+
+        using (var result = a.Result)
+        {
+            await Assert.That(result.AsString()).IsEqualTo("a");
+        }
+
+        using (var result = b.Result)
+        {
+            await Assert.That(result.AsString()).IsEqualTo("b");
+        }
+
+        using (var result = c.Result)
+        {
+            await Assert.That(result.AsString()).IsEqualTo("c");
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(
+            new[] { "EVAL return ARGV[1] 0 a", $"EVALSHA {script.Sha1} 0 b", $"EVALSHA {script.Sha1} 0 c" },
+            CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task BatchDigestResendsSourceAfterNoScript()
+    {
+        var script = RespireScript.Create("return KEYS[1]", readOnly: true);
+        await using var server = new FakeRespServer(
+            "$1\r\nk\r\n"u8.ToArray(),
+            "-NOSCRIPT No matching script. Please use EVAL.\r\n"u8.ToArray(),
+            "$5\r\nvalue\r\n"u8.ToArray(),
+            "$1\r\nk\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        using var warm = client.CreateBatch();
+        var warmed = warm.Scripts.Evaluate(script, ["k"]);
+        await warm.ExecuteAsync();
+        warmed.Result.Dispose();
+
+        using var batch = client.CreateBatch();
+        var evaluation = batch.Scripts.Evaluate(script, ["k"]);
+        var get = batch.Strings.GetString("other");
+        var result = await batch.TryExecuteAsync();
+
+        await Assert.That(result.Failures).IsEmpty();
+
+        using (var value = evaluation.Result)
+        {
+            await Assert.That(value.AsString()).IsEqualTo("k");
+        }
+
+        await Assert.That(get.Result).IsEqualTo("value");
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(
+            new[] { "EVAL_RO return KEYS[1] 1 k", $"EVALSHA_RO {script.Sha1} 1 k", "GET other", "EVAL_RO return KEYS[1] 1 k" },
+            CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task TransactionsKeepScriptSourceAfterBatchDigest()
+    {
+        var script = RespireScript.Create("return 1");
+        await using var server = new FakeRespServer(
+            ":1\r\n"u8.ToArray(), FakeRespServer.OkReply, "+QUEUED\r\n"u8.ToArray(), "*1\r\n:1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        using var batch = client.CreateBatch();
+        var warmed = batch.Scripts.Evaluate(script);
+        await batch.ExecuteAsync();
+        warmed.Result.Dispose();
+
+        await using var transaction = client.CreateTransaction();
+        var evaluation = transaction.Scripts.Evaluate(script);
+        await transaction.CommitAsync();
+        evaluation.Result.Dispose();
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(
+            new[] { "EVAL return 1 0", "MULTI", "EVAL return 1 0", "EXEC" },
+            CollectionOrdering.Matching);
     }
 
     [Test]

@@ -121,10 +121,12 @@ using var result = pending.Result;
 var value = result.AsString();
 ```
 
-- `Evaluate` sends the source with `EVAL` or `EVAL_RO`, so it never needs a `NOSCRIPT` retry, even after a queued flush.
+- In a transaction, `Evaluate` always sends the source with `EVAL` or `EVAL_RO`. Inside `MULTI`/`EXEC`, a `NOSCRIPT` would fail that command while the rest of the transaction commits.
+- In a batch, `Evaluate` sends the source the first time a connection runs a script. After that, the batch sends only the SHA1 digest with `EVALSHA` or `EVALSHA_RO`, so a large script is not resent in every pipeline. A batch always sends the source while it waits in the reconnect backlog, retries as a whole, or runs with `RespireOptions.CircuitBreaker` set.
+- When Redis no longer has a batch script (after `SCRIPT FLUSH`, a restart, or script eviction), the batch resends it with the source. `NOSCRIPT` means the script did not run, so it still runs exactly once, but it runs after the commands queued behind it in the batch. If later commands in a batch must see a script's effects even after a flush, use a transaction or a [Redis Function](#call-a-redis-function).
 - Disposing a deferred result invalidates its nested views.
 - A queued `Load`, `Exists`, or `Flush` runs only on the execution node. In a Cluster batch, keyless cache commands can run on a different node from a keyed script. Use the immediate methods to reach every primary.
-- Batches and transactions never resend an individual script. An unwatched standalone or Sentinel transaction can replay as a whole when every member's retry category permits it.
+- Batches and transactions never retry an individual script after it may have run. An unwatched standalone or Sentinel transaction can replay as a whole when every member's retry category permits it.
 - Read-only scripts and script cache management preserve cached data. A queued writable script evicts its declared keys when it opts into key-level invalidation. Other writable scripts clear the local cache.
 
 ## Call a Redis Function
