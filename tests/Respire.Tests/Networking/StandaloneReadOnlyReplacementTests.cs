@@ -303,6 +303,45 @@ public class StandaloneReadOnlyReplacementTests
         await Assert.That(evaluations[1]).IsNotEqualTo(0);
     }
 
+    [Test]
+    public async Task StandaloneReadOnlyTransactionRetryWritesThroughTheReplacementSocket()
+    {
+        await using var server = new FakeRespServer(16, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (connection, command) => command switch
+            {
+                "SET key value" => connection == 0 ? ReadOnlyError : "+QUEUED\r\n"u8.ToArray(),
+                "EXEC" => connection == 0
+                    ? "-EXECABORT Transaction discarded because of previous errors.\r\n"u8.ToArray()
+                    : "*1\r\n+OK\r\n"u8.ToArray(),
+                "ROLE" => RoleReply(connection == 0 ? "slave" : "master"),
+                _ => null,
+            },
+        };
+        // Unwatched transaction retries would exhaust on the demoted socket unless they wait for its replacement.
+        server.DelayCommand("ROLE", 300);
+#pragma warning disable RESP010 // Test-owned client isolates the scripted failover and retry policy for this scenario.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            RetryPolicy = new() { InitialBackoff = TimeSpan.Zero, MaxCommandRetryCategory = RespireCommandRetryCategory.WriteLastWins },
+        });
+#pragma warning restore RESP010
+
+        await using var transaction = client.CreateTransaction();
+        var written = transaction.Set("key", "value");
+        await transaction.CommitAsync();
+        await Assert.That(written.Result).IsTrue();
+
+        var sets = server.ReceivedCommands.Zip(server.ReceivedConnectionIds)
+            .Where(entry => entry.First == "SET key value").Select(entry => entry.Second).ToArray();
+        await Assert.That(sets.Length).IsEqualTo(2);
+        await Assert.That(sets[0]).IsEqualTo(0);
+        await Assert.That(sets[1]).IsNotEqualTo(0);
+    }
+
     private static async Task WriteRejectedAsync(RespireConnection connection)
     {
         using var reply = await connection.SendAsync(new RawCommand(SetFrame));

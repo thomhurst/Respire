@@ -785,6 +785,13 @@ public sealed partial class RespireClient
             RejectOpenCircuit(token);
         }
 
+        // The failed unit's reply is not visible here. A pending replacement exists only after a
+        // READONLY reply, so wait for it before the resend selects a socket that reaches the demoted primary.
+        if (multiplexer.ReadOnlyReplacement is { IsCompleted: false } replacement)
+        {
+            await replacement.WaitAsync(token).ConfigureAwait(false);
+        }
+
         return await multiplexer.GetHealthyConnectionAsync(token).ConfigureAwait(false);
     }
 
