@@ -335,7 +335,7 @@ public sealed partial class RespireClient
         TState state, ResponseConverter<TState, TResult> converter, RespireTelemetry.ErrorObservation observation)
         where TCommand : struct, IRespCommand
         => ConvertObservedResponseAsync(operation, command, cancellationToken, state, converter, false,
-            _readFrom != RespireReadFrom.Primary && command.ReadKind == ReadCommandKind.CursorRead ? affinity : null, observation);
+            PinsCursorPages(in command) ? affinity : null, observation);
 
     internal ValueTask<TResult> ConvertBlockingResponseAsync<TCommand, TState, TResult>(
         string operation, TCommand command, CancellationToken cancellationToken,
