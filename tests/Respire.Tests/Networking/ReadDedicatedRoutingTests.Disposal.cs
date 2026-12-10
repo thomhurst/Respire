@@ -101,6 +101,9 @@ public partial class ReadDedicatedRoutingTests
             }
 
             logger.Arm();
+            // A loaded runner can log this timing warning while the pool closes the replica's
+            // connection. Log it on every run to prove it cannot abort cleanup before the gate.
+            logger.ConnectionContinuationDeliveryBlocked("127.0.0.1", replica.Port, 20);
             Begin("waiting for cleanup to reach the paused logger");
             // Run the first disposal step separately to make retirement's cleanup start before
             // the router takes its ownership snapshot. No task scheduling race is required.
@@ -302,10 +305,16 @@ public partial class ReadDedicatedRoutingTests
                 Warnings.Enqueue($"{formatter(state, exception)} {exception}");
             }
 
-            if (fail && logLevel == LogLevel.Warning)
+            // Only cleanup warnings receive the injected failure. Reply delivery warnings
+            // depend on runner timing, and throwing one aborts connection disposal before
+            // it logs the disconnect that the gate waits for.
+            if (fail && logLevel == LogLevel.Warning && !IsTimingWarning(eventId))
             {
                 throw Failure;
             }
         }
+
+        private static bool IsTimingWarning(EventId eventId)
+            => eventId.Name is "ConnectionContinuationDeliveryBlocked" or "ConnectionQueuedDeliveryDelayed";
     }
 }
