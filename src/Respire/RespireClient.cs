@@ -3246,10 +3246,11 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         {
             // ASKING and CLIENT CACHING each apply only to the next command, and either one
             // clears the other's flag. An ASK resend therefore sends only ASKING. The cluster
-            // redirect owner fences an OPTIN read so its untracked reply is never cached.
-            return ClusterRouter.SendAskingAsync(
-                connection, in command, cancellationToken, operation, commandDeadline,
-                preferredZone: preferredZone, observation: observation, pinToConnection: pinToConnection);
+            // redirect owner fences an OPTIN read so its untracked reply is never cached. The read's
+            // error reply is returned, so the owner can follow a further MOVED or ASK.
+            return ClusterRouter.SendAskingReplyAsync(
+                connection, in command, cancellationToken, operation, preferredZone, observation,
+                pinToConnection, commandDeadline);
         }
 
         if (!sendCaching)

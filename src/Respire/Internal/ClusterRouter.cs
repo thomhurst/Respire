@@ -1775,6 +1775,30 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         return reply;
     }
 
+    /// <summary>
+    /// Sends <c>ASKING</c> and a command, returning the command's error reply instead of throwing,
+    /// so a redirect owner can follow a further <c>MOVED</c> or <c>ASK</c> from the target.
+    /// </summary>
+    internal static ValueTask<Respire.Protocol.RespValue> SendAskingReplyAsync<TCommand>(
+        RespireConnection connection,
+        in TCommand command,
+        CancellationToken cancellationToken,
+        string commandName = "(command)", string? preferredZone = null,
+        RespireTelemetry.ErrorObservation observation = default,
+        bool pinToConnection = false, CommandDeadline commandDeadline = default)
+        where TCommand : struct, Respire.Protocol.IRespCommand
+    {
+        if (command is StreamedSetCommand)
+        {
+            return SendAskingAsync(connection, in command, cancellationToken, commandName,
+                commandDeadline, pinToConnection: pinToConnection, observation: observation);
+        }
+
+        return connection.SendValidatedPrefixedAsync(
+            in Asking, in command, cancellationToken, commandName, preferredZone, pinToConnection,
+            commandDeadline, observation);
+    }
+
     internal static ValueTask<Stream?> SendAskingBulkStreamAsync<TCommand>(
         RespireConnection connection,
         in TCommand command,
