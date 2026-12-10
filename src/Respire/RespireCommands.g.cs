@@ -809,7 +809,7 @@ public static class RespireCommands
 
         /// <summary><c>BLESS SCAN</c>.</summary>
         [RespireCommandCatalogName("BLESS SCAN")]
-        public static readonly RespireCommand BLESS_SCAN = new("BLESS SCAN", RespireCommandSource.Redis, RespireCacheMutation.ReadOnly, retryCategory: RespireCommandRetryCategory.ReadOnly);
+        public static readonly RespireCommand BLESS_SCAN = new("BLESS SCAN", RespireCommandSource.Redis, RespireCacheMutation.ReadOnly, retryCategory: RespireCommandRetryCategory.Never);
 
         /// <summary><c>BLESS SET</c>.</summary>
         [RespireCommandCatalogName("BLESS SET")]
@@ -4212,7 +4212,7 @@ internal static class CommandRetryCategoryMetadata
             ["BLESS"] = RespireCommandRetryCategory.Never,
             ["BLESS CLEAR"] = RespireCommandRetryCategory.WriteAccumulating,
             ["BLESS GET"] = RespireCommandRetryCategory.ReadOnly,
-            ["BLESS SCAN"] = RespireCommandRetryCategory.ReadOnly,
+            ["BLESS SCAN"] = RespireCommandRetryCategory.Never,
             ["BLESS SET"] = RespireCommandRetryCategory.WriteAccumulating,
             ["BLMOVE"] = RespireCommandRetryCategory.WriteAccumulating,
             ["BLMOVEM"] = RespireCommandRetryCategory.Never,

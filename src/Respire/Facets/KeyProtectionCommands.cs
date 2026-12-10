@@ -302,7 +302,9 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
     /// <summary>
     /// One standalone BLESS SCAN page. Its cursor (argument 0) is server-issued, so a continuation is never
     /// retried or rerouted to another server, such as a primary promoted by failover. The catalog cannot mark
-    /// the command as a cursor read, because that would also make it eligible for replica reads.
+    /// the command as a cursor read, because that would also make it eligible for replica reads, so the catalog
+    /// descriptor stays <see cref="RespireCommandRetryCategory.Never"/> and only this page command, which knows
+    /// its cursor position, is a <see cref="RespireCommandRetryCategory.ReadOnly"/> retry.
     /// </summary>
     internal readonly struct ScanProtectedPageCommand(RespireValue[] arguments) : IRespCommand
     {
@@ -312,7 +314,7 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
 
         public int CursorArgumentIndex => 0;
 
-        public RespireCommandRetryCategory RetryCategory => _command.RetryCategory;
+        public RespireCommandRetryCategory RetryCategory => RespireCommandRetryCategory.ReadOnly;
 
         public int GetWriteSizeHint() => _command.GetWriteSizeHint();
 

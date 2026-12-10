@@ -231,6 +231,41 @@ public class KeyProtectionCommandTests
         await Assert.That(keys).IsEquivalentTo(["one"], TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 
+    [Test]
+    public async Task BlessScanDescriptor_NeverRetriesAContinuationCursor()
+    {
+        var continuations = 0;
+        await using var server = new FakeRespServer(32, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "CLIENT ID" => ":1\r\n"u8.ToArray(),
+                "BLESS SCAN 17 NO-EVICT" => Interlocked.Increment(ref continuations) == 1
+                    ? "-TRYAGAIN busy\r\n"u8.ToArray() : "*2\r\n$1\r\n0\r\n*0\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+#pragma warning disable RESP010 // Test-owned client isolates the retry policy and the scripted transient failure.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            ThreadPoolMonitoring = false,
+            CommandTimeout = TimeSpan.FromSeconds(3),
+            RetryPolicy = new() { InitialBackoff = TimeSpan.Zero },
+        });
+#pragma warning restore RESP010
+
+        await Assert.That(RespireCommands.Key.BLESS_SCAN.RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
+        await Assert.That(async () =>
+        {
+            using var reply = await client.ExecuteAsync(RespireCommands.Key.BLESS_SCAN, ["17", "NO-EVICT"]);
+        }).Throws<RespireServerException>();
+
+        await Assert.That(continuations).IsEqualTo(1);
+    }
+
     private static async Task AssertCommands(IReadOnlyList<string> actual, params string[] expected)
     {
         await Assert.That(actual.Count).IsEqualTo(expected.Length);

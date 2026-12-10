@@ -45,9 +45,11 @@ and [Dragonfly 2.0.0 Cluster guide](https://github.com/dragonflydb/dragonfly/blo
   `SPEXPIREAT`, `SPERSIST`) and sorted-set moves (`ZMOVE`, `ZMOVEMEMBER`, `BZMOVE`) are
   `WriteAccumulating`, like `SADD`, `EXPIRE` and `LMOVE`. `BLESS SET` and `BLESS CLEAR` are also
   `WriteAccumulating`: like `SADD`, a repeated call can report 0 after the first call changed the flag.
-  `BLESS GET` and `BLESS SCAN` read only key protection flags, so their cache effect is read-only and
-  their retry category is `ReadOnly`; their core JSON omits `READONLY`, so every `BLESS` command stays
-  primary-only. `BITCONVERT` and `BITROAROP` are internal replication commands that clients cannot
+  `BLESS GET` and `BLESS SCAN` read only key protection flags, so their cache effect is read-only.
+  `BLESS GET` is a `ReadOnly` retry. The `BLESS SCAN` descriptor stays `Never`: it is primary-only, so it
+  carries no cursor position, and a retry could replay a continuation cursor on another server. The typed
+  `ScanProtectedAsync` page knows its cursor and retries only a fresh page. Their core JSON omits
+  `READONLY`, so every `BLESS` command stays primary-only. `BITCONVERT` and `BITROAROP` are internal replication commands that clients cannot
   call; they stay fail-closed.
 
 ## Metadata rules
