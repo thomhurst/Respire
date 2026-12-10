@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Respire;
 
 /// <summary>Process-wide command trace selection, independent of metric selection.</summary>
@@ -16,30 +18,61 @@ public sealed class RespireTracingOptions
     {
         get; init;
     }
+
+    /// <summary>
+    /// Adds application tags to a recorded command span. Receives the span and the command name
+    /// that <see cref="CommandFilter"/> sees, or the pipeline or transaction span name. Null adds nothing.
+    /// </summary>
+    /// <remarks>
+    /// Called synchronously once per span, when the span starts and after Respire sets its own tags,
+    /// only when a listener records the span (<see cref="Activity.IsAllDataRequested"/>). It runs on
+    /// the caller's execution context, so ambient values such as <see cref="AsyncLocal{T}"/> are
+    /// visible. Respire never supplies keys or values. The callback must be thread-safe, fast and
+    /// nonblocking, and must not stop or dispose the span. Exceptions are ignored and do not affect
+    /// the span, command execution or metrics. Tags added here are not visible to samplers.
+    /// </remarks>
+    public Action<Activity, string>? Enrich
+    {
+        get; init;
+    }
 }
 
-/// <summary>Selects command traces for every Respire client in the process.</summary>
+/// <summary>Selects and enriches command traces for every Respire client in the process.</summary>
 /// <remarks>
 /// Configure once at startup when possible. Configuration replacement is atomic and the last
-/// writer wins. Selection is evaluated when a span would start; existing spans are unaffected.
-/// The delegate is retained, so any state it captures remains the caller's responsibility.
-/// This does not select maintenance spans or the separate Respire.Streaming activity source.
+/// writer wins. Selection and enrichment are evaluated when a span starts; existing spans are
+/// unaffected. The delegates are retained, so any state they capture remains the caller's
+/// responsibility. This does not select or enrich maintenance spans or the separate
+/// Respire.Streaming activity source.
 /// </remarks>
 public static class RespireTracing
 {
-    private static Func<string, bool>? _commandFilter;
+    private static RespireTracingOptions _options = new();
 
-    /// <summary>Returns a configuration copy containing the current predicate.</summary>
-    public static RespireTracingOptions Configuration => new() { CommandFilter = CommandFilter };
+    /// <summary>Returns a configuration copy containing the current delegates.</summary>
+    public static RespireTracingOptions Configuration
+    {
+        get
+        {
+            var options = Current;
+            return new() { CommandFilter = options.CommandFilter, Enrich = options.Enrich };
+        }
+    }
 
-    /// <summary>Atomically replaces process-wide command trace selection.</summary>
+    /// <summary>Atomically replaces process-wide command trace selection and enrichment.</summary>
     public static void Configure(RespireTracingOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        Volatile.Write(ref _commandFilter, options.CommandFilter);
+        Volatile.Write(ref _options, new RespireTracingOptions
+        {
+            CommandFilter = options.CommandFilter,
+            Enrich = options.Enrich,
+        });
     }
 
-    internal static Func<string, bool>? CommandFilter => Volatile.Read(ref _commandFilter);
+    private static RespireTracingOptions Current => Volatile.Read(ref _options);
+
+    internal static Func<string, bool>? CommandFilter => Current.CommandFilter;
 
     internal static bool IncludesCommand(Func<string, bool>? filter, string operation)
     {
@@ -53,5 +86,27 @@ public static class RespireTracing
             return filter(operation);
         }
         catch (Exception) { return false; } // Diagnostics must not change command outcomes.
+    }
+
+    /// <summary>Runs the configured enrichment for a span that a listener records.</summary>
+    internal static void EnrichCommand(Activity activity, string operation)
+    {
+        if (!activity.IsAllDataRequested)
+        {
+            return;
+        }
+
+        var enrich = Current.Enrich;
+
+        if (enrich is null)
+        {
+            return;
+        }
+
+        try
+        {
+            enrich(activity, operation);
+        }
+        catch (Exception) { } // Diagnostics must not change command outcomes.
     }
 }

@@ -847,6 +847,11 @@ internal static partial class RespireTelemetry
             activity = Source.StartActivity(
                 activityName, ActivityKind.Client, default(ActivityContext), tags: tags,
                 startTime: started == 0 ? default : DateTimeOffset.UtcNow - Stopwatch.GetElapsedTime(started));
+
+            if (activity is not null)
+            {
+                RespireTracing.EnrichCommand(activity, operation);
+            }
         }
 
         if (metricEnabled && started == 0)
