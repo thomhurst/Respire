@@ -870,17 +870,22 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         // expired, so a copy already flushed to the server cannot delete anything written after
         // the caller saw the failure. A mocked/decorated client gets the same lease invariant
         // through public client APIs; its token-less lease revocation is bounded by expiry.
-        if (_wireClient is { } wire)
+        // A client that switches between members per call (a failover group) is pinned to one
+        // member for the whole removal: a lease placed on one server and revoked on another
+        // would report revocation while the first server's lease and delete stay live.
+        var client = _client is IRespireMemberPinning pinning ? pinning.PinMember() : _client;
+
+        if (client is RespireClient wire)
         {
             await wire.UnlinkGuardedAsync(key, token, observation).ConfigureAwait(false);
         }
         else
         {
-            await UnlinkWrappedGuardedAsync(key, token, observation).ConfigureAwait(false);
+            await UnlinkWrappedGuardedAsync(client, key, token, observation).ConfigureAwait(false);
         }
     }
 
-    private async Task UnlinkWrappedGuardedAsync(string key, CancellationToken cancellationToken,
+    private async Task UnlinkWrappedGuardedAsync(IRespireClient client, string key, CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation)
     {
         using var timeoutSource = CommandTimeoutCancellation.Create(
@@ -891,7 +896,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
         try
         {
-            await UnlinkWrappedLeasedAsync(key, timeoutSource.Token, errors).ConfigureAwait(false);
+            await UnlinkWrappedLeasedAsync(client, key, timeoutSource.Token, errors).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -908,21 +913,21 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         finally { errors.CompleteForeground(observation, failure); }
     }
 
-    private async Task UnlinkWrappedLeasedAsync(string key, CancellationToken cancellationToken,
+    private async Task UnlinkWrappedLeasedAsync(IRespireClient client, string key, CancellationToken cancellationToken,
         CorrectionErrors errors)
     {
         var leaseTtl = WrappedRemovalMinimumLeaseTtl;
 
         while (true)
         {
-            var effectiveKey = _client.ResolveKey(key);
+            var effectiveKey = client.ResolveKey(key);
             var lease = RespireClient.CreateClusterRemovalLeaseKey(effectiveKey.ClusterSlot);
 
             // If this wait is abandoned, only an unused expiring lease can land late; the
             // deletion script is not sent until placement is confirmed.
             var placementStart = Stopwatch.GetTimestamp();
             await ExecuteWrappedCommandAsync(
-                    (Client: _client, Lease: lease, Ttl: leaseTtl, Token: cancellationToken), errors,
+                    (Client: client, Lease: lease, Ttl: leaseTtl, Token: cancellationToken), errors,
                     static state => state.Client.SetAsync(state.Lease, (RespireValue)1, state.Ttl,
                         cancellationToken: state.Token))
                 .AsTask()
@@ -950,7 +955,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
             try
             {
                 removal = ExecuteWrappedCommandAsync(
-                        (Client: _client, Key: key, Lease: lease, Token: cancellationToken), errors,
+                        (Client: client, Key: key, Lease: lease, Token: cancellationToken), errors,
                         static state => state.Client.Scripts.ExecuteLeaseAsync(
                             RespireClient.LeasedUnlinkScript, [state.Key, state.Lease],
                             cancellationToken: state.Token))
@@ -973,7 +978,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                     _ = ObserveWrappedRemovalAsync(removal);
                 }
 
-                await MakeWrappedRemovalHarmlessAsync(lease, leaseStart, leaseTtl, errors).ConfigureAwait(false);
+                await MakeWrappedRemovalHarmlessAsync(client, lease, leaseStart, leaseTtl, errors).ConfigureAwait(false);
                 throw;
             }
         }
@@ -994,6 +999,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     }
 
     private async Task MakeWrappedRemovalHarmlessAsync(
+        IRespireClient client,
         RespireKey lease,
         long leaseStart,
         TimeSpan leaseTtl,
@@ -1007,7 +1013,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
             try
             {
-                revoke = ExecuteWrappedCommandAsync((Client: _client, Lease: lease), errors,
+                revoke = ExecuteWrappedCommandAsync((Client: client, Lease: lease), errors,
                     static state => state.Client.Keys.UnlinkAsync(state.Lease)).AsTask();
                 await revoke.WaitAsync(remaining).ConfigureAwait(false);
                 return;

@@ -11,7 +11,8 @@ namespace Respire;
 /// Every member is resolved when an operation starts, so an operation never moves between members.
 /// A view is created once per member and reused until the group switches.
 /// </remarks>
-internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBacklogPolicyClient, IRespireNameResolver
+internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBacklogPolicyClient, IRespireNameResolver,
+    IRespireMemberPinning
 {
     private readonly RespireFailoverGroup _group;
     private readonly Func<IRespireClient, IRespireClient>? _view;
@@ -381,6 +382,9 @@ internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBackl
 
     /// <inheritdoc/>
     public RespireChannel ResolveChannel(RespireChannel channel) => RespireNameResolution.ResolveChannel(Current, channel);
+
+    /// <inheritdoc/>
+    IRespireClient IRespireMemberPinning.PinMember() => Current;
 
     // Each member builds its view later, so copy a binary prefix now: the caller may reuse its buffer.
     private static RespireKey Snapshot(RespireKey prefix)

@@ -32,7 +32,7 @@
     {
       "Name": "distributed-cache-wrapped-removal",
       "Role": "borrower",
-      "Member": "Respire.Caching.RespireDistributedCache.UnlinkWrappedGuardedAsync(string,CancellationToken,RespireTelemetry.ErrorObservation):Task",
+      "Member": "Respire.Caching.RespireDistributedCache.UnlinkWrappedGuardedAsync(IRespireClient,string,CancellationToken,RespireTelemetry.ErrorObservation):Task",
       "Owner": "Respire.Caching.RespireDistributedCache.RemoveAsync(string,CancellationToken):Task",
       "Contract": "Placement, deletion and revocation borrow an independent operation owner through async decorators. Copy retries after cleanup; retain ownership for abandoned commands and report swallowed or late failures internally. Only the cache caller publishes the propagated final failure."
     },
