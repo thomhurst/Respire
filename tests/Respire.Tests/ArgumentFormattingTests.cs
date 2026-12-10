@@ -34,6 +34,29 @@ public class ArgumentFormattingTests
     ];
 
     [Test]
+    public async Task TwoSegmentEncodingMatchesEncodingTheJoinedText()
+    {
+        // Keep the cases in the body: unpaired surrogates in test arguments would end up in test names.
+        (string First, string Second)[] cases =
+        [
+            ("", ""), ("", "tail"), ("head", ""), ("head", "tail"), ("£", "😀"),
+            ("a\uD83D", "\uDE00b"), ("\uD83D", "\uDE00"), ("a\uD83D", "b"), ("a", "\uDE00b"),
+            ("a\uD83D", ""), ("", "\uDE00b"), ("\uDC00", "\uD800"),
+        ];
+        var destination = new byte[64];
+
+        foreach (var (first, second) in cases)
+        {
+            var expected = Encoding.UTF8.GetBytes(first + second);
+
+            await Assert.That(ArgumentFormatting.TryEncode(first, second, destination, out var written)).IsTrue();
+            await Assert.That(destination.AsSpan(0, written).SequenceEqual(expected)).IsTrue();
+            var tooShort = new byte[Math.Max(expected.Length - 1, 0)];
+            await Assert.That(ArgumentFormatting.TryEncode(first, second, tooShort, out _)).IsEqualTo(expected.Length == 0);
+        }
+    }
+
+    [Test]
     public async Task FormattingMatchesToStringForEveryRepresentation()
     {
         foreach (var key in Keys())

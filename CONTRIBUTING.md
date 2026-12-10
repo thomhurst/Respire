@@ -123,6 +123,40 @@ it does not measure an individual generator's managed heap. Run
 `pwsh scripts/Test-FocusedTests.ps1` to check selection, retained infrastructure,
 output isolation, and rejection of invalid/CI invocations.
 
+## Mutation testing
+
+[Mutato](https://mutato.dev) plants small bugs in `src/Respire` and reports the ones no
+test in `tests/Respire.Tests` notices. `.mutato/config.json` holds the project pair, the
+framework and the test classes Mutato cannot run. Install it once (it needs the .NET 10 SDK):
+
+```bash
+dotnet tool install -g dotnet-mutato
+```
+
+Scope every run. The whole library against the whole suite takes hours, and the
+networking tests use loopback sockets and timed waits that make verdicts noisy. Pair a
+narrow mutation scope with the unit tests for that code:
+
+```bash
+mutato --filter Respire.Protocol --test-class 'Respire.Tests.Protocol.*'
+mutato --files '**/Internal/ByteGlob.cs' --test-class ByteGlobTests
+mutato run --detach    # in the background: only the changes against origin/main
+```
+
+Reports land in `.mutato/reports/`, and detached runs in `.mutato/runs/`; both are
+ignored by git. `mutato survivors` and `mutato mutant <handle>` read a detached run's
+results.
+
+Treat a survivor as a question, not an order. Most survivors in this codebase are
+equivalent: a returned pool buffer, a stackalloc threshold, or a fast path that falls back
+to a slower one with the same answer. Write a test when the mutant changes behaviour a
+caller can see, such as accepting malformed RESP, mis-hashing a cluster key, or
+mis-encoding text.
+
+Keep unpaired surrogates out of test arguments. Mutato's coverage pass crashes on a test
+whose display name contains one, so put such cases in a loop in the test body. The
+classes listed in `exclude-test-classes` predate this rule.
+
 ## Validate the package
 
 Every shipping project enables the SDK's
