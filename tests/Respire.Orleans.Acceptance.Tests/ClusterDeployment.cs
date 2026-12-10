@@ -105,12 +105,7 @@ internal sealed class ClusterDeployment(IContainer container, int[] ports) : IAs
                 await deployment.Command(node, "REPLICATE", deployment.Ids[node - 3]);
             }
 
-            for (var node = 0; node < 6; node++)
-            {
-                var current = node;
-                await Until(async () => ((string)(await deployment.Command(current, "INFO"))!)
-                    .Contains("cluster_state:ok", StringComparison.Ordinal), deadline.Token);
-            }
+            await deployment.WaitForConvergence([0, 1, 2], deadline.Token);
 
             for (var node = 3; node < 6; node++)
             {
@@ -154,6 +149,37 @@ internal sealed class ClusterDeployment(IContainer container, int[] ports) : IAs
                 await Command(node, "SETSLOT", slot, "NODE", Ids[target]);
             }
         }
+    }
+
+    /// <summary>
+    /// Waits until every node reports <c>cluster_state:ok</c> and sees each of <paramref name="primaries"/> as a primary that owns slots.
+    /// </summary>
+    public async Task WaitForConvergence(int[] primaries, CancellationToken token)
+    {
+        for (var node = 0; node < 6; node++)
+        {
+            var current = node;
+            await Until(async () => ((string)(await Command(current, "INFO"))!)
+                .Contains("cluster_state:ok", StringComparison.Ordinal), token);
+            await Until(async () => OwnsSlotsAsPrimary((string)(await Command(current, "NODES"))!, primaries), token);
+        }
+    }
+
+    private bool OwnsSlotsAsPrimary(string nodes, int[] primaries)
+    {
+        // RESP3 returns CLUSTER NODES as verbatim text, which keeps its "txt:" format prefix.
+        var lines = (nodes.StartsWith("txt:", StringComparison.Ordinal) ? nodes[4..] : nodes)
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        return primaries.All(primary => lines.Any(line =>
+        {
+            // CLUSTER NODES fields: id, address, flags, primary id, ping, pong, epoch, link state, then slot ranges.
+            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+            return fields.Length > 8
+                && fields[0] == Ids[primary]
+                && fields[2].Split(',').Contains("master", StringComparer.Ordinal);
+        }));
     }
 
     public static async Task Until(Func<Task<bool>> condition, CancellationToken token)

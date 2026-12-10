@@ -123,6 +123,8 @@ public partial class SiloScenarios
             await ClusterDeployment.Until(async () => ((string)(await redis.Control(node).ExecuteAsync("ROLE"))[0]!) == "master", deadline.Token);
         }
 
+        // ROLE flips before peers agree on the new owners; writing earlier can hit CLUSTERDOWN.
+        await redis.WaitForConvergence([3, 4, 5], deadline.Token);
         await grain.SetValue(43);
         Assert.Equal(activation, await grain.GetActivation());
         var reader = silo.Host.Services.GetRequiredService<ReminderDeliveries>().Received.Reader;
