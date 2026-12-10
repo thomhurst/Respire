@@ -291,7 +291,7 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 115
+# Count: Respire.Networking.RespireConnection | 118
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
@@ -306,6 +306,8 @@ Respire.Networking.RespireConnection | event MovingNotification : Action<Respire
 Respire.Networking.RespireConnection | event PendingCommandsFailing : Action?
 Respire.Networking.RespireConnection | field LastQueuedMovingSequence : long
 Respire.Networking.RespireConnection | field LibraryVersion : string
+# Batch script digest cache: production batch dispatch records and queries per-socket known scripts; no test inspection state.
+Respire.Networking.RespireConnection | field MaxKnownScripts : int
 Respire.Networking.RespireConnection | field MovingPublicationGeneration : long
 Respire.Networking.RespireConnection | field StreamChunkSize : int
 Respire.Networking.RespireConnection | interface IBatchCommand()
@@ -334,6 +336,9 @@ Respire.Networking.RespireConnection | method HasStalledBulkStream(TimeSpan) : b
 # Designated test-inspection factory. New inspection access belongs in its nested view.
 Respire.Networking.RespireConnection | method InspectForTests() : TestInspection
 Respire.Networking.RespireConnection | method IsDeadlineCancellation(OperationCanceledException, CancellationToken, CancellationToken) : bool
+# Batch script digest cache: production batch dispatch records and queries per-socket known scripts; no test inspection state.
+Respire.Networking.RespireConnection | method IsScriptKnown(string) : bool
+Respire.Networking.RespireConnection | method MarkScriptKnown(string) : void
 # Operational cleanup consumes the supplied abandoned reply; it does not expose connection inspection state.
 Respire.Networking.RespireConnection | method ObserveStreamedSetResponseAsync(PendingResponseSource) : ValueTask
 Respire.Networking.RespireConnection | method RecordConnectionHandoff() : void

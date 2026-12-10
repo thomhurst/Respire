@@ -62,4 +62,47 @@ public class ScriptCacheIntegrationTests
         loaded.Result.Should().Be(script.Sha1);
         present.Result.Should().Equal(true);
     }
+
+    [Test]
+    public async Task BatchDigestReloadsScriptAfterFlush()
+    {
+        // SCRIPT FLUSH is server-wide, so this test must not use the shared Redis fixture.
+        await using var server = await ContainerStartRetry.StartRedisAsync(() => new RedisBuilder("redis:7.4.11-alpine").Build(), 6379);
+        await using var client = await RespireClient.ConnectAsync(
+            RespireOptions.Parse($"redis://{server.Hostname}:{server.GetMappedPublicPort(6379)}?connections=1") with
+            {
+                BatchScriptDigests = true,
+            });
+        var script = RespireScript.Create("return redis.call('INCR', KEYS[1])");
+
+        for (var round = 1; round <= 3; round++)
+        {
+            if (round == 3)
+            {
+                await client.Scripts.FlushAsync();
+            }
+
+            using var batch = client.CreateBatch();
+            var first = batch.Scripts.Evaluate(script, ["counter"]);
+            var second = batch.Scripts.Evaluate(script, ["counter"]);
+            var read = batch.Strings.GetString("counter");
+            await batch.ExecuteAsync();
+
+            using (var result = first.Result)
+            {
+                result.AsInteger().Should().Be((round * 2) - 1);
+            }
+
+            using (var result = second.Result)
+            {
+                result.AsInteger().Should().Be(round * 2);
+            }
+
+            // After the flush both digests miss, GET runs, then the scripts rerun from source in queue order.
+            var expectedRead = round == 3 ? 4 : round * 2;
+            read.Result.Should().Be(expectedRead.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
+        (await client.Scripts.ExistsAsync(script.Sha1)).Should().Equal(true);
+    }
 }

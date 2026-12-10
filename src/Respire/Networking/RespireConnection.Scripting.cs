@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Internal;
@@ -7,6 +8,37 @@ namespace Respire.Networking;
 
 internal sealed partial class RespireConnection
 {
+    // Bounds memory for applications that generate many distinct scripts. Untracked scripts keep using EVAL.
+    internal const int MaxKnownScripts = 1024;
+
+    // Digests this socket has sent with their full source. Redis can still drop a script later
+    // (SCRIPT FLUSH, restart, eviction), so a known digest is a hint and EVALSHA keeps a NOSCRIPT fallback.
+    private ConcurrentDictionary<string, byte>? _knownScripts;
+    private int _knownScriptCount;
+
+    internal bool IsScriptKnown(string sha1) => _knownScripts?.ContainsKey(sha1) == true;
+
+    internal void MarkScriptKnown(string sha1)
+    {
+        var known = _knownScripts;
+
+        if (known is null)
+        {
+            known = new ConcurrentDictionary<string, byte>(StringComparer.Ordinal);
+            known = Interlocked.CompareExchange(ref _knownScripts, known, null) ?? known;
+        }
+
+        if (Volatile.Read(ref _knownScriptCount) >= MaxKnownScripts)
+        {
+            return;
+        }
+
+        if (known.TryAdd(sha1, 0))
+        {
+            Interlocked.Increment(ref _knownScriptCount);
+        }
+    }
+
     private ValueTask<RespValue> ObserveScriptingReply<TCommand>(ValueTask<RespValue> reply, in TCommand command, string? commandName,
         CancellationToken cancellationToken, CommandDeadline deadline)
         where TCommand : struct, IRespCommand

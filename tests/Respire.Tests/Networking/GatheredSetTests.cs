@@ -324,7 +324,9 @@ public sealed class GatheredSetTests
             ThreadPoolMonitoring = false,
             Endpoints = [new("127.0.0.1", server.Port)],
             CommandTimeout = boundary == "deadline" ? TimeSpan.FromMilliseconds(500) : null,
-            ConnectionIdleReadTimeout = receiveOnly ? TimeSpan.FromMilliseconds(200) : null,
+            // Once the parked write finishes, the watchdog bounds how long the peer takes to parse the
+            // 5 MiB frame and reply. 200 ms disconnected the client on saturated CI runners.
+            ConnectionIdleReadTimeout = receiveOnly ? TimeSpan.FromSeconds(1) : null,
             GatheredWriteStallTimeout = receiveOnly ? Timeout.InfiniteTimeSpan : null,
         });
 #pragma warning restore RESP010
@@ -365,7 +367,7 @@ public sealed class GatheredSetTests
             if (receiveOnly)
             {
                 // Explicitly disabling write bounds must survive multiple receive intervals.
-                await Task.Delay(600, guard.Token);
+                await Task.Delay(3000, guard.Token);
                 await Assert.That(connection.IsConnected).IsTrue();
                 await Assert.That(ReadBorrowedWatch(connection).Timestamp).IsEqualTo(0);
             }
@@ -389,7 +391,7 @@ public sealed class GatheredSetTests
             // Public cancellation waits for the write lease, not the cancelled reply's FIFO slot.
             // CommandsSeen is published before the fake peer sends that reply. Yield until the
             // client drains it so inspecting 5 MiB cannot compete with the peer/receiver while
-            // the receive-only scenario's 200 ms response deadline is still running.
+            // the receive-only scenario's 1 s idle-read watchdog is still running.
             while (connection.InspectForTests().Inflight.Count != 0 && connection.IsConnected)
             {
                 await Task.Delay(1, guard.Token);

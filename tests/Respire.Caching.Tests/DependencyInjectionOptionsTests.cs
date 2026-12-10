@@ -235,6 +235,7 @@ public class DependencyInjectionOptionsTests
             ["IncludeCrossSlotKeyContext"] = "true",
             ["EnableReplicaRedirects"] = "true",
             ["SplitCrossSlotCommands"] = "true",
+            ["BatchScriptDigests"] = "true",
             ["SentinelPrimaryName"] = "primary",
             ["Username"] = "user",
             ["Password"] = "password",

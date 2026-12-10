@@ -121,10 +121,12 @@ using var result = pending.Result;
 var value = result.AsString();
 ```
 
-- `Evaluate` sends the source with `EVAL` or `EVAL_RO`, so it never needs a `NOSCRIPT` retry, even after a queued flush.
+- By default, `Evaluate` in a batch or transaction sends the source with `EVAL` or `EVAL_RO`, so queued scripts always run in queue order and never need a `NOSCRIPT` retry, even after a queued flush.
+- Set `RespireOptions.BatchScriptDigests = true` to stop resending a large script in every batch. A plain batch then sends the source the first time a connection runs a script, and after that only the SHA1 digest with `EVALSHA` or `EVALSHA_RO`. A batch still sends the source while it waits in the reconnect backlog or retries as a whole, and a standalone batch still sends it when `RespireOptions.CircuitBreaker` is set. Transactions always send the source: inside `MULTI`/`EXEC`, a `NOSCRIPT` would fail that command while the rest of the transaction commits.
+- With `BatchScriptDigests` on, when Redis no longer has a batch script (after `SCRIPT FLUSH`, a restart, or script eviction), the batch resends it with the source. `NOSCRIPT` means the script did not run, so it still runs exactly once, but it runs after the commands queued behind it in the batch. Turn it on only when later commands in a batch do not depend on a script's effects; otherwise keep the default, or use a transaction or a [Redis Function](#call-a-redis-function).
 - Disposing a deferred result invalidates its nested views.
 - A queued `Load`, `Exists`, or `Flush` runs only on the execution node. In a Cluster batch, keyless cache commands can run on a different node from a keyed script. Use the immediate methods to reach every primary.
-- Batches and transactions never resend an individual script. An unwatched standalone or Sentinel transaction can replay as a whole when every member's retry category permits it.
+- Batches and transactions never retry an individual script after it may have run. An unwatched standalone or Sentinel transaction can replay as a whole when every member's retry category permits it.
 - Read-only scripts and script cache management preserve cached data. A queued writable script evicts its declared keys when it opts into key-level invalidation. Other writable scripts clear the local cache.
 
 ## Call a Redis Function

@@ -41,6 +41,7 @@ internal static class RespireConfiguration
         IncludeCrossSlotKeyContext = section.GetValue("IncludeCrossSlotKeyContext", options.IncludeCrossSlotKeyContext),
         EnableReplicaRedirects = section.GetValue("EnableReplicaRedirects", options.EnableReplicaRedirects),
         SplitCrossSlotCommands = section.GetValue("SplitCrossSlotCommands", options.SplitCrossSlotCommands),
+        BatchScriptDigests = section.GetValue("BatchScriptDigests", options.BatchScriptDigests),
         SentinelPrimaryName = section.GetValue("SentinelPrimaryName", options.SentinelPrimaryName),
         Username = section.GetValue("Username", options.Username),
         Password = section.GetValue("Password", options.Password),

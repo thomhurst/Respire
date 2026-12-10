@@ -1,14 +1,25 @@
 using Respire.Commands;
 using Respire.Internal;
+using Respire.Networking;
 using Respire.Protocol;
 
 namespace Respire;
 
 /// <summary>
 /// Lua scripts queued on a <see cref="RespireBatch"/> or <see cref="RespireTransaction"/>.
-/// Deferred scripts use EVAL (EVAL_RO for read-only scripts) directly so they are valid
-/// inside MULTI/EXEC without requiring a post-execution NOSCRIPT retry.
 /// </summary>
+/// <remarks>
+/// By default, every queued script sends its full source with EVAL (EVAL_RO for read-only scripts), so
+/// scripts always run in queue order. With <see cref="RespireOptions.BatchScriptDigests"/> set, a plain
+/// batch sends a script's source the first time a connection runs it, then sends only its SHA1 digest
+/// with EVALSHA (EVALSHA_RO). When Redis no longer has the script (after SCRIPT FLUSH, a restart, or
+/// script eviction), the batch resends that script with EVAL after the pipeline is sent, so the script
+/// runs after the commands queued behind it. A batch always sends EVAL while it waits in the reconnect
+/// backlog or retries as a whole, and a standalone batch always sends EVAL when
+/// <see cref="RespireOptions.CircuitBreaker"/> is set.
+/// A transaction always sends EVAL, because a NOSCRIPT inside MULTI/EXEC fails that command while
+/// the rest of the transaction commits.
+/// </remarks>
 public interface IRespireBatchScriptCommands
 {
     /// <summary>
@@ -58,7 +69,8 @@ internal sealed class BatchScriptCommands(IPendingSink sink) : IRespireBatchScri
     {
         ArgumentNullException.ThrowIfNull(script);
         var tail = sink.Client.BuildScriptTail(keys, args);
-        var command = new BatchScriptCommand(script.EvalVerb, script.Source, tail, keys?.Length ?? 0, script.RetryCategory, script: script);
+        var command = new BatchScriptCommand(script.EvalVerb, script.Source, tail, keys?.Length ?? 0, script.RetryCategory, script: script,
+            digestEligible: sink.Client.Core.Options.BatchScriptDigests);
         return sink.Add<BatchScriptCommand, RespireResult>(
             script.EvalOperation,
             command,
@@ -70,11 +82,36 @@ internal sealed class BatchScriptCommands(IPendingSink sink) : IRespireBatchScri
 internal readonly struct BatchScriptCommand(
     Verb verb, RespireValue source, RespireValue[] tail, int keyCount,
     RespireCommandRetryCategory retryCategory = RespireCommandRetryCategory.Never,
-    ScriptSubmission? submission = null, RespireScript? script = null) : IRespCommand
+    ScriptSubmission? submission = null, RespireScript? script = null, bool digestEligible = false) : IRespCommand
 {
     internal bool AccessesOnlyDeclaredKeys => script?.AccessesOnlyDeclaredKeys == true;
 
     internal ReadOnlySpan<RespireValue> MutatedKeys => tail.AsSpan(1, keyCount);
+
+    /// <summary>
+    /// Chooses the digest form for a connection that has already sent this script's source.
+    /// Otherwise records the source send and returns false, so the caller sends this EVAL as queued.
+    /// </summary>
+    internal bool TryUseDigest(RespireConnection connection, out BatchScriptCommand digest)
+    {
+        if (!digestEligible || script is null || submission is not null)
+        {
+            digest = default;
+            return false;
+        }
+
+        if (connection.IsScriptKnown(script.Sha1))
+        {
+            digest = new BatchScriptCommand(script.EvalShaVerb, script.Sha1, tail, keyCount, retryCategory, script: script);
+            return true;
+        }
+
+        connection.MarkScriptKnown(script.Sha1);
+        digest = default;
+        return false;
+    }
+
+    internal RespireScript? Script => script;
 
     public RespireCommandRetryCategory RetryCategory => retryCategory;
 

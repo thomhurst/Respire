@@ -1411,6 +1411,9 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         Func<RespireClient, RespValue, T> convert) : Op(operation)
         where TCommand : struct, IRespCommand
     {
+        // Set only when a script was sent by digest: resends its queued EVAL after NOSCRIPT.
+        private Func<ValueTask<RespValue>>? _sendScriptSource;
+
         internal override ClientSideCacheCoordinator.MutationScope ClassifyMutation()
             => ClientSideCacheCoordinator.ClassifyMutation(Operation, in command);
 
@@ -1463,8 +1466,97 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     observation: observation, commandDeadline: deadline);
             }
 
+            if (TryUseScriptDigest(connection, out var digest))
+            {
+                return StartClusterScriptDigestSend(client, connection, digest, cancellationToken, observation, deadline);
+            }
+
             return client.SendOnConnectionAsync(Operation, connection, bound, cancellationToken,
                 observation: observation, commandDeadline: deadline);
+        }
+
+        // Plain batches send a script's digest once its connection has sent the source. Snapshots
+        // (retry-enabled batches), circuit dispatch and imports keep the queued EVAL.
+        private bool TryUseScriptDigest(RespireConnection connection, out BatchScriptCommand digest)
+        {
+            if (typeof(TCommand) != typeof(BatchScriptCommand))
+            {
+                digest = default;
+                return false;
+            }
+
+            return Unsafe.As<TCommand, BatchScriptCommand>(ref command).TryUseDigest(connection, out digest);
+        }
+
+        // Digest sends live in their own methods so the source-send closure is allocated only for scripts.
+        // The batch's completion loop runs that closure on NOSCRIPT, so source resends keep queue order.
+        private ValueTask<RespValue> StartClusterScriptDigestSend(RespireClient client, RespireConnection connection,
+            BatchScriptCommand digest, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
+            CommandDeadline deadline)
+        {
+            _sendScriptSource = () => client.SendOnConnectionAsync(Operation, connection,
+                new MutationCommand<TCommand>(command, MutationFence), cancellationToken,
+                observation: observation, commandDeadline: deadline);
+            return client.SendOnConnectionAsync(digest.Script!.EvalShaOperation, connection,
+                new MutationCommand<BatchScriptCommand>(digest, MutationFence), cancellationToken,
+                observation: observation, commandDeadline: deadline);
+        }
+
+        private ValueTask<RespValue> StartScriptDigestSend(RespireConnection connection, BatchScriptCommand digest,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline,
+            bool deferFlush)
+        {
+            RetainScriptSource(connection, cancellationToken, observation, deadline);
+            var digestBound = new MutationCommand<BatchScriptCommand>(digest, MutationFence);
+            return connection.SendAsync(in digestBound, cancellationToken,
+                commandName: digest.Script!.EvalShaOperation, observation: observation, commandDeadline: deadline,
+                deferFlush: deferFlush);
+        }
+
+        private async ValueTask<(ValueTask<RespValue> Reply, RespireConnection? Connection)> StartOrderedScriptDigestSendAsync(
+            RespireClient client, RespireConnection connection, BatchScriptCommand digest,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
+        {
+            RetainScriptSource(connection, cancellationToken, observation, deadline);
+            var digestBound = new MutationCommand<BatchScriptCommand>(digest, MutationFence);
+            var digestReply = await connection.EnqueuePinnedAsync(digestBound, cancellationToken,
+                digest.Script!.EvalShaOperation, observation, pinToConnection: false, deadline: deadline,
+                skipTracking: client.ShouldSkipTracking(Operation, in digestBound)).ConfigureAwait(false);
+            return (digestReply, connection);
+        }
+
+        private void RetainScriptSource(RespireConnection connection, CancellationToken cancellationToken,
+            RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
+            => _sendScriptSource = () => connection.SendAsync(new MutationCommand<TCommand>(command, MutationFence),
+                cancellationToken, commandName: Operation, observation: observation, commandDeadline: deadline);
+
+        // NOSCRIPT means Redis did not run the script, so resending its source cannot run it twice.
+#if NET
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        [RuntimeAsyncMethodGeneration(false)]
+#endif
+        private async ValueTask<RespValue> FallBackToScriptSourceAsync(ValueTask<RespValue> digestReply,
+            RespireTelemetry.ErrorObservation observation, Func<ValueTask<RespValue>> sendSource)
+        {
+            RespValue reply;
+
+            try
+            {
+                reply = await digestReply.ConfigureAwait(false);
+            }
+            catch (RespireServerException error) when (error.Code == RespireErrorCodes.NoScript)
+            {
+                observation.Handled(error);
+                return await sendSource().ConfigureAwait(false);
+            }
+
+            if (!reply.IsError || ResponseReader.ServerError(in reply, Operation).Code != RespireErrorCodes.NoScript)
+            {
+                return reply;
+            }
+
+            reply.Dispose();
+            return await sendSource().ConfigureAwait(false);
         }
 
         public override async Task<Exception?> CompleteClusterSendAsync(
@@ -1478,6 +1570,11 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             try
             {
                 RespValue value;
+
+                if (_sendScriptSource is { } sendScriptSource)
+                {
+                    send = FallBackToScriptSourceAsync(send, observation, sendScriptSource);
+                }
 
                 try
                 {
@@ -1579,6 +1676,11 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     commandName: Operation, observation: observation, commandDeadline: deadline, deferFlush: deferFlush);
             }
 
+            if (TryUseScriptDigest(connection, out var digest))
+            {
+                return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, deferFlush);
+            }
+
             return connection.SendAsync(in bound, cancellationToken,
                 commandName: Operation, observation: observation, commandDeadline: deadline, deferFlush: deferFlush);
         }
@@ -1621,6 +1723,12 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                         cancellationToken, observation, deadline, client).ConfigureAwait(false);
                 }
 
+                if (TryUseScriptDigest(connection, out var digest))
+                {
+                    return await StartOrderedScriptDigestSendAsync(client, connection, digest, cancellationToken,
+                        observation, deadline).ConfigureAwait(false);
+                }
+
                 return (await connection.EnqueuePinnedAsync(bound, cancellationToken, Operation, observation,
                     pinToConnection: false, deadline: deadline,
                     skipTracking: client.ShouldSkipTracking(Operation, in bound)).ConfigureAwait(false), connection);
@@ -1639,6 +1747,11 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             try
             {
+                if (_sendScriptSource is { } sendScriptSource)
+                {
+                    reply = FallBackToScriptSourceAsync(reply, Observation, sendScriptSource);
+                }
+
                 return Complete(client, await reply.ConfigureAwait(false));
             }
             catch (Exception ex)

@@ -7,6 +7,7 @@ using Respire.Networking;
 using Respire.Protocol;
 using System.Text;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -2876,6 +2877,48 @@ public class ClusterTests
     public async Task ReadOnlyMetadata_MatchesCanonicalMultiWordOperationNames(string operation, bool expected)
         => await Assert.That(RespireCommands.All.ToArray().Any(command => command.Name.Equals(operation, StringComparison.OrdinalIgnoreCase)
                 && command.ReadKind != ReadCommandKind.None)).IsEqualTo(expected);
+
+    [Test]
+    public async Task BatchScriptDigestFallsBackToSourceAfterNoScript()
+    {
+        var script = RespireScript.Create("return 1");
+        var digestMisses = 0;
+        await using var primary = new FakeRespServer(8, FakeRespServer.OkReply);
+        primary.ReplyOverride = (_, command) => command == "CLUSTER SLOTS" ? ClusterTopologyWithoutReplicas(primary.Port)
+            : command == "HELLO 3" ? "%1\r\n+proto\r\n:3\r\n"u8.ToArray()
+            : command.StartsWith("EVALSHA ", StringComparison.Ordinal) && Interlocked.Increment(ref digestMisses) == 1
+                ? "-NOSCRIPT No matching script. Please use EVAL.\r\n"u8.ToArray()
+            : command.StartsWith("EVAL", StringComparison.Ordinal) ? ":1\r\n"u8.ToArray() : null;
+#pragma warning disable RESP010 // Test-owned client keeps one cluster connection so the digest stays on that socket.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            UseCluster = true,
+            Connections = 1,
+            ClusterTopologyRefreshInterval = null,
+            BatchScriptDigests = true,
+            Endpoints = [new("127.0.0.1", primary.Port)],
+        });
+
+#pragma warning restore RESP010
+
+        for (var round = 0; round < 3; round++)
+        {
+            using var batch = client.CreateBatch();
+            var pending = batch.Scripts.Evaluate(script, ["{tag}key"]);
+            await batch.ExecuteAsync();
+            using var result = pending.Result;
+            await Assert.That(result.AsInteger()).IsEqualTo(1);
+        }
+
+        var scripts = primary.ReceivedCommands.Where(x => x.StartsWith("EVAL", StringComparison.Ordinal)).ToArray();
+        await Assert.That(scripts).IsEquivalentTo(
+            new[]
+            {
+                "EVAL return 1 1 {tag}key", $"EVALSHA {script.Sha1} 1 {{tag}}key", "EVAL return 1 1 {tag}key",
+                $"EVALSHA {script.Sha1} 1 {{tag}}key",
+            },
+            CollectionOrdering.Matching);
+    }
 
     private static byte[] SplitClusterTopology(int primaryPort, int? highReplicaPort)
     {

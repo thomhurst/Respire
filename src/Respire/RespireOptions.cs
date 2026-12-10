@@ -210,6 +210,16 @@ public sealed record RespireOptions
         get; init;
     }
 
+    /// <summary>Send EVALSHA for scripts queued in plain batches once their connection has sent the source. Default: false.</summary>
+    /// <remarks>Reduces repeated batch script payloads to the 40-byte SHA1 digest. When Redis no longer has the
+    /// script (SCRIPT FLUSH, a restart, or script eviction), the batch resends the source after the pipeline,
+    /// so that script runs after the commands queued behind it. Enable it only for batches whose later commands
+    /// do not depend on a script's effects. Transactions always send the source.</remarks>
+    public bool BatchScriptDigests
+    {
+        get; init;
+    }
+
     /// <summary>Returns a diagnostic representation without credentials or nested configuration material.</summary>
     public override string ToString() => "RespireOptions { <redacted> }";
 
