@@ -439,6 +439,26 @@ public class DependencyInjectionOptionsTests
     }
 
     [Test]
+    [Arguments(null, RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("Disabled", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("Enabled", RespireMaintenanceNotificationMode.Enabled)]
+    public async Task Configuration_MaintenanceNotifications_DefaultFollowsConfiguredHostedEndpoint(
+        string? configuredValue, RespireMaintenanceNotificationMode expected)
+    {
+        var values = new Dictionary<string, string?> { ["Endpoints:0"] = "cache.eastus.redis.azure.net:10000" };
+
+        if (configuredValue is not null)
+        {
+            values["MaintenanceNotifications"] = configuredValue;
+        }
+
+        var options = RespireConfiguration.Apply(Section(values), new RespireOptions());
+
+        await Assert.That(options.MaintenanceNotifications).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments(true)]
     [Arguments(false)]
     public async Task DefaultConfiguration_OptionsAndClientShareFirstCapture(bool resolveOptionsFirst)

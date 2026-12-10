@@ -55,7 +55,9 @@ internal static class RespireConfiguration
         PubSubPrefix = section["PubSubPrefix"] is { } pubSubPrefix ? (RespireKey)pubSubPrefix : options.PubSubPrefix,
         AllowAdmin = section.GetValue("AllowAdmin", options.AllowAdmin),
         Protocol = section.GetValue("Protocol", options.Protocol),
-        MaintenanceNotifications = section.GetValue("MaintenanceNotifications", options.MaintenanceNotifications),
+        ConfiguredMaintenanceNotifications = !string.IsNullOrEmpty(section["MaintenanceNotifications"])
+            ? section.GetValue<RespireMaintenanceNotificationMode>("MaintenanceNotifications")
+            : options.ConfiguredMaintenanceNotifications,
         MaintenanceRelaxedTimeout = section.GetValue("MaintenanceRelaxedTimeout", options.MaintenanceRelaxedTimeout),
         MaintenanceWindowTimeout = section.GetValue("MaintenanceWindowTimeout", options.MaintenanceWindowTimeout),
         ConnectTimeout = section.GetValue("ConnectTimeout", options.ConnectTimeout),
