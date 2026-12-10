@@ -20,12 +20,18 @@ packages=()
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --command)
-      commands+=("$2")
-      shift 2
-      ;;
-    --header)
-      headers+=("$2")
+    --command | --header)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "::error::install-apt-packages.sh option $1 needs a value"
+        exit 2
+      fi
+
+      if [ "$1" = --command ]; then
+        commands+=("$2")
+      else
+        headers+=("$2")
+      fi
+
       shift 2
       ;;
     *)
