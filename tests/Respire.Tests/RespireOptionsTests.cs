@@ -141,6 +141,89 @@ public class RespireOptionsTests
     }
 
     [Test]
+    [Arguments("cache.eastus.redis.azure.net", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("CACHE.EASTUS.REDIS.AZURE.NET.", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("cache.redis.chinacloudapi.cn", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("cache.eastus.redisenterprise.cache.azure.net", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("redis-12345.c1.us-east-1-2.ec2.cloud.redislabs.com", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("redis-12345.c1.us-east-1-2.ec2.cloud.redis.io", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("localhost", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("cache.redis.cache.windows.net", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("myredis.azure.net", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("redislabs.com.example.org", RespireMaintenanceNotificationMode.Disabled)]
+    public async Task MaintenanceNotifications_DefaultFollowsHostedEndpoints(
+        string host, RespireMaintenanceNotificationMode expected)
+    {
+        var options = new RespireOptions { Endpoints = [new(host, 10000)] };
+
+        await Assert.That(options.MaintenanceNotifications).IsEqualTo(expected);
+        await Assert.That(options.ToConnectionOptions(enableMaintenanceNotifications: true).MaintenanceNotifications)
+            .IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task MaintenanceNotifications_HostedDefaultRequiresEveryEndpointToMatch()
+    {
+        var options = new RespireOptions
+        {
+            Endpoints = [new("cache.eastus.redis.azure.net", 10000), new("localhost", 6379)],
+            UseCluster = true,
+        };
+
+        await Assert.That(options.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Disabled);
+        await Assert.That(new RespireOptions { Endpoints = [] }.MaintenanceNotifications)
+            .IsEqualTo(RespireMaintenanceNotificationMode.Disabled);
+    }
+
+    [Test]
+    public async Task MaintenanceNotifications_ExplicitValueOverridesHostedDefault()
+    {
+        var hosted = new RespireOptions { Endpoints = [new("cache.eastus.redis.azure.net", 10000)] };
+        var disabled = hosted with { MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled };
+        var enabledLocal = new RespireOptions { MaintenanceNotifications = RespireMaintenanceNotificationMode.Enabled };
+
+        await Assert.That(disabled.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Disabled);
+        await Assert.That((disabled with { Endpoints = [new("other.redis.azure.net", 10000)] }).MaintenanceNotifications)
+            .IsEqualTo(RespireMaintenanceNotificationMode.Disabled);
+        await Assert.That(enabledLocal.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Enabled);
+    }
+
+    [Test]
+    public async Task MaintenanceNotifications_UnsetDefaultFollowsLaterEndpointChanges()
+    {
+        var local = ValidOptions();
+        var hosted = local with { Endpoints = [new("cache.eastus.redis.azure.net", 10000)] };
+
+        await Assert.That(local.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Disabled);
+        await Assert.That(hosted.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Auto);
+        await Assert.That(hosted.ValidateAndSnapshot().MaintenanceNotifications)
+            .IsEqualTo(RespireMaintenanceNotificationMode.Auto);
+    }
+
+    [Test]
+    [Arguments("cache.eastus.redis.azure.net:10000,ssl=true", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("cache.eastus.redis.azure.net:10000,ssl=true,maintNotifications=Disabled", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("rediss://default:secret@redis-12345.c1.us-east-1-2.ec2.cloud.redislabs.com:12345", RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("localhost:6379", RespireMaintenanceNotificationMode.Disabled)]
+    [Arguments("localhost:6379,maintNotifications=Auto", RespireMaintenanceNotificationMode.Auto)]
+    public async Task MaintenanceNotifications_ConnectionStringDefaultFollowsHostedEndpoints(
+        string connectionString, RespireMaintenanceNotificationMode expected)
+        => await Assert.That(RespireOptions.Parse(connectionString).MaintenanceNotifications).IsEqualTo(expected);
+
+    [Test]
+    public async Task MaintenanceNotifications_HostedDefaultAllowsResp2()
+    {
+        var options = new RespireOptions
+        {
+            Endpoints = [new("cache.eastus.redis.azure.net", 10000)],
+            Protocol = RespireProtocol.Resp2,
+        };
+
+        await Assert.That(options.ValidateAndSnapshot().MaintenanceNotifications)
+            .IsEqualTo(RespireMaintenanceNotificationMode.Auto);
+    }
+
+    [Test]
     public async Task MaintenanceNotifications_RequireEffectiveResp3Protocol()
     {
         var options = ValidOptions() with

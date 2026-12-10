@@ -186,7 +186,7 @@ await using var redis = await RespireClient.ConnectAsync(options);
 | `AllowAdmin` | `false` | Set `true` only for callers allowed to run high-risk commands such as `FLUSHDB`, `FLUSHALL`, and `CONFIG SET`. |
 | `ConnectionIdleReadTimeout` | 3 × `CommandTimeout`, at least 30 s | Closes and reconnects a connection that receives nothing while replies are pending. See [Independent liveness bounds](#independent-liveness-bounds). |
 | `GatheredWriteStallTimeout` | `null` (inherits `ConnectionIdleReadTimeout`) | See [Independent liveness bounds](#independent-liveness-bounds). |
-| `MaintenanceNotifications` | `Disabled` | See [Maintenance notifications](#maintenance-notifications). |
+| `MaintenanceNotifications` | `Auto` for Azure Managed Redis and Redis Cloud hosts, otherwise `Disabled` | See [Maintenance notifications](#maintenance-notifications). |
 | `ClusterTopologyRefreshInterval` | 60 s | See [Cluster topology refresh](#cluster-topology-refresh). |
 | `ReadFrom` | `Primary` | See [Read from replicas](#read-from-replicas). |
 | `ReplicaRefreshInterval` | 1 s | See [Validation and staleness](#validation-and-staleness). |
@@ -767,7 +767,16 @@ A write stall closes the whole connection, failing other pending commands. Redis
 
 ## Maintenance notifications
 
-Opt in to relax timeouts and reconnect proactively during server maintenance:
+Maintenance notifications let Respire relax timeouts and reconnect proactively during server maintenance. They are on (`Auto`) by default when every configured endpoint is a hosted service known to send them, and off (`Disabled`) everywhere else:
+
+| Host suffix | Service |
+| --- | --- |
+| `.redis.azure.net`, `.redisenterprise.cache.azure.net`, `.redis.chinacloudapi.cn`, `.redis.usgovcloudapi.net`, `.redis.sovcloud-api.de`, `.redis.sovcloud-api.fr` | Azure Managed Redis |
+| `.redislabs.com` (including `.cloud.redislabs.com`), `.cloud.redis.io` | Redis Cloud |
+
+Those services can announce planned maintenance, so turning notifications on there gives a smooth handoff without configuration. `Auto` is safe when a service does not send them yet: an unknown-command reply turns the feature off for that connection, and the connection keeps working. Self-hosted Redis, Valkey and Garnet do not know the command, so the default stays `Disabled` for any other host, and for a mix of hosted and other endpoints. Matching uses the configured host names only. Connecting to a hosted service through an IP address, a private DNS alias or a `ConnectionFactory` tunnel keeps `Disabled`; set the option yourself in that case.
+
+Set `MaintenanceNotifications` explicitly to override the default, for example `Disabled` to turn the feature off on a hosted service, or `Auto` for a self-hosted Redis Software deployment:
 
 ```csharp
 var options = new RespireOptions
@@ -781,7 +790,7 @@ var options = new RespireOptions
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `MaintenanceNotifications` | `Disabled` | `Disabled`: no handshake. `Auto`: sends `CLIENT MAINT_NOTIFICATIONS ON` on RESP3; an unknown-command `ERR` disables it for that connection, other errors fail setup. `Enabled`: requires RESP3 and an acknowledgement. |
+| `MaintenanceNotifications` | `Auto` for the hosted services above, otherwise `Disabled` | `Disabled`: no handshake. `Auto`: sends `CLIENT MAINT_NOTIFICATIONS ON` on RESP3; an unknown-command `ERR` disables it for that connection, other errors fail setup. `Enabled`: requires RESP3 and an acknowledgement. |
 | `MaintenanceRelaxedTimeout` | 30 s | Minimum timeout during a window (1 ms to 1 day). |
 | `MaintenanceWindowTimeout` | 60 s | Maximum window length (1 ms to 1 day). |
 

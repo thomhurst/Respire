@@ -533,8 +533,17 @@ public sealed record RespireOptions
         get; init;
     } = RespireProtocol.Auto;
 
-    /// <summary>Opt-in RESP3 maintenance notifications. Disabled by default; Auto tolerates an unsupported server.</summary>
+    /// <summary>RESP3 maintenance notifications. Auto tolerates an unsupported server.</summary>
+    /// <remarks>When not set, the value is Auto if every endpoint is an Azure Managed Redis or Redis Cloud host,
+    /// and Disabled otherwise. Set the value explicitly to override that default.</remarks>
     public RespireMaintenanceNotificationMode MaintenanceNotifications
+    {
+        get => ConfiguredMaintenanceNotifications ?? Internal.HostedMaintenanceProviders.GetDefaultMode(Endpoints);
+        init => ConfiguredMaintenanceNotifications = value;
+    }
+
+    // Null until set explicitly, so the hosted-provider default follows later endpoint changes.
+    internal RespireMaintenanceNotificationMode? ConfiguredMaintenanceNotifications
     {
         get; init;
     }
@@ -1846,7 +1855,7 @@ public sealed record RespireOptions
         var maintenanceTimeout = TimeSpan.FromSeconds(30);
         var maintenanceWindow = TimeSpan.FromSeconds(60);
         RespireReconnectPolicy? reconnectPolicy = null;
-        var maintenance = RespireMaintenanceNotificationMode.Disabled;
+        RespireMaintenanceNotificationMode? maintenance = null;
         var ignored = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         string? unquotedPasswordOption = null;
@@ -1947,10 +1956,13 @@ public sealed record RespireOptions
                     topologyRefresh = TimeSpan.FromSeconds(refreshSeconds);
                     break;
                 case "maintnotifications":
-                    if (!Enum.TryParse(value, true, out maintenance) || !Enum.IsDefined(maintenance))
+                    if (!Enum.TryParse(value, true, out RespireMaintenanceNotificationMode parsedMaintenance)
+                        || !Enum.IsDefined(parsedMaintenance))
                     {
                         throw new RespireConfigurationException($"Option '{name}' requires Disabled, Auto, or Enabled.");
                     }
+
+                    maintenance = parsedMaintenance;
                     break;
                 case "maintrelaxedtimeout":
                     maintenanceTimeout = ParseMaintenanceSeconds(name, value);
@@ -2077,7 +2089,7 @@ public sealed record RespireOptions
             ParsedConnectionIdleReadTimeout = responseTimeout,
             ClusterTopologyRefreshInterval = topologyRefresh,
             ReconnectPolicy = reconnectPolicy,
-            MaintenanceNotifications = maintenance,
+            ConfiguredMaintenanceNotifications = maintenance,
             MaintenanceRelaxedTimeout = maintenanceTimeout,
             MaintenanceWindowTimeout = maintenanceWindow,
             IgnoredConnectionStringOptions = ignored.ToArray(),
