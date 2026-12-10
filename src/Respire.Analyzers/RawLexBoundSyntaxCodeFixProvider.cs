@@ -102,15 +102,25 @@ public sealed class RawLexBoundSyntaxCodeFixProvider : CodeFixProvider
         return root.ReplaceNode(creation, renamed);
     }
 
+    // Only Respire.RespireLexRange(string, string) switches to its bound constructor. A user type with a
+    // similar constructor pair keeps its argument names, because renaming them would bind a different overload.
     private static IMethodSymbol? FindBoundConstructor(IMethodSymbol constructor)
     {
-        if (!constructor.Parameters.Any(static parameter => parameter.Type.SpecialType == SpecialType.System_String))
+        if (!IsRespireType(constructor.ContainingType, "RespireLexRange")
+            || constructor.Parameters.Length == 0
+            || !constructor.Parameters.All(static parameter => parameter.Type.SpecialType == SpecialType.System_String))
         {
             return null;
         }
 
         return constructor.ContainingType.InstanceConstructors.FirstOrDefault(candidate =>
             candidate.Parameters.Length == constructor.Parameters.Length
-            && candidate.Parameters.All(static parameter => parameter.Type.Name == "RespireLexBound"));
+            && candidate.Parameters.All(static parameter =>
+                parameter.Type is INamedTypeSymbol type && IsRespireType(type, "RespireLexBound")));
     }
+
+    private static bool IsRespireType(INamedTypeSymbol type, string name)
+        => type.Name == name
+            && type.ContainingType is null
+            && type.ContainingNamespace is { Name: "Respire", ContainingNamespace.IsGlobalNamespace: true };
 }

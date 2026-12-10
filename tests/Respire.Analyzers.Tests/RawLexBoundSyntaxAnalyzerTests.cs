@@ -105,6 +105,31 @@ public class RawLexBoundSyntaxAnalyzerTests
         """);
 
     [Test]
+    public Task FixKeepsNamedArgumentsOfOtherTypes() => VerifyFix.VerifyAsync("""
+        using Respire;
+        class Wrapper
+        {
+            public Wrapper(string label, RespireLexBound bound) { }
+            public Wrapper(RespireLexBound lower, RespireLexBound upper) { }
+        }
+        class C
+        {
+            Wrapper M() => new Wrapper(label: "label", bound: {|RESP014:"-"|});
+        }
+        """, """
+        using Respire;
+        class Wrapper
+        {
+            public Wrapper(string label, RespireLexBound bound) { }
+            public Wrapper(RespireLexBound lower, RespireLexBound upper) { }
+        }
+        class C
+        {
+            Wrapper M() => new Wrapper(label: "label", bound: RespireLexBound.Min);
+        }
+        """);
+
+    [Test]
     public Task FixQualifiesBoundWithoutUsing() => VerifyFix.VerifyAsync("""
         class C
         {
