@@ -26,10 +26,14 @@ internal abstract partial class CompatDatabaseAsync
     public Task<RedisValue> StringGetAsync(RedisKey key, CommandFlags flags)
         => Send(RespireCommands.String.GET, [Key(key)], flags, Scalar);
 
+    // The expiry script only reads, so unlike a general EVAL it must not fence the client-side cache.
+    private static readonly RespireCommand CacheReadOnlyEval = new("EVAL",
+        RespireCommandSource.Redis | RespireCommandSource.Valkey, RespireCacheMutation.ReadOnly, hasExplicitCacheMutation: true);
+
     // Reads the value and TTL in one script so an expiry between them cannot split the pair.
     // Replica routing needs the read-only script command (Redis 7 or later).
     public Task<RedisValueWithExpiry> StringGetWithExpiryAsync(RedisKey key, CommandFlags flags)
-        => Send(((int)flags & 12) is 8 or 12 ? RespireCommands.Scripting.EVAL_RO : RespireCommands.Scripting.EVAL,
+        => Send(((int)flags & 12) is 8 or 12 ? RespireCommands.Scripting.EVAL_RO : CacheReadOnlyEval,
             [StringCommands.GetWithTimeToLiveScript.Source, 1, Key(key)], flags, static result =>
             {
                 if (result is null || result.IsNull)

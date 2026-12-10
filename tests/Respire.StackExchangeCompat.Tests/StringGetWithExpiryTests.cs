@@ -60,4 +60,29 @@ public class StringGetWithExpiryTests(RedisTestContainer redis)
         Assert.Equal("WRONGTYPE", (await Assert.ThrowsAsync<RespireServerException>(
             () => database.StringGetWithExpiryAsync("hash"))).Code);
     }
+
+    [Test]
+    public async Task StringGetWithExpiryKeepsClientSideCacheEntry()
+    {
+        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(redis.IsolatedConnectionString) with
+        {
+            Protocol = RespireProtocol.Resp3,
+            ClientSideCache = new(),
+            Connections = 1,
+        });
+        await using var connection = RespireConnectionMultiplexer.Wrap(client);
+        using var control = await ConnectionMultiplexer.ConnectAsync(redis.IsolatedStackExchangeConnectionString);
+        var database = connection.GetDatabase();
+        await control.GetDatabase().StringSetAsync("cached", "value", TimeSpan.FromSeconds(30));
+        Assert.Equal("value", (string?)await database.StringGetAsync("cached"));
+        Assert.Equal("value", (string?)await database.StringGetAsync("cached"));
+        Assert.Equal(1, client.ClientSideCache!.GetStatistics().Hits);
+
+        var withExpiry = await database.StringGetWithExpiryAsync("cached");
+
+        Assert.Equal("value", (string?)withExpiry.Value);
+        Assert.NotNull(withExpiry.Expiry);
+        Assert.Equal("value", (string?)await database.StringGetAsync("cached"));
+        Assert.Equal(2, client.ClientSideCache.GetStatistics().Hits);
+    }
 }
