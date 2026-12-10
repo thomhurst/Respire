@@ -1491,3 +1491,4 @@ Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive(Respire.Respir
 Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive<T>(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<T>>!
 Respire.IRespireStringValueWithTtlCommands
 Respire.IRespireBatchStringValueWithTtlCommands
+override Respire.RespireServerException.ToString() -> string!

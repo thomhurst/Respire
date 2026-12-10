@@ -149,7 +149,10 @@ Clone the tagged Redis and Valkey repositories, then run:
 ```
 
 The generator reads official core JSON metadata and owns the module and compatible-server
-extension lists. It adds Valkey's `DELEX` and four Path Hash commands from the 9.2.0 release.
+extension lists. It adds Valkey's `DELEX` and four Path Hash commands from the 9.2.0 release. It also writes `src/Respire/Internal/CommandIntroductions.g.cs` from each core command's
+`since` field; `RespireServerException.ToString()` uses that table to name the releases that introduced
+a command the server rejected as unknown. Pass `-Since` to `Add-Commands` for a manual core entry whose
+release is known; a command that Redis or Valkey lists without a release is left out of the table.
 Update the lists from their command references when you upgrade the pins.
 
 ## Verification

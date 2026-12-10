@@ -5,11 +5,13 @@ $fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('respire-catalog-' +
 $redisPath = Join-Path $fixtureRoot 'redis'
 $valkeyPath = Join-Path $fixtureRoot 'valkey'
 $outputPath = Join-Path $fixtureRoot 'RespireCommands.g.cs'
+$versionOutputPath = Join-Path $fixtureRoot 'CommandIntroductions.g.cs'
 
 function Write-CommandFixture([string] $Path, [string] $File, [string] $Name, [object] $Flags,
-    [string] $Container = '', [string] $Group = 'string') {
+    [string] $Container = '', [string] $Group = 'string', [string] $Since = '') {
     $definition = @{ group = $Group; command_flags = $Flags }
     if ($Container) { $definition.container = $Container }
+    if ($Since) { $definition.since = $Since }
     @{ $Name = $definition } | ConvertTo-Json -Depth 5 |
         Set-Content -LiteralPath (Join-Path $Path "$File.json") -Encoding utf8
 }
@@ -17,9 +19,9 @@ function Write-CommandFixture([string] $Path, [string] $File, [string] $Name, [o
 try {
     [void] [System.IO.Directory]::CreateDirectory($redisPath)
     [void] [System.IO.Directory]::CreateDirectory($valkeyPath)
-    Write-CommandFixture $redisPath 'get' 'GET' @('READONLY', 'FAST')
-    Write-CommandFixture $valkeyPath 'get' 'GET' @('readonly')
-    Write-CommandFixture $redisPath 'set' 'SET' @('WRITE')
+    Write-CommandFixture $redisPath 'get' 'GET' @('READONLY', 'FAST') '' 'string' '1.0.0'
+    Write-CommandFixture $valkeyPath 'get' 'GET' @('readonly') '' 'string' '1.0.0'
+    Write-CommandFixture $redisPath 'set' 'SET' @('WRITE') '' 'string' '1.0.0'
     Write-CommandFixture $redisPath 'conflict' 'CONFLICT' @('READONLY')
     Write-CommandFixture $valkeyPath 'conflict' 'CONFLICT' @('WRITE')
     Write-CommandFixture $redisPath 'missing' 'MISSING' @('READONLY')
@@ -38,7 +40,8 @@ try {
     Write-CommandFixture $redisPath 'script-ro' 'EVAL_RO' @('READONLY')
     Write-CommandFixture $redisPath 'consuming-cursor' 'READ' @('READONLY') 'FT.CURSOR'
     Write-CommandFixture $redisPath 'setnx' 'SETNX' @('WRITE')
-    Write-CommandFixture $redisPath 'hset' 'HSET' @('WRITE')
+    Write-CommandFixture $redisPath 'hset' 'HSET' @('WRITE') '' 'hash' '2.0.0'
+    Write-CommandFixture $valkeyPath 'hset' 'HSET' @('WRITE') '' 'hash'
     Write-CommandFixture $redisPath 'zadd' 'ZADD' @('WRITE')
     Write-CommandFixture $valkeyPath 'phscan' 'PHSCAN' @('READONLY') '' 'pathhash'
     Write-CommandFixture $valkeyPath 'acl-digest' 'DIGEST' @('ADMIN') 'ACL' 'server'
@@ -49,11 +52,28 @@ try {
     }
 
     $generator = Join-Path $PSScriptRoot '../tools/Generate-CommandCatalog.ps1'
-    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath
+    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath -VersionOutputPath $versionOutputPath
     $first = [System.IO.File]::ReadAllText($outputPath)
-    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath
-    if ($first -cne [System.IO.File]::ReadAllText($outputPath)) {
+    $firstVersions = [System.IO.File]::ReadAllText($versionOutputPath)
+    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath -VersionOutputPath $versionOutputPath
+    if ($first -cne [System.IO.File]::ReadAllText($outputPath) -or
+        $firstVersions -cne [System.IO.File]::ReadAllText($versionOutputPath)) {
         throw 'Catalog generation is not reproducible.'
+    }
+    # A provider that lists a command without a release must not read as missing from that server.
+    $introductionExpectations = @{
+        GET = 'new("1.0.0", "1.0.0")'; SET = 'new("1.0.0", null)'; DELEX = 'new(null, "9.2.0")'
+        PHPATHSCAN = 'new(null, "9.2.0")'
+    }
+    foreach ($entry in $introductionExpectations.GetEnumerator()) {
+        if (-not $firstVersions.Contains('["' + $entry.Key + '"] = ' + $entry.Value + ',')) {
+            throw "Incorrect command introduction for $($entry.Key)."
+        }
+    }
+    foreach ($command in @('HSET', 'MISSING', 'JSON.GET', 'CLIENT MAINT_NOTIFICATIONS')) {
+        if ($firstVersions.Contains('["' + $command + '"] = ')) {
+            throw "Command introduction must be omitted without a release for every core provider: $command."
+        }
     }
 
     $expected = @{
@@ -158,7 +178,7 @@ try {
     # A manual module read audit must not override contradictory authoritative WRITE metadata.
     Write-CommandFixture $valkeyPath 'json-get-write' 'JSON.GET' @('READONLY', 'WRITE') '' 'json'
     Write-CommandFixture $valkeyPath 'ts-get-unknown' 'TS.GET' $null '' 'timeseries'
-    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath
+    & $generator -RedisCommandPath $redisPath -ValkeyCommandPath $valkeyPath -OutputPath $outputPath -VersionOutputPath $versionOutputPath
     $conflictingModule = [System.IO.File]::ReadAllText($outputPath)
     if (-not $conflictingModule.Contains('["JSON.GET"] = RespireCommandRetryCategory.Never,')) {
         throw 'Manual retry read audit overrides authoritative WRITE metadata.'

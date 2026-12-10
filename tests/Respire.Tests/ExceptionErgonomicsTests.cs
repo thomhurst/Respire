@@ -1,5 +1,6 @@
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
+using Respire.Internal;
 using TUnit.Core;
 
 namespace Respire.Tests;
@@ -141,5 +142,71 @@ public class ExceptionErgonomicsTests
         await using var client = RespireClient.Create(options);
 #pragma warning restore RESP010
         await Assert.That(client).IsNotNull();
+    }
+
+    [Test]
+    [Arguments("ERR unknown command 'HSETEX', with args beginning with: 'key' ")]
+    [Arguments("ERR unknown command `hsetex`, with args beginning with: `key`, ")]
+    public async Task UnknownCommand_ToStringNamesIntroducingReleases(string reply)
+    {
+        var error = new RespireServerException(reply, "HSETEX");
+        var text = error.ToString();
+
+        await Assert.That(error.Message).IsEqualTo(reply);
+        await Assert.That(text).Contains(reply + Environment.NewLine
+            + "Server support: HSETEX was introduced in Redis 8.0.0 and Valkey 9.0.0. "
+            + "The server may be older, or it may disable or rename the command.");
+    }
+
+    [Test]
+    public async Task UnknownRedisOnlyCommand_ToStringSaysValkeyLacksIt()
+    {
+        var text = new RespireServerException("ERR unknown command 'ARCOUNT', with args beginning with: ").ToString();
+
+        await Assert.That(text).Contains(
+            "ARCOUNT was introduced in Redis 8.8.0; Valkey " + CommandIntroductions.ValkeyReference + " does not provide it.");
+    }
+
+    [Test]
+    public async Task UnknownValkeyOnlyCommand_ToStringSaysRedisLacksIt()
+    {
+        var text = new RespireServerException("ERR unknown command 'PHSCAN', with args beginning with: ").ToString();
+
+        await Assert.That(text).Contains(
+            "PHSCAN was introduced in Valkey 9.2.0; Redis " + CommandIntroductions.RedisReference + " does not provide it.");
+    }
+
+    [Test]
+    public async Task UnknownSubcommand_ToStringNamesContainerCommandRelease()
+    {
+        var text = new RespireServerException("ERR unknown subcommand 'no-touch'. Try CLIENT HELP.").ToString();
+
+        await Assert.That(text).Contains("Server support: CLIENT NO-TOUCH was introduced in Redis 7.2.0 and Valkey 7.2.0.");
+    }
+
+    [Test]
+    [Arguments("ERR unknown command")]
+    [Arguments("ERR unknown command 'NOTAREALCOMMAND', with args beginning with: ")]
+    [Arguments("ERR unknown command 'JSON.GET', with args beginning with: ")]
+    [Arguments("ERR unknown subcommand 'nope'. Try CLIENT HELP.")]
+    [Arguments("ERR wrong number of arguments for 'get' command")]
+    [Arguments("WRONGTYPE Operation against a key holding the wrong kind of value")]
+    public async Task ServerError_WithoutKnownUnknownCommand_ToStringAddsNoSupportLine(string reply)
+    {
+        var text = new RespireServerException(reply).ToString();
+
+        await Assert.That(text).DoesNotContain("Server support:");
+    }
+
+    [Test]
+    [Arguments("ERR unknown command 'GETDEL', with args beginning with: ", "GETDEL")]
+    [Arguments("ERR unknown command \"lmpop\", with args beginning with: ", "lmpop")]
+    [Arguments("ERR unknown subcommand 'shards'. Try CLUSTER HELP.", "CLUSTER shards")]
+    [Arguments("ERR unknown subcommand ''. Try CLIENT HELP.", null)]
+    [Arguments("ERR unknown subcommand 'x'. Try HELP.", null)]
+    [Arguments("ERR unknown command GETDEL", null)]
+    public async Task RejectedCommand_IsReadFromReply(string reply, string? expected)
+    {
+        await Assert.That(CommandIntroductions.GetRejectedCommand(reply)).IsEqualTo(expected);
     }
 }
