@@ -42,5 +42,8 @@ public static class DiagnosticIds
     /// <summary>A script's Lua source is built from run-time values.</summary>
     public const string DynamicScriptSource = "RESP013";
 
+    /// <summary>A string with Redis range syntax becomes an inclusive lex boundary for that exact member.</summary>
+    public const string RawLexBoundSyntax = "RESP014";
+
     internal const string Category = "Respire";
 }

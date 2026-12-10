@@ -87,6 +87,11 @@ public readonly record struct RespireScoreRange(RespireScoreBound Minimum, Respi
 }
 
 /// <summary>An inclusive or exclusive member boundary used by lexicographical sorted-set ranges.</summary>
+/// <remarks>
+/// A string converts to an inclusive boundary for that exact member. Redis range syntax inside the
+/// string is not interpreted: <c>"(a"</c> is the member <c>(a</c>, not an exclusive bound. Use
+/// <see cref="Exclusive(string)"/>, <see cref="Min"/> and <see cref="Max"/> instead.
+/// </remarks>
 public readonly record struct RespireLexBound
 {
     private const byte InclusiveKind = 0;
@@ -95,6 +100,9 @@ public readonly record struct RespireLexBound
     private const byte MaximumKind = 3;
 
     private readonly byte _kind;
+
+    // Holds a binary member. Text members use Value, so a default value means no binary member.
+    private readonly RespireValue _binary;
 
     private RespireLexBound(string? value, byte kind)
     {
@@ -107,20 +115,26 @@ public readonly record struct RespireLexBound
         _kind = kind;
     }
 
-    /// <summary>The member value, or null for an infinite boundary.</summary>
+    private RespireLexBound(ReadOnlyMemory<byte> value, byte kind)
+    {
+        _binary = new RespireValue(value);
+        _kind = kind;
+    }
+
+    /// <summary>The text member value, or null for an infinite or binary boundary.</summary>
     public string? Value
     {
         get;
     }
 
-    /// <summary>Whether this finite boundary excludes <see cref="Value"/>.</summary>
+    /// <summary>Whether this finite boundary excludes its member.</summary>
     public bool IsExclusive => _kind == ExclusiveKind;
 
     /// <summary>Negative infinity.</summary>
-    public static RespireLexBound Min => new(null, MinimumKind);
+    public static RespireLexBound Min => new((string?)null, MinimumKind);
 
     /// <summary>Positive infinity.</summary>
-    public static RespireLexBound Max => new(null, MaximumKind);
+    public static RespireLexBound Max => new((string?)null, MaximumKind);
 
     /// <summary>Creates an inclusive member boundary.</summary>
     public static RespireLexBound Inclusive(string value) => new(value, InclusiveKind);
@@ -128,17 +142,50 @@ public readonly record struct RespireLexBound
     /// <summary>Creates an exclusive member boundary.</summary>
     public static RespireLexBound Exclusive(string value) => new(value, ExclusiveKind);
 
-    /// <summary>Creates an inclusive member boundary.</summary>
+    /// <summary>Creates an inclusive boundary for a binary member.</summary>
+    /// <remarks>The bytes are referenced, not copied. Do not change them until the command is sent.</remarks>
+    public static RespireLexBound Inclusive(ReadOnlyMemory<byte> value) => new(value, InclusiveKind);
+
+    /// <summary>Creates an exclusive boundary for a binary member.</summary>
+    /// <remarks>The bytes are referenced, not copied. Do not change them until the command is sent.</remarks>
+    public static RespireLexBound Exclusive(ReadOnlyMemory<byte> value) => new(value, ExclusiveKind);
+
+    /// <summary>Creates an inclusive boundary for exactly <paramref name="value"/>.</summary>
+    /// <remarks>
+    /// Redis range syntax is not interpreted: <c>"(a"</c>, <c>"-"</c> and <c>"+"</c> are members.
+    /// Use <see cref="Exclusive(string)"/>, <see cref="Min"/> or <see cref="Max"/> for those bounds.
+    /// </remarks>
     public static implicit operator RespireLexBound(string value) => Inclusive(value);
 
-    internal RespireValue ToRespireValue() => _kind switch
+    internal RespireValue ToRespireValue()
     {
-        MinimumKind => "-",
-        MaximumKind => "+",
-        ExclusiveKind => string.Concat("(", Value),
-        _ when Value is not null => string.Concat("[", Value),
-        _ => throw new InvalidOperationException("A default RespireLexBound is not valid."),
-    };
+        if (_kind == MinimumKind)
+        {
+            return "-";
+        }
+
+        if (_kind == MaximumKind)
+        {
+            return "+";
+        }
+
+        var prefix = _kind == ExclusiveKind ? "(" : "[";
+
+        if (Value is not null)
+        {
+            return string.Concat(prefix, Value);
+        }
+
+        if (!_binary.TryGetByteMemory(out var member))
+        {
+            throw new InvalidOperationException("A default RespireLexBound is not valid.");
+        }
+
+        var payload = new byte[member.Length + 1];
+        payload[0] = (byte)prefix[0];
+        member.Span.CopyTo(payload.AsSpan(1));
+        return payload;
+    }
 }
 
 /// <summary>A minimum and maximum lexicographical member boundary.</summary>
