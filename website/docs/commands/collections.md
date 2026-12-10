@@ -397,6 +397,47 @@ RespireSortedSetEntry<int>[] players =
 - Intersection, union, and difference each have read and `Store` forms.
 - Typed rank ranges, score ranges, and pops return `RespireSortedSetEntry<T>`, keeping scores.
 
+### Moving members between sorted sets (Redis 8.12+)
+
+These methods move members from one sorted set to another in one atomic step. Each member keeps its score. They return the moved members with their scores, or `null` when nothing moved. When the last member leaves the source, Redis deletes the source key.
+
+These moves are an optional capability. The built-in `SortedSets` facet implements `IRespireSortedSetMoveCommands`; check for it, because a custom decorator of `IRespireSortedSetCommands` might not.
+
+| Method | Redis command | Moves |
+|---|---|---|
+| `MoveAsync` | ZMOVE `MIN`/`MAX`, or BZMOVE when `waitFor` is set | Up to `count` lowest-scoring members, or highest with `descending: true` |
+| `MoveRangeByScoreAsync` | ZMOVE `BYSCORE` | Members whose scores are in the range, lowest first. A null `count` moves the whole range |
+| `MoveMembersAsync` | ZMOVEMEMBER | The members you name, in the order given |
+
+```csharp
+if (redis.SortedSets is not IRespireSortedSetMoveCommands sortedSets)
+{
+    throw new NotSupportedException("This SortedSets facet cannot move members.");
+}
+
+// Claim the five oldest jobs, scored by due time.
+RespireSortedSetEntry[]? claimed = await sortedSets.MoveAsync(
+    "{jobs}:due", "{jobs}:running", count: 5, waitFor: TimeSpan.FromSeconds(5));
+
+// Move every job due in the next minute.
+var dueSoon = new RespireScoreRange(RespireScoreBound.Min, DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeSeconds());
+RespireSortedSetEntry[]? promoted = await sortedSets.MoveRangeByScoreAsync(
+    "{jobs}:scheduled", "{jobs}:due", dueSoon);
+
+// Return named jobs to the queue unless the queue already has them.
+RespireSortedSetEntry[]? returned = await sortedSets.MoveMembersAsync(
+    "{jobs}:running", "{jobs}:due", ["job:17", "job:42"], when: RespireSetWhen.NotExists);
+```
+
+- Source and destination must share a Cluster slot, so use a hash tag. Respire checks this before it sends the command.
+- `MoveMembersAsync` skips members missing from the source and moves duplicates once. `when` tests the destination: `NotExists` (NX) moves only members the destination lacks, and `Exists` (XX) moves only members it already has and replaces their scores. Members that fail the test stay in the source.
+- Moving a sorted set to itself moves nothing and returns `null`.
+- `waitFor` works as for multi-key pops: the call rents a dedicated connection, waits for at least one member, and returns `null` on timeout. A null `waitFor` waits indefinitely.
+- Batch and transaction `SortedSets` facets implement `IRespireBatchSortedSetMoveCommands`, which queues `Move`, `MoveRangeByScore`, and `MoveMembers`. Queued moves never wait.
+- Older servers reject these commands as unknown.
+
+See the [ZMOVE](https://redis.io/docs/latest/commands/zmove/), [ZMOVEMEMBER](https://redis.io/docs/latest/commands/zmovemember/), and [BZMOVE](https://redis.io/docs/latest/commands/bzmove/) references.
+
 ### Binary members
 
 Bulk adds take `(RespireValue Member, double Score)` tuples. Members can be text, numbers, or bytes. `RespireSortedSetEntry` is a read result, not an input.
