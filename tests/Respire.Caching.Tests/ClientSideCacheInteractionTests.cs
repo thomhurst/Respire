@@ -67,34 +67,47 @@ public class ClientSideCacheInteractionTests(RedisTestContainer fixture)
     }
 
     // Process-wide bytes, because reply continuations run on the receive loop. The budget is a
-    // fixed ceiling well above the ~1 KB a hit costs, and far below the ~6.9 KB it cost when every
-    // read flushed the client-side cache twice.
+    // fixed ceiling well above the ~1.3 KB a hit costs, and far below the ~6.9 KB it cost when every
+    // read flushed the client-side cache twice. The test runner records Respire command spans, so
+    // command spans stay off here: each recorded span adds about 1.6 KB per call and would push the
+    // measurement over the budget without any change to the hit path.
     [Test, NotInParallel]
     public async Task BufferWriterHitStaysWithinAllocationBudget()
     {
         const int Iterations = 2_000;
         const long BudgetPerCall = 2_048;
-        await using RespireClient client = await ConnectWithClientCacheAsync();
-        var cache = new RespireDistributedCache(client);
-        string key = $"budget:{Guid.NewGuid():N}";
-        await cache.SetAsync(key, new byte[64], new DistributedCacheEntryOptions());
-        var writer = new ArrayBufferWriter<byte>(256);
+        var tracing = RespireTracing.Configuration;
+        RespireTracing.Configure(new() { CommandFilter = static _ => false });
+        long perCall;
 
-        for (int i = 0; i < Iterations; i++)
+        try
         {
-            writer.ResetWrittenCount();
-            await cache.TryGetAsync(key, writer);
+            await using RespireClient client = await ConnectWithClientCacheAsync();
+            var cache = new RespireDistributedCache(client);
+            string key = $"budget:{Guid.NewGuid():N}";
+            await cache.SetAsync(key, new byte[64], new DistributedCacheEntryOptions());
+            var writer = new ArrayBufferWriter<byte>(256);
+
+            for (int i = 0; i < Iterations; i++)
+            {
+                writer.ResetWrittenCount();
+                await cache.TryGetAsync(key, writer);
+            }
+
+            long before = GC.GetTotalAllocatedBytes(precise: true);
+
+            for (int i = 0; i < Iterations; i++)
+            {
+                writer.ResetWrittenCount();
+                await cache.TryGetAsync(key, writer);
+            }
+
+            perCall = (GC.GetTotalAllocatedBytes(precise: true) - before) / Iterations;
         }
-
-        long before = GC.GetTotalAllocatedBytes(precise: true);
-
-        for (int i = 0; i < Iterations; i++)
+        finally
         {
-            writer.ResetWrittenCount();
-            await cache.TryGetAsync(key, writer);
+            RespireTracing.Configure(tracing);
         }
-
-        long perCall = (GC.GetTotalAllocatedBytes(precise: true) - before) / Iterations;
 
         await Assert.That(perCall).IsLessThanOrEqualTo(BudgetPerCall);
     }
