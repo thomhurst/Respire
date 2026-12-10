@@ -1241,18 +1241,62 @@ public class CredentialProviderTests
     }
 
     [Test]
-    [Arguments(RespireProtocol.Resp2)]
-    [Arguments(RespireProtocol.Auto)]
-    public async Task SubscriptionsRequireStrictResp3ForRenewableCredentials(RespireProtocol protocol)
+    public async Task ExplicitResp2SubscriptionsRejectRenewableCredentialsBeforeConnecting()
     {
         await using var server = Server();
         await using var client = await RespireClient.ConnectAsync(new RespireOptions
         {
             Endpoints = { new("127.0.0.1", server.Port) },
             CredentialProvider = new Provider(),
-            Protocol = protocol,
+            Protocol = RespireProtocol.Resp2,
         });
+        var commandsBeforeSubscribe = server.ReceivedCommands.Count;
+
         await Assert.That(async () => await client.SubscribeAsync("channel")).ThrowsExactly<RespireConfigurationException>();
+        await Assert.That(server.ReceivedCommands.Count).IsEqualTo(commandsBeforeSubscribe);
+    }
+
+    [Test]
+    public async Task AutoSubscriptionsAcceptRenewableCredentialsWhenResp3IsNegotiated()
+    {
+        await using var server = new FakeRespServer(3, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("HELLO ", StringComparison.Ordinal) ? Hello
+                : command == "SUBSCRIBE channel" ? ">3\r\n$9\r\nsubscribe\r\n$7\r\nchannel\r\n:1\r\n"u8.ToArray()
+                : command == "PING" ? FakeRespServer.PongReply : FakeRespServer.OkReply,
+        };
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = { new("127.0.0.1", server.Port) },
+            Connections = 1,
+            CredentialProvider = new Provider(),
+            Protocol = RespireProtocol.Auto,
+        });
+
+        await using var subscription = await client.SubscribeAsync("channel");
+
+        await Assert.That(server.ReceivedCommands).Contains("SUBSCRIBE channel");
+    }
+
+    [Test]
+    public async Task AutoSubscriptionsRejectRenewableCredentialsWhenResp2IsNegotiated()
+    {
+        await using var server = new FakeRespServer(3, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("HELLO ", StringComparison.Ordinal)
+                ? "-ERR unknown command 'HELLO'\r\n"u8.ToArray()
+                : command == "PING" ? FakeRespServer.PongReply : FakeRespServer.OkReply,
+        };
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = { new("127.0.0.1", server.Port) },
+            Connections = 1,
+            CredentialProvider = new Provider(),
+            Protocol = RespireProtocol.Auto,
+        });
+
+        await Assert.That(async () => await client.SubscribeAsync("channel")).ThrowsExactly<RespireConfigurationException>();
+        await Assert.That(server.ReceivedCommands).DoesNotContain("SUBSCRIBE channel");
     }
 
     [Test]

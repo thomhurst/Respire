@@ -62,9 +62,10 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     private (int BufferSize, RespireSubscriptionOverflow Overflow) ValidateSubscription(
         RespireChannel[] names, RespireSubscriptionOptions options)
     {
-        if (core.Options.CredentialProvider is not null && core.Options.Protocol != RespireProtocol.Resp3)
+        // Auto is checked against the negotiated protocol when the subscription connection completes its handshake.
+        if (core.Options.CredentialProvider is not null && core.Options.Protocol == RespireProtocol.Resp2)
         {
-            throw new RespireConfigurationException("Renewable Pub/Sub credentials require Protocol = RespireProtocol.Resp3; Redis forbids AUTH while subscribed in RESP2.");
+            throw new RespireConfigurationException("Renewable Pub/Sub credentials require RESP3; Redis forbids AUTH while subscribed in RESP2.");
         }
 
         ArgumentNullException.ThrowIfNull(names);
