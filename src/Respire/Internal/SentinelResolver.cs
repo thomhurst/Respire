@@ -503,6 +503,7 @@ internal static class SentinelResolver
             Password = authenticationDisabled ? null : options.SentinelPassword ?? options.Password,
             CredentialProvider = authenticationDisabled ? null : options.SentinelCredentialProvider
                 ?? (options.SentinelPassword is null && options.SentinelUsername is null ? options.CredentialProvider : null),
+            CredentialRole = RespireCredentialRole.Sentinel,
             ClientName = null,
             Database = 0,
             Protocol = RespireProtocol.Resp2,

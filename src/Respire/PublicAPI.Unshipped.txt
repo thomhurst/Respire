@@ -1505,3 +1505,22 @@ Respire.IRespireBatchBitmapPositionsCommands
 Respire.IRespireBatchBitmapPositionsCommands.Positions(Respire.RespireKey key, bool value, long start, long end, Respire.RespireBitIndexUnit unit = Respire.RespireBitIndexUnit.Byte, long? limit = null) -> Respire.RespirePending<long[]!>!
 static Respire.RespireLexBound.Exclusive(System.ReadOnlyMemory<byte> value) -> Respire.RespireLexBound
 static Respire.RespireLexBound.Inclusive(System.ReadOnlyMemory<byte> value) -> Respire.RespireLexBound
+Respire.IRespireCredentialProvider.GetCredentialsAsync(Respire.RespireCredentialContext context, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireCredentials!>
+Respire.RespireCredentialRole
+Respire.RespireCredentialRole.Primary = 0 -> Respire.RespireCredentialRole
+Respire.RespireCredentialRole.Replica = 1 -> Respire.RespireCredentialRole
+Respire.RespireCredentialRole.Sentinel = 2 -> Respire.RespireCredentialRole
+Respire.RespireCredentialContext
+Respire.RespireCredentialContext.Deconstruct(out Respire.RespireEndpoint Endpoint, out Respire.RespireCredentialRole Role) -> void
+Respire.RespireCredentialContext.Endpoint.get -> Respire.RespireEndpoint
+Respire.RespireCredentialContext.Endpoint.init -> void
+Respire.RespireCredentialContext.Equals(Respire.RespireCredentialContext other) -> bool
+Respire.RespireCredentialContext.RespireCredentialContext() -> void
+Respire.RespireCredentialContext.RespireCredentialContext(Respire.RespireEndpoint Endpoint, Respire.RespireCredentialRole Role) -> void
+Respire.RespireCredentialContext.Role.get -> Respire.RespireCredentialRole
+Respire.RespireCredentialContext.Role.init -> void
+override Respire.RespireCredentialContext.GetHashCode() -> int
+static Respire.RespireCredentialContext.operator !=(Respire.RespireCredentialContext left, Respire.RespireCredentialContext right) -> bool
+static Respire.RespireCredentialContext.operator ==(Respire.RespireCredentialContext left, Respire.RespireCredentialContext right) -> bool
+~override Respire.RespireCredentialContext.Equals(object obj) -> bool
+~override Respire.RespireCredentialContext.ToString() -> string

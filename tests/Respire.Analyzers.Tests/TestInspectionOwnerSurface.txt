@@ -291,10 +291,11 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 118
+# Count: Respire.Networking.RespireConnection | 119
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
+Respire.Networking.RespireConnection | property CredentialContext [internal; get] : RespireCredentialContext
 Respire.Networking.RespireConnection | property IsConnectionLifetimeExpired [internal; get] : bool
 Respire.Networking.RespireConnection | property LifetimeExpiresAt [internal; get, private set] : long?
 Respire.Networking.RespireConnection | property RemainingConnectionLifetime [internal; get] : TimeSpan?

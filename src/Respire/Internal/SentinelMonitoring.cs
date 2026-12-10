@@ -628,6 +628,7 @@ internal sealed class SentinelMonitoring(
             Password = authDisabled ? null : options.SentinelPassword ?? options.Password,
             CredentialProvider = authDisabled ? null : options.SentinelCredentialProvider
                 ?? (useSeparateCredentials ? null : options.CredentialProvider),
+            CredentialRole = RespireCredentialRole.Sentinel,
             UseTls = options.SentinelUseTls ?? options.UseTls,
             TlsOptions = options.SentinelTlsOptions ?? options.TlsOptions,
             Protocol = !authDisabled && (options.SentinelCredentialProvider is not null

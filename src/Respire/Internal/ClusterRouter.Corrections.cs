@@ -49,7 +49,7 @@ internal sealed partial class ClusterRouter
                     SubscriptionConfirmationHandler = null,
                     MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled,
                 };
-                options = options.PinToPeer(original.TlsHost);
+                options = options.PinToPeer(original.TlsHost, original.CredentialContext);
                 var pool = new DedicatedConnectionPool(identity.PeerAddress, identity.PeerPort, options,
                     _options.CreateLogger($"Respire.Cluster.Correction.{original.Host}:{original.Port}"));
                 entry = new(pool);

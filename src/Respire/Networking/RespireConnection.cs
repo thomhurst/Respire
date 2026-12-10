@@ -227,6 +227,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         get;
     }
 
+    // The logical endpoint and role a credential provider sees. Peer-pinned connections
+    // dial a physical address but must request the credentials of this endpoint.
+    internal RespireCredentialContext CredentialContext
+    {
+        get;
+    }
+
     internal string? AvailabilityZone
     {
         get; private set;
@@ -397,6 +404,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         Host = host;
         TlsHost = options.TlsOptions?.TargetHost ?? host;
         Port = port;
+        CredentialContext = options.GetCredentialContext(host, port);
         ClientTrackingEnabled = options.EnableClientTracking;
         OperationMetricDatabase = options.Database;
         OperationMetricNamespace = options.Database.ToString(CultureInfo.InvariantCulture);
@@ -5798,8 +5806,10 @@ internal sealed record RespireConnectionOptions
 
     // Correction and retirement connections already name a captured physical peer.
     // Reapplying a dynamic/non-idempotent map could send a server-local client ID elsewhere.
-    internal RespireConnectionOptions PinToPeer(string tlsHost) => this with
+    internal RespireConnectionOptions PinToPeer(string tlsHost, RespireCredentialContext credentialContext) => this with
     {
+        CredentialEndpoint = credentialContext.Endpoint,
+        CredentialRole = credentialContext.Role,
         NodeAddressMap = null,
         NodeAddressResolver = null,
         UseMappedHostForTls = false,
@@ -5827,6 +5837,22 @@ internal sealed record RespireConnectionOptions
     {
         get; init;
     }
+
+    // Tells a credential provider which kind of server this connection authenticates to.
+    internal RespireCredentialRole CredentialRole
+    {
+        get; init;
+    }
+
+    // Set on peer-pinned connections, whose dialed address is a resolved or mapped peer
+    // rather than the endpoint whose credentials they need.
+    internal RespireEndpoint? CredentialEndpoint
+    {
+        get; init;
+    }
+
+    internal RespireCredentialContext GetCredentialContext(string host, int port)
+        => new(CredentialEndpoint ?? new(host, port), CredentialRole);
 
     internal TimeSpan CredentialRefreshBeforeExpiry
     {

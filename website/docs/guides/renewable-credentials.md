@@ -54,6 +54,55 @@ For ready-made providers, see [Azure Managed Redis](azure-managed-redis.md) (Mic
 [AWS IAM credentials](aws-iam-credentials.md) (ElastiCache and MemoryDB), and
 [Google Cloud Memorystore](google-cloud-memorystore.md) (Redis Cluster and Valkey).
 
+## Per-endpoint credentials
+
+When servers in one deployment use different passwords, implement the overload that takes a
+`RespireCredentialContext`. Respire calls it for every connection attempt and every renewal. The
+context carries the `Endpoint` the connection authenticates to and its `Role`:
+
+| Role | Connections |
+| --- | --- |
+| `Primary` | The standalone server, the Sentinel-discovered primary, Cluster primaries |
+| `Replica` | `ReplicaEndpoints`, Sentinel-discovered replicas, Cluster replicas |
+| `Sentinel` | Sentinel discovery and monitoring |
+
+`Endpoint` is the configured or discovered address, before `NodeAddressMap` or a node address
+resolver rewrites it. The overload's default implementation ignores the context and calls
+`GetCredentialsAsync(CancellationToken)`, so existing providers keep working unchanged. When you
+implement the context overload, still implement the original method; Respire does not call it, so
+it can return credentials for the primary or throw.
+
+<!-- doc-test-tail-declaration: split-before=public sealed class PerNodeCredentials -->
+```csharp
+await using var client = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("redis-primary.internal", 6379) },
+    ReplicaEndpoints = [new RespireEndpoint("redis-replica.internal", 6379)],
+    CredentialProvider = new PerNodeCredentials(configuration),
+});
+
+public sealed class PerNodeCredentials(
+    Microsoft.Extensions.Configuration.IConfiguration configuration) : IRespireCredentialProvider
+{
+    public ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Respire calls the context overload.");
+
+    public ValueTask<RespireCredentials> GetCredentialsAsync(
+        RespireCredentialContext context, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var password = configuration[$"Redis:Passwords:{context.Endpoint.Host}"]
+            ?? throw new InvalidOperationException("Redis password is missing.");
+        return ValueTask.FromResult(new RespireCredentials(configuration["Redis:Username"], password));
+    }
+}
+```
+
+Each connection keeps the ACL user it first authenticated with, so return the same username for
+an endpoint on every call. `Role` describes the server when Respire created the connection. After
+a failover, an existing connection can keep its old role, so key credentials by endpoint when
+servers that can swap roles use different passwords.
+
 ## Ownership and identity
 
 - The application owns the provider and keeps it alive until every client using it is disposed. Respire never disposes it.

@@ -1205,7 +1205,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
                 }
                 // Standalone replicas use ROLE validation, not Cluster's READONLY handshake.
                 pool = _dedicatedPool ??= new(endpoint.Host, endpoint.Port,
-                    owner.CreateConnectionOptions(), owner.Logger);
+                    owner.CreateConnectionOptions() with { CredentialRole = RespireCredentialRole.Replica }, owner.Logger);
             }
             finally { _gate.Release(); }
 
@@ -1363,7 +1363,11 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
                 {
                     var multiplexer = await RespireConnectionMultiplexer.CreateAsync(
                         endpoint.Host, endpoint.Port, owner.Options.Connections,
-                        owner.CreateConnectionOptions(enableReplicaRedirects: true) with { ReplicaRedirectReadOnly = true },
+                        owner.CreateConnectionOptions(enableReplicaRedirects: true) with
+                        {
+                            ReplicaRedirectReadOnly = true,
+                            CredentialRole = RespireCredentialRole.Replica,
+                        },
                         owner.Logger, linked.Token).ConfigureAwait(false);
 
                     try
