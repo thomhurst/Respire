@@ -122,6 +122,12 @@ public sealed class RespireReconnectLimitException : RespireConnectionException
 /// <summary>The byte stream violated the RESP protocol; the connection is no longer usable.</summary>
 public sealed class RespireProtocolException : RespireException
 {
+    // The malformed reply started with a TLS record type byte, as a TLS server sends to a plaintext client.
+    internal bool IsTlsRecord
+    {
+        get; init;
+    }
+
     /// <summary>Creates a protocol exception.</summary>
     public RespireProtocolException(string message) : base(message)
     {

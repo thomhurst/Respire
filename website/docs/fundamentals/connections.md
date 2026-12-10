@@ -430,6 +430,24 @@ revocation data the application can reach. Keep the CA certificate alive until t
 disposed, and update it when the CA rotates. There is no connection-string option for a CA file.
 Never use a `RemoteCertificateValidationCallback` that accepts every certificate.
 
+### TLS setting mismatches
+
+When a connection fails in a way that points to a TLS setting, Respire adds a hint to the
+exception message and keeps the original failure as `InnerException`:
+
+- TLS is on, but the server does not answer the TLS handshake (it closes the connection or sends
+  plaintext). The message says the server may not have TLS enabled.
+- TLS is off, but the server closes the connection or answers with TLS data during the Redis
+  handshake. The message says the server may require TLS. The hint needs a Redis handshake command. With
+  settings that send none during connect (for example RESP2 with no password, client name or
+  library name), the failure surfaces on the first command without the hint.
+- The server certificate does not match the expected host name. The message names that host and
+  points to `sslHost` or `TlsOptions.TargetHost`. Set the target host when you connect by IP address
+  or through an alias that is not on the certificate.
+
+The exception type stays the same as without the hint, so `catch` blocks and retry classification
+behave as before. Other failures, such as a refused connection or a timeout, keep their messages.
+
 ## URI query options
 
 ```text
