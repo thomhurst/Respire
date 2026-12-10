@@ -1037,9 +1037,9 @@ public sealed record RespireOptions
             nameof(ReplicaLatencyTolerance), "must be nonnegative when provided");
         Require(ClientAvailabilityZone is null || !string.IsNullOrWhiteSpace(ClientAvailabilityZone),
             nameof(ClientAvailabilityZone), "must be nonempty when provided");
-        Require(LibraryName is null || LibraryName.Length > 0 && LibraryName.All(static character => character is >= '!' and <= '~'),
+        Require(LibraryName is null || IsValidClientMetadataToken(LibraryName),
             nameof(LibraryName), "must be nonempty and contain only ASCII characters from ! through ~ when provided");
-        Require(LibraryVersion is null || LibraryVersion.Length > 0 && LibraryVersion.All(static character => character is >= '!' and <= '~'),
+        Require(LibraryVersion is null || IsValidClientMetadataToken(LibraryVersion),
             nameof(LibraryVersion), "must be nonempty and contain only ASCII characters from ! through ~ when provided");
         Require(ReadFrom is not (RespireReadFrom.AzAffinity or RespireReadFrom.AzAffinityReplicasAndPrimary)
             || ClientAvailabilityZone is not null, nameof(ClientAvailabilityZone), "is required for AZ-affinity reads");
@@ -1270,6 +1270,10 @@ public sealed record RespireOptions
             throw new RespireConfigurationException($"RespireOptions.{optionName} {requirement}.");
         }
     }
+
+    // CLIENT SETINFO LIB-NAME and LIB-VER values must be nonempty printable ASCII without spaces.
+    private static bool IsValidClientMetadataToken(string value) =>
+        value.Length > 0 && value.All(static character => character is >= '!' and <= '~');
 
     internal ILogger? CreateLogger(string category) => LoggerFactory?.CreateLogger(category);
 
