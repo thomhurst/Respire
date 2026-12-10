@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.Caching.Distributed;
 using Respire.Commands;
@@ -503,6 +504,155 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
         await Assert.That(slowClient.SetCalls).IsEqualTo(2);
         await Assert.That(slowClient.ScriptCalls).IsEqualTo(1);
         await Assert.That(await Cache.GetAsync("slow-lease-placement")).IsNull();
+    }
+
+    [Test]
+    public async Task RemoveAsync_MemberPinningClient_KeepsWrappedLeaseOnPinnedMember()
+    {
+        const string key = "pinned-wrapped-remove";
+        await Cache.SetAsync(key, [1], new DistributedCacheEntryOptions());
+        // The leased delete loses its reply, so the cache revokes the lease. Every call of the
+        // removal, the revocation included, must reach the member pinned when the removal started.
+        var pinned = new ScriptInterceptingClient(Client, (_, _) => throw new IOException("reply lost"));
+        var switching = MemberPinningProxy.Create(Client, pinned);
+        await using var cache = new RespireDistributedCache(switching.Client)
+        {
+            // Revocation on the pinned member returns at once; a missed revocation would wait for expiry.
+            WrappedRemovalMinimumLeaseTtl = TimeSpan.FromSeconds(10),
+            WrappedRemovalMaximumLeaseTtl = TimeSpan.FromSeconds(20),
+            WrappedRemovalTimeout = TimeSpan.FromSeconds(30),
+        };
+        switching.UnpinnedCalls.Clear();
+        Exception? failure = null;
+
+        try
+        {
+            await cache.RemoveAsync(key).WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception error)
+        {
+            failure = error;
+        }
+
+        await Assert.That(failure).IsTypeOf<IOException>();
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(pinned.SetCalls).IsEqualTo(1);
+        await Assert.That(pinned.ScriptCalls).IsEqualTo(1);
+        await Assert.That(await Client.Keys.ExistsAsync(pinned.LastSetKey)).IsFalse();
+        await Assert.That(await Cache.GetAsync(key)).IsNotNull();
+    }
+
+    [Test]
+    public async Task RemoveAsync_MemberPinningClient_UsesGuardedRemovalOfPinnedRespireClient()
+    {
+        const string key = "pinned-wire-remove";
+        await Cache.SetAsync(key, [1], new DistributedCacheEntryOptions());
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, Client);
+        await using var cache = new RespireDistributedCache(switching.Client);
+        switching.UnpinnedCalls.Clear();
+
+        await cache.RemoveAsync(key).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.SetCalls).IsEqualTo(0);
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+        await Assert.That(await Cache.GetAsync(key)).IsNull();
+    }
+
+    [Test]
+    public async Task SetAsync_MemberPinningClient_SendsDelayedTtlCorrectionToPinnedMember()
+    {
+        const string key = "pinned-delayed-set";
+        // The set's reply arrives after the delay tolerance, so the cache sends a TTL correction.
+        // The set and its correction must both reach the member pinned when the set started.
+        var pinned = new ScriptInterceptingClient(Client, async (call, send) =>
+        {
+            if (call == 1)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1200));
+            }
+
+            return await send();
+        });
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, pinned);
+        await using var cache = new RespireDistributedCache(switching.Client);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+
+        await cache.SetAsync(key, [1], new DistributedCacheEntryOptions { AbsoluteExpiration = deadline })
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+        await Assert.That(pinned.ScriptCalls).IsEqualTo(2);
+
+        // The corrected TTL is derived from the server's clock and the uncorrected one would exceed the
+        // remaining time by about the 1200 ms delay, so allow a small clock skew between test host and server.
+        var remaining = (long)(deadline - DateTimeOffset.UtcNow).TotalMilliseconds;
+        await Assert.That(await PttlAsync(key)).IsLessThanOrEqualTo(remaining + 250);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReadOrRefresh_MemberPinningClient_SendsDelayedTtlCorrectionToPinnedMember(bool refresh)
+    {
+        var key = refresh ? "pinned-delayed-refresh" : "pinned-delayed-get";
+        await Cache.SetAsync(key, [1], new DistributedCacheEntryOptions
+        {
+            AbsoluteExpiration = DateTimeOffset.UtcNow.AddMinutes(5),
+            SlidingExpiration = TimeSpan.FromMinutes(1),
+        });
+        // The sliding re-arm's reply arrives after the delay tolerance, so the cache sends a TTL
+        // correction. The re-arm and its correction must both reach the pinned member.
+        var pinned = new ScriptInterceptingClient(Client, async (call, send) =>
+        {
+            if (call == 1)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1200));
+            }
+
+            return await send();
+        });
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, pinned);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        if (refresh)
+        {
+            await cache.RefreshAsync(key).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            await Assert.That(await cache.GetAsync(key).WaitAsync(TimeSpan.FromSeconds(10)))
+                .IsEquivalentTo(new byte[] { 1 });
+        }
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+        await Assert.That(pinned.ScriptCalls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task MemberPinningClient_ReusesTheCacheOfAnUnchangedMember()
+    {
+        const string key = "pinned-wire-roundtrip";
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, Client);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        await cache.SetAsync(key, [7], new DistributedCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(1) });
+        await cache.RefreshAsync(key);
+
+        await Assert.That(await cache.GetAsync(key)).IsEquivalentTo(new byte[] { 7 });
+        await Assert.That(switching.PinCount).IsEqualTo(3);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
     }
 
     [Test]
@@ -2024,6 +2174,70 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
 
         // The test owns the wrapped client's lifetime.
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    internal interface IMemberPinningClient : IRespireClient, IRespireNameResolver, IRespireMemberPinning;
+
+    /// <summary>
+    /// Stands in for a client that switches members per call, such as a failover group's client:
+    /// <see cref="IRespireMemberPinning.PinMember"/> returns <see cref="Pinned"/>, and every other
+    /// call goes to <see cref="Unpinned"/> and is recorded.
+    /// </summary>
+    public class MemberPinningProxy : DispatchProxy
+    {
+        public IRespireClient Unpinned
+        {
+            get; private set;
+        } = null!;
+
+        public IRespireClient Pinned
+        {
+            get; private set;
+        } = null!;
+
+        public IRespireClient Client => (IRespireClient)(object)this;
+
+        public List<string> UnpinnedCalls
+        {
+            get;
+        } = [];
+
+        public int PinCount
+        {
+            get; private set;
+        }
+
+        internal static MemberPinningProxy Create(IRespireClient unpinned, IRespireClient pinned)
+        {
+            var proxy = (MemberPinningProxy)(object)Create<IMemberPinningClient, MemberPinningProxy>();
+            proxy.Unpinned = unpinned;
+            proxy.Pinned = pinned;
+            return proxy;
+        }
+
+        protected override object? Invoke(MethodInfo? method, object?[]? arguments)
+        {
+            if (method!.Name == nameof(IRespireMemberPinning.PinMember))
+            {
+                PinCount++;
+                return Pinned;
+            }
+
+            lock (UnpinnedCalls)
+            {
+                UnpinnedCalls.Add(method.Name);
+            }
+
+            try
+            {
+                return method.Invoke(Unpinned, arguments);
+            }
+            catch (TargetInvocationException error) when (error.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.InnerException);
+                throw;
+            }
+        }
     }
 
     private sealed class BlockingUnlinkKeyCommands(IRespireKeyCommands inner) : IRespireKeyCommands

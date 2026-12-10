@@ -187,7 +187,7 @@ public static class RespireServiceCollectionExtensions
         return builder.Build();
     }
 
-    private static RespireOptions Resolve(IServiceProvider provider, Func<IServiceProvider, RespireOptions> configure)
+    internal static RespireOptions Resolve(IServiceProvider provider, Func<IServiceProvider, RespireOptions> configure)
     {
         var options = configure(provider) ?? throw new InvalidOperationException(
             "The Respire options factory returned null.");
@@ -200,10 +200,11 @@ public static class RespireServiceCollectionExtensions
         return options;
     }
 
-    private static void ThrowIfRegistered(IServiceCollection services, string? serviceKey)
+    internal static void ThrowIfRegistered(IServiceCollection services, string? serviceKey)
     {
         var duplicate = services.Any(descriptor =>
-            (descriptor.ServiceType == typeof(RespireClient) || descriptor.ServiceType == typeof(IRespireClient)) &&
+            (descriptor.ServiceType == typeof(RespireClient) || descriptor.ServiceType == typeof(IRespireClient)
+                || descriptor.ServiceType == typeof(RespireFailoverGroup)) &&
             (serviceKey is null
                 ? !descriptor.IsKeyedService
                 : descriptor.IsKeyedService && Equals(descriptor.ServiceKey, serviceKey)));

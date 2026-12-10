@@ -208,6 +208,14 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     // degrades to the plain command path and keeps only its weaker ordering.
     private readonly RespireClient? _wireClient;
 
+    // A client that switches between members per call (a failover group) is pinned to one member
+    // for each operation, which then runs through a cache bound to that member. A write or refresh
+    // and its TTL correction, and a removal's lease, delete and revocation, must reach the same
+    // server: a correction sent to another member would leave the first member's stale TTL in
+    // place. The member's cache also restores the wire-level guarantees when the member is a
+    // RespireClient. The last member's cache is reused until the group switches.
+    private MemberCache? _memberCache;
+
     // HybridCache observes physical L2 keys on a separate tracking connection. The Lua
     // connection retains its existing cache, codec, and atomic expiration behavior.
     internal RespireKey ResolveCoherenceKey(string key) => _client.ResolveKey(key);
@@ -252,12 +260,48 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         _wireClient = _client as RespireClient;
     }
 
+    // A cache bound to one pinned member. The member already carries the instance-name prefix.
+    private RespireDistributedCache(IRespireClient member, IRespireValueCodec? valueCodec, bool disableSlidingExpiration)
+    {
+        _client = member;
+        _valueCodec = valueCodec;
+        _disableSlidingExpiration = disableSlidingExpiration;
+        _wireClient = member as RespireClient;
+    }
+
     /// <summary>Owns <paramref name="ownedClient"/> — disposes it with the cache.</summary>
     internal RespireDistributedCache(RespireClient ownedClient, RespireCacheOptions? options)
         : this((IRespireClient)ownedClient, options)
     {
         _ownedClient = ownedClient;
     }
+
+    // Resolves the cache an operation runs through, before its command hook is chosen: the
+    // pinned member's hook then admits and observes the operation once, as it would for a
+    // RespireClient used directly.
+    private RespireDistributedCache ForOperation() => PinMember() ?? this;
+
+    private RespireDistributedCache? PinMember()
+    {
+        if (_client is not IRespireMemberPinning pinning)
+        {
+            return null;
+        }
+
+        var member = pinning.PinMember();
+        var cached = Volatile.Read(ref _memberCache);
+
+        if (cached is not null && ReferenceEquals(cached.Member, member))
+        {
+            return cached.Cache;
+        }
+
+        var cache = new RespireDistributedCache(member, _valueCodec, _disableSlidingExpiration);
+        Volatile.Write(ref _memberCache, new MemberCache(member, cache));
+        return cache;
+    }
+
+    private sealed record MemberCache(IRespireClient Member, RespireDistributedCache Cache);
 
     private static IRespireClient ApplyInstanceName(IRespireClient client, RespireCacheOptions? options)
         => string.IsNullOrEmpty(options?.InstanceName) ? client : client.WithKeyPrefix(options.InstanceName);
@@ -268,15 +312,20 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     /// <inheritdoc/>
     public async Task<byte[]?> GetAsync(string key, CancellationToken token = default)
         => await DispatchResponseSource<byte[]?>.Run((Cache: this, Key: key, Token: token),
-            static (state, owner) => state.Cache._wireClient?.Core.Options.CommandHook is { } hook
-                ? CommandHookScope.RunAsync(hook, "GET", state.Token, (state.Cache, state.Key, state.Token, Owner: owner),
-                    static s => s.Cache.GetCoreAsync(s.Key, s.Token, s.Owner),
-                    static s =>
-                    {
-                        ArgumentNullException.ThrowIfNull(s.Key, "key");
-                        return "GET";
-                    })
-                : state.Cache.GetCoreAsync(state.Key, state.Token, owner)).ConfigureAwait(false);
+            static (state, owner) =>
+            {
+                var cache = state.Cache.ForOperation();
+
+                return cache._wireClient?.Core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "GET", state.Token, (Cache: cache, state.Key, state.Token, Owner: owner),
+                        static s => s.Cache.GetCoreAsync(s.Key, s.Token, s.Owner),
+                        static s =>
+                        {
+                            ArgumentNullException.ThrowIfNull(s.Key, "key");
+                            return "GET";
+                        })
+                    : cache.GetCoreAsync(state.Key, state.Token, owner);
+            }).ConfigureAwait(false);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -304,17 +353,22 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     /// <inheritdoc/>
     public ValueTask<bool> TryGetAsync(string key, IBufferWriter<byte> destination, CancellationToken token = default)
         => DispatchResponseSource<bool>.Run((Cache: this, Key: key, Destination: destination, Token: token),
-            static (state, owner) => state.Cache._wireClient?.Core.Options.CommandHook is { } hook
-                ? CommandHookScope.RunAsync(hook, "GET", state.Token,
-                    (state.Cache, state.Key, state.Destination, state.Token, Owner: owner),
-                    static s => s.Cache.TryGetCoreAsync(s.Key, s.Destination, s.Token, s.Owner),
-                    static s =>
-                    {
-                        ArgumentNullException.ThrowIfNull(s.Key, "key");
-                        ArgumentNullException.ThrowIfNull(s.Destination, "destination");
-                        return "GET";
-                    })
-                : state.Cache.TryGetCoreAsync(state.Key, state.Destination, state.Token, owner));
+            static (state, owner) =>
+            {
+                var cache = state.Cache.ForOperation();
+
+                return cache._wireClient?.Core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "GET", state.Token,
+                        (Cache: cache, state.Key, state.Destination, state.Token, Owner: owner),
+                        static s => s.Cache.TryGetCoreAsync(s.Key, s.Destination, s.Token, s.Owner),
+                        static s =>
+                        {
+                            ArgumentNullException.ThrowIfNull(s.Key, "key");
+                            ArgumentNullException.ThrowIfNull(s.Destination, "destination");
+                            return "GET";
+                        })
+                    : cache.TryGetCoreAsync(state.Key, state.Destination, state.Token, owner);
+            });
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -390,10 +444,11 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         try
         {
             ArgumentNullException.ThrowIfNull(value);
+            var cache = ForOperation();
             return DispatchResponseSource.Complete(owner.Attach(DispatchResponseSource.Await(
-                _wireClient?.Core.Options.CommandHook is { } hook
+                cache._wireClient?.Core.Options.CommandHook is { } hook
                     ? CommandHookScope.RunAsync(hook, "SET", token,
-                        (Cache: this, Key: key, Value: value, Options: options, Token: token, owner.Observation),
+                        (Cache: cache, Key: key, Value: value, Options: options, Token: token, owner.Observation),
                         static s => s.Cache.SetCoreAsync(s.Key, s.Value, s.Options, s.Token, s.Observation),
                         static s =>
                         {
@@ -401,7 +456,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                             s.Cache.ValidateSetOptions(s.Options);
                             return "SET";
                         })
-                    : SetCoreAsync(key, value, options, token, owner.Observation)))).AsTask();
+                    : cache.SetCoreAsync(key, value, options, token, owner.Observation)))).AsTask();
         }
         catch (Exception error) { owner.Fail(error); throw; }
     }
@@ -417,10 +472,11 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
         try
         {
+            var cache = ForOperation();
             return DispatchResponseSource.Complete(owner.Attach(DispatchResponseSource.Await(
-                _wireClient?.Core.Options.CommandHook is { } hook
+                cache._wireClient?.Core.Options.CommandHook is { } hook
                     ? CommandHookScope.RunAsync(hook, "SET", token,
-                        (Cache: this, Key: key, Value: value, Options: options, Token: token, owner.Observation),
+                        (Cache: cache, Key: key, Value: value, Options: options, Token: token, owner.Observation),
                         static s => s.Cache.SetSequenceCoreAsync(s.Key, s.Value, s.Options, s.Token, s.Observation),
                         static s =>
                         {
@@ -428,7 +484,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                             s.Cache.ValidateSetOptions(s.Options);
                             return "SET";
                         })
-                    : SetSequenceCoreAsync(key, value, options, token, owner.Observation))));
+                    : cache.SetSequenceCoreAsync(key, value, options, token, owner.Observation))));
         }
         catch (Exception error) { owner.Fail(error); throw; }
     }
@@ -807,15 +863,20 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     public async Task RefreshAsync(string key, CancellationToken token = default)
         => await DispatchResponseSource.Complete(DispatchResponseSource<bool>.Run(
             (Cache: this, Key: key, Token: token),
-            static (state, owner) => state.Cache._wireClient?.Core.Options.CommandHook is { } hook
-                ? CommandHookScope.RunAsync(hook, "REFRESH", state.Token, (state.Cache, state.Key, state.Token, Owner: owner),
-                    static s => s.Cache.RefreshCoreAsync(s.Key, s.Token, s.Owner),
-                    static s =>
-                    {
-                        ArgumentNullException.ThrowIfNull(s.Key, "key");
-                        return "REFRESH";
-                    })
-                : state.Cache.RefreshCoreAsync(state.Key, state.Token, owner))).ConfigureAwait(false);
+            static (state, owner) =>
+            {
+                var cache = state.Cache.ForOperation();
+
+                return cache._wireClient?.Core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "REFRESH", state.Token, (Cache: cache, state.Key, state.Token, Owner: owner),
+                        static s => s.Cache.RefreshCoreAsync(s.Key, s.Token, s.Owner),
+                        static s =>
+                        {
+                            ArgumentNullException.ThrowIfNull(s.Key, "key");
+                            return "REFRESH";
+                        })
+                    : cache.RefreshCoreAsync(state.Key, state.Token, owner);
+            })).ConfigureAwait(false);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -841,15 +902,20 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     /// <inheritdoc/>
     public async Task RemoveAsync(string key, CancellationToken token = default)
         => await DispatchResponseSource.Run((Cache: this, Key: key, Token: token),
-            static (state, owner) => state.Cache._wireClient?.Core.Options.CommandHook is { } hook
-                ? CommandHookScope.RunAsync(hook, "UNLINK", state.Token, (state.Cache, state.Key, state.Token, Owner: owner),
-                    static s => s.Cache.RemoveCoreAsync(s.Key, s.Token, s.Owner),
-                    static s =>
-                    {
-                        ArgumentNullException.ThrowIfNull(s.Key, "key");
-                        return "UNLINK";
-                    })
-                : state.Cache.RemoveCoreAsync(state.Key, state.Token, owner)).ConfigureAwait(false);
+            static (state, owner) =>
+            {
+                var cache = state.Cache.ForOperation();
+
+                return cache._wireClient?.Core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "UNLINK", state.Token, (Cache: cache, state.Key, state.Token, Owner: owner),
+                        static s => s.Cache.RemoveCoreAsync(s.Key, s.Token, s.Owner),
+                        static s =>
+                        {
+                            ArgumentNullException.ThrowIfNull(s.Key, "key");
+                            return "UNLINK";
+                        })
+                    : cache.RemoveCoreAsync(state.Key, state.Token, owner);
+            }).ConfigureAwait(false);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -870,17 +936,20 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         // expired, so a copy already flushed to the server cannot delete anything written after
         // the caller saw the failure. A mocked/decorated client gets the same lease invariant
         // through public client APIs; its token-less lease revocation is bounded by expiry.
+        // A failover group's client is pinned to one member for the whole removal (RemoveAsync
+        // runs this on the member's cache): a lease placed on one server and revoked on another
+        // would report revocation while the first server's lease and delete stay live.
         if (_wireClient is { } wire)
         {
             await wire.UnlinkGuardedAsync(key, token, observation).ConfigureAwait(false);
         }
         else
         {
-            await UnlinkWrappedGuardedAsync(key, token, observation).ConfigureAwait(false);
+            await UnlinkWrappedGuardedAsync(_client, key, token, observation).ConfigureAwait(false);
         }
     }
 
-    private async Task UnlinkWrappedGuardedAsync(string key, CancellationToken cancellationToken,
+    private async Task UnlinkWrappedGuardedAsync(IRespireClient client, string key, CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation)
     {
         using var timeoutSource = CommandTimeoutCancellation.Create(
@@ -891,7 +960,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
         try
         {
-            await UnlinkWrappedLeasedAsync(key, timeoutSource.Token, errors).ConfigureAwait(false);
+            await UnlinkWrappedLeasedAsync(client, key, timeoutSource.Token, errors).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -908,21 +977,21 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         finally { errors.CompleteForeground(observation, failure); }
     }
 
-    private async Task UnlinkWrappedLeasedAsync(string key, CancellationToken cancellationToken,
+    private async Task UnlinkWrappedLeasedAsync(IRespireClient client, string key, CancellationToken cancellationToken,
         CorrectionErrors errors)
     {
         var leaseTtl = WrappedRemovalMinimumLeaseTtl;
 
         while (true)
         {
-            var effectiveKey = _client.ResolveKey(key);
+            var effectiveKey = client.ResolveKey(key);
             var lease = RespireClient.CreateClusterRemovalLeaseKey(effectiveKey.ClusterSlot);
 
             // If this wait is abandoned, only an unused expiring lease can land late; the
             // deletion script is not sent until placement is confirmed.
             var placementStart = Stopwatch.GetTimestamp();
             await ExecuteWrappedCommandAsync(
-                    (Client: _client, Lease: lease, Ttl: leaseTtl, Token: cancellationToken), errors,
+                    (Client: client, Lease: lease, Ttl: leaseTtl, Token: cancellationToken), errors,
                     static state => state.Client.SetAsync(state.Lease, (RespireValue)1, state.Ttl,
                         cancellationToken: state.Token))
                 .AsTask()
@@ -950,7 +1019,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
             try
             {
                 removal = ExecuteWrappedCommandAsync(
-                        (Client: _client, Key: key, Lease: lease, Token: cancellationToken), errors,
+                        (Client: client, Key: key, Lease: lease, Token: cancellationToken), errors,
                         static state => state.Client.Scripts.ExecuteLeaseAsync(
                             RespireClient.LeasedUnlinkScript, [state.Key, state.Lease],
                             cancellationToken: state.Token))
@@ -973,7 +1042,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
                     _ = ObserveWrappedRemovalAsync(removal);
                 }
 
-                await MakeWrappedRemovalHarmlessAsync(lease, leaseStart, leaseTtl, errors).ConfigureAwait(false);
+                await MakeWrappedRemovalHarmlessAsync(client, lease, leaseStart, leaseTtl, errors).ConfigureAwait(false);
                 throw;
             }
         }
@@ -994,6 +1063,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     }
 
     private async Task MakeWrappedRemovalHarmlessAsync(
+        IRespireClient client,
         RespireKey lease,
         long leaseStart,
         TimeSpan leaseTtl,
@@ -1007,7 +1077,7 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
 
             try
             {
-                revoke = ExecuteWrappedCommandAsync((Client: _client, Lease: lease), errors,
+                revoke = ExecuteWrappedCommandAsync((Client: client, Lease: lease), errors,
                     static state => state.Client.Keys.UnlinkAsync(state.Lease)).AsTask();
                 await revoke.WaitAsync(remaining).ConfigureAwait(false);
                 return;

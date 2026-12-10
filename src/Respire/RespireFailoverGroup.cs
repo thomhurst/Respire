@@ -118,9 +118,12 @@ public static class RespireFailoverSwitchReasons
 {
     /// <summary>The group selected its first healthy endpoint.</summary>
     /// <remarks>
-    /// The first selection happens inside <see cref="RespireFailoverGroup.ConnectAsync(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?, CancellationToken)"/>,
-    /// before callers can subscribe to <see cref="RespireFailoverGroup.EndpointSwitched"/>, so this reason is
-    /// reported only through the <c>respire.failover.endpoint.switches</c> metric and logs.
+    /// For a group from <see cref="RespireFailoverGroup.ConnectAsync(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?, CancellationToken)"/>,
+    /// the first selection happens before callers can subscribe to <see cref="RespireFailoverGroup.EndpointSwitched"/>,
+    /// so this reason is reported only through the <c>respire.failover.endpoint.switches</c> metric and logs.
+    /// A group from <see cref="RespireFailoverGroup.Create(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?)"/>
+    /// selects in the background, so a handler subscribed before that selection completes receives this reason;
+    /// a later handler does not.
     /// </remarks>
     public const string FirstHealthy = "first-healthy";
 
@@ -181,6 +184,9 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
     private Task? _monitor;
     private Task? _disposal;
     private CandidateState? _active;
+    // Set only by Create: the highest-priority candidate, served until the first selection decision.
+    private CandidateState? _provisional;
+    private RespireFailoverGroupClient? _client;
     // Guarded by _gate: the endpoint observed when _active was selected.
     private RespireEndpoint? _activeEndpoint;
     private bool _hasSelected;
@@ -214,6 +220,9 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
     /// <summary>Raised when health policy changes the selected endpoint after <see cref="ConnectAsync(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?, CancellationToken)"/> returns.</summary>
     /// <remarks>
     /// The initial selection made during connection is not raised; read <see cref="ActiveClient"/> after connecting instead.
+    /// A group from <see cref="Create(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?)"/> raises its first
+    /// selection with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/>, but only to handlers subscribed before that
+    /// selection completes.
     /// Handlers run synchronously on the health monitor, so a slow handler delays the next probe round.
     /// Keep handlers short, and never wait for <see cref="DisposeAsync"/> from a handler, synchronously or
     /// asynchronously: disposal waits for the monitor, which is running the handler. Handler exceptions are
@@ -233,14 +242,53 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
     /// <exception cref="RespireConnectionException">
     /// No healthy endpoint is currently available. Check <see cref="IsConnected"/> to avoid the exception.
     /// </exception>
-    public IRespireClient ActiveClient
+    public IRespireClient ActiveClient => ActiveMember;
+
+    /// <summary>
+    /// A client that sends each operation to the member that is active when the operation starts.
+    /// Inject or pass this where code expects one <see cref="IRespireClient"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each method call, and each read of a command facet such as <see cref="IRespireClient.Strings"/>, uses the
+    /// current <see cref="ActiveClient"/>. A facet, batch, transaction or subscription obtained before a switch
+    /// stays on its original member, so read the facet again for each operation and recreate subscriptions
+    /// after <see cref="EndpointSwitched"/>. Views from <see cref="IRespireClient.WithKeyPrefix(string)"/> and the
+    /// other <c>With</c> methods follow switches too. <see cref="IRespireClient.ConnectionStateChanged"/> reports
+    /// changes from every member.
+    /// </para>
+    /// <para>
+    /// Operations throw <see cref="RespireConnectionException"/> while no member is healthy. Disposing this client
+    /// disposes the group; disposing one of its <c>With</c> views does nothing.
+    /// </para>
+    /// </remarks>
+    public IRespireClient Client
     {
         get
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return Volatile.Read(ref _active)?.Client
+            return Volatile.Read(ref _client) ?? InitializeClient();
+        }
+    }
+
+    internal RespireClient ActiveMember
+    {
+        get
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            // Read the provisional candidate first: selection publishes _active before clearing it.
+            var provisional = Volatile.Read(ref _provisional);
+            return Volatile.Read(ref _active)?.Client ?? provisional?.Client
                 ?? throw new RespireConnectionException("No healthy Redis endpoint is available in the failover group.");
         }
+    }
+
+    internal IEnumerable<RespireClient> Members => _candidates.Select(static candidate => candidate.Client);
+
+    private RespireFailoverGroupClient InitializeClient()
+    {
+        var created = new RespireFailoverGroupClient(this);
+        return Interlocked.CompareExchange(ref _client, created, null) ?? created;
     }
 
     /// <summary>
@@ -313,82 +361,193 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
         CancellationToken cancellationToken = default)
         => ConnectCoreAsync(candidates, options, clock, cancellationToken);
 
+    /// <summary>
+    /// Creates a group without connecting and starts background health probes. Use this where
+    /// construction cannot wait, such as a dependency-injection factory.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The first probe round starts at once. Until it selects an endpoint, <see cref="ActiveClient"/> returns
+    /// the highest-priority candidate, whose first command connects as a lazy <see cref="RespireClient"/> does,
+    /// and <see cref="IsConnected"/> is <see langword="false"/>. After that round, the group behaves as one
+    /// returned by <see cref="ConnectAsync(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?, CancellationToken)"/>.
+    /// </para>
+    /// <para>
+    /// Configuration rules are checked here. Candidates that turn out to share a deployment are marked
+    /// unhealthy by the probes rather than rejected. The first selection raises <see cref="EndpointSwitched"/>
+    /// with <see cref="RespireFailoverSwitchReasons.FirstHealthy"/>; the probe round runs in the background, so a
+    /// handler subscribed after it completes does not see that event.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="candidates"/> is null.</exception>
+    /// <exception cref="ArgumentException">There are no candidates, or a candidate is null.</exception>
+    /// <exception cref="RespireConfigurationException">A candidate or the group options are invalid.</exception>
+    public static RespireFailoverGroup Create(
+        IEnumerable<RespireFailoverCandidate> candidates,
+        RespireFailoverGroupOptions? options = null)
+        => CreateCore(candidates, options, TimeProvider.System);
+
+    internal static RespireFailoverGroup Create(
+        IEnumerable<RespireFailoverCandidate> candidates,
+        RespireFailoverGroupOptions? options,
+        TimeProvider clock)
+        => CreateCore(candidates, options, clock);
+
+    /// <summary>Checks candidate and group settings with the rules used by <see cref="Create(IEnumerable{RespireFailoverCandidate}, RespireFailoverGroupOptions?)"/>, without creating clients.</summary>
+    internal static void Validate(IEnumerable<RespireFailoverCandidate> candidates, RespireFailoverGroupOptions? options)
+    {
+        (options ?? new RespireFailoverGroupOptions()).Validate();
+        _ = PrepareCandidates(candidates);
+    }
+
+    private static RespireFailoverGroup CreateCore(
+        IEnumerable<RespireFailoverCandidate> candidates,
+        RespireFailoverGroupOptions? options,
+        TimeProvider clock)
+    {
+        var group = Build(candidates, options, clock);
+        var first = group._candidates[0];
+
+        foreach (var candidate in group._candidates)
+        {
+            if (candidate.Precedes(first))
+            {
+                first = candidate;
+            }
+        }
+
+        group._provisional = first;
+        // The first round starts at once; run it off the caller, which can be a dependency-injection factory.
+        group._monitor = Task.Run(() => group.MonitorAsync(probeImmediately: true));
+        return group;
+    }
+
+    /// <summary>Validates every candidate, then creates one lazy client per candidate. Nothing connects.</summary>
+    private static RespireFailoverGroup Build(
+        IEnumerable<RespireFailoverCandidate> candidates,
+        RespireFailoverGroupOptions? options,
+        TimeProvider clock)
+    {
+        ArgumentNullException.ThrowIfNull(clock);
+        var settings = options ?? new RespireFailoverGroupOptions();
+        settings.Validate();
+        var prepared = PrepareCandidates(candidates);
+        var clients = new List<RespireClient>(prepared.Count);
+
+        try
+        {
+            var states = new CandidateState[prepared.Count];
+            ILogger? logger = null;
+
+            for (var index = 0; index < prepared.Count; index++)
+            {
+                var (snapshot, priority) = prepared[index];
+                // Client creation runs user code such as logger factories; on failure, earlier clients are disposed below.
+                logger ??= snapshot.CreateLogger("Respire.FailoverGroup");
+                var client = RespireClient.Create(snapshot);
+                clients.Add(client);
+                states[index] = new CandidateState(client, priority, index, snapshot.Endpoints[0],
+                    snapshot.SentinelPrimaryName, snapshot.Endpoints, settings, clock);
+            }
+
+            return new RespireFailoverGroup(states, settings, clock, logger);
+        }
+        catch (Exception constructionError)
+        {
+            List<Exception>? cleanupFailures = null;
+
+            foreach (var client in clients)
+            {
+                try
+                {
+                    // A lazy client has opened no connection, so its disposal completes without network waits.
+                    client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception error) { (cleanupFailures ??= []).Add(error); }
+            }
+
+            if (cleanupFailures is not null)
+            {
+                cleanupFailures.Insert(0, constructionError);
+                throw new AggregateException("Failover group construction and cleanup both failed.", cleanupFailures);
+            }
+
+            throw;
+        }
+    }
+
+    private static List<(RespireOptions Options, int Priority)> PrepareCandidates(IEnumerable<RespireFailoverCandidate> candidates)
+    {
+        ArgumentNullException.ThrowIfNull(candidates);
+        var prepared = new List<(RespireOptions Options, int Priority)>();
+        var configured = new ConfiguredEndpointRegistry();
+
+        foreach (var candidate in candidates)
+        {
+            if (candidate is null)
+            {
+                throw new ArgumentException("Failover candidates cannot contain null entries.", nameof(candidates));
+            }
+
+            ArgumentNullException.ThrowIfNull(candidate.Options);
+            var snapshot = candidate.Options.ValidateAndSnapshot() with
+            {
+                FailoverMaintenance = new FailoverMaintenanceWindows(),
+            };
+
+            if (snapshot.ReconnectPolicy is { MaxAttempts: not null })
+            {
+                throw new RespireConfigurationException(
+                    "Failover group candidates require an unlimited reconnect policy (MaxAttempts = null) so a candidate can recover after an outage.");
+            }
+
+            var isSentinel = !string.IsNullOrWhiteSpace(snapshot.SentinelPrimaryName);
+
+            if (snapshot.Endpoints.Count == 0 || (isSentinel && snapshot.UseCluster)
+                || (!isSentinel && !snapshot.UseCluster && snapshot.Endpoints.Count != 1))
+            {
+                throw new RespireConfigurationException(
+                    "Failover candidates require one endpoint in standalone mode, one or more Sentinel endpoints with a primary service name, or one or more Cluster seeds.");
+            }
+
+            if (isSentinel)
+            {
+                configured.AddSentinel(snapshot.SentinelPrimaryName!, snapshot.Endpoints);
+            }
+            else
+            {
+                configured.AddData(snapshot.Endpoints);
+            }
+
+            if (snapshot.ClientSideCache is not null)
+            {
+                throw new RespireConfigurationException(
+                    "Client-side caching is not supported across independent failover deployments.");
+            }
+
+            prepared.Add((snapshot, candidate.Priority));
+        }
+
+        if (prepared.Count == 0)
+        {
+            throw new ArgumentException("At least one failover candidate is required.", nameof(candidates));
+        }
+
+        return prepared;
+    }
+
     private static async ValueTask<RespireFailoverGroup> ConnectCoreAsync(
         IEnumerable<RespireFailoverCandidate> candidates,
         RespireFailoverGroupOptions? options,
         TimeProvider clock,
         CancellationToken cancellationToken)
     {
-        ArgumentNullException.ThrowIfNull(candidates);
-        ArgumentNullException.ThrowIfNull(clock);
-        var settings = options ?? new RespireFailoverGroupOptions();
-        settings.Validate();
-
-        var states = new List<CandidateState>();
-        var configured = new ConfiguredEndpointRegistry();
-        ILogger? logger = null;
-        RespireFailoverGroup? group = null;
+        var group = Build(candidates, options, clock);
+        var states = group._candidates;
 
         try
         {
-            foreach (var candidate in candidates)
-            {
-                if (candidate is null)
-                {
-                    throw new ArgumentException("Failover candidates cannot contain null entries.", nameof(candidates));
-                }
-
-                ArgumentNullException.ThrowIfNull(candidate.Options);
-                var snapshot = candidate.Options.ValidateAndSnapshot() with
-                {
-                    FailoverMaintenance = new FailoverMaintenanceWindows(),
-                };
-
-                if (snapshot.ReconnectPolicy is { MaxAttempts: not null })
-                {
-                    throw new RespireConfigurationException(
-                        "Failover group candidates require an unlimited reconnect policy (MaxAttempts = null) so a candidate can recover after an outage.");
-                }
-
-                var isSentinel = !string.IsNullOrWhiteSpace(snapshot.SentinelPrimaryName);
-
-                if (snapshot.Endpoints.Count == 0 || (isSentinel && snapshot.UseCluster)
-                    || (!isSentinel && !snapshot.UseCluster && snapshot.Endpoints.Count != 1))
-                {
-                    throw new RespireConfigurationException(
-                        "Failover candidates require one endpoint in standalone mode, one or more Sentinel endpoints with a primary service name, or one or more Cluster seeds.");
-                }
-
-                var fallbackEndpoint = snapshot.Endpoints[0];
-
-                if (isSentinel)
-                {
-                    configured.AddSentinel(snapshot.SentinelPrimaryName!, snapshot.Endpoints);
-                }
-                else
-                {
-                    configured.AddData(snapshot.Endpoints);
-                }
-
-                if (snapshot.ClientSideCache is not null)
-                {
-                    throw new RespireConfigurationException(
-                        "Client-side caching is not supported across independent failover deployments.");
-                }
-
-                logger ??= snapshot.CreateLogger("Respire.FailoverGroup");
-                var client = RespireClient.Create(snapshot);
-                states.Add(new CandidateState(client, candidate.Priority, states.Count, fallbackEndpoint,
-                    snapshot.SentinelPrimaryName, snapshot.Endpoints, settings, clock));
-            }
-
-            if (states.Count == 0)
-            {
-                throw new ArgumentException("At least one failover candidate is required.", nameof(candidates));
-            }
-
-            var created = group = new RespireFailoverGroup(states.ToArray(), settings, clock, logger);
-            await Task.WhenAll(states.Select(state => created.ProbeAsync(state, cancellationToken))).ConfigureAwait(false);
+            await Task.WhenAll(states.Select(state => group.ProbeAsync(state, cancellationToken))).ConfigureAwait(false);
             // Discovery has now run once. Reject a configuration whose candidates already share a deployment;
             // later convergence is handled by each probe instead (see FindDeploymentConflict).
             foreach (var state in states)
@@ -406,7 +565,7 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
                 throw new RespireConnectionException("Unable to connect to any failover candidate.");
             }
 
-            group._monitor = group.MonitorAsync();
+            group._monitor = group.MonitorAsync(probeImmediately: false);
             return group;
         }
         catch (Exception constructionError)
@@ -422,20 +581,17 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
                 catch (Exception error) { (cleanupFailures ??= []).Add(error); }
             }
 
-            if (group is not null)
+            try
             {
-                try
-                {
-                    group._stop.Dispose();
-                }
-                catch (Exception error) { (cleanupFailures ??= []).Add(error); }
-
-                try
-                {
-                    group._gate.Dispose();
-                }
-                catch (Exception error) { (cleanupFailures ??= []).Add(error); }
+                group._stop.Dispose();
             }
+            catch (Exception error) { (cleanupFailures ??= []).Add(error); }
+
+            try
+            {
+                group._gate.Dispose();
+            }
+            catch (Exception error) { (cleanupFailures ??= []).Add(error); }
 
             if (cleanupFailures is not null)
             {
@@ -520,32 +676,42 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
             => ShouldFailCandidateForDeploymentConflict(candidate.IsHealthy, other.IsHealthy, other.Precedes(candidate));
     }
 
-    private async Task MonitorAsync()
+    private async Task MonitorAsync(bool probeImmediately)
     {
         using var timer = new PeriodicTimer(_options.ProbeInterval);
 
         try
         {
+            if (probeImmediately)
+            {
+                await ProbeRoundAsync().ConfigureAwait(false);
+            }
+
             while (await timer.WaitForNextTickAsync(_stop.Token).ConfigureAwait(false))
             {
-                try
-                {
-                    await Task.WhenAll(_candidates
-                        .Select(candidate => ProbeAsync(candidate, _stop.Token))).ConfigureAwait(false);
-                    await SelectActiveAsync().ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (_stop.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception error)
-                {
-                    RecordMonitorError("monitor", error);
-                }
+                await ProbeRoundAsync().ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (_stop.IsCancellationRequested)
         {
+        }
+    }
+
+    private async Task ProbeRoundAsync()
+    {
+        try
+        {
+            await Task.WhenAll(_candidates
+                .Select(candidate => ProbeAsync(candidate, _stop.Token))).ConfigureAwait(false);
+            await SelectActiveAsync().ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (_stop.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception error)
+        {
+            RecordMonitorError("monitor", error);
         }
     }
 
@@ -720,6 +886,10 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
                     now);
                 _activeEndpoint = selectedEndpoint;
             }
+
+            // The first decision replaces a created group's provisional candidate, even when nothing is healthy.
+            // ActiveClient reads this field before _active, so it never misses a selection written above.
+            Volatile.Write(ref _provisional, null);
         }
         finally
         {
@@ -789,6 +959,7 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
         {
             _disposed = true;
             Volatile.Write(ref _active, null);
+            Volatile.Write(ref _provisional, null);
             _activeEndpoint = null;
         }
         finally

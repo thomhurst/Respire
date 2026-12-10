@@ -177,6 +177,7 @@ See [observability](observability.md#logging) for logger configuration.
 | `Respire.DependencyInjection` | 1 | `StartupConnected` | Debug |
 | `Respire.DependencyInjection` | 2 | `StartupConnectFailed` | Warning |
 | `Respire.DependencyInjection` | 3 | `StartupResolveFailed` | Error |
+| `Respire.DependencyInjection` | 4 | `StartupFailoverGroupStarted` | Debug |
 | `Respire.FusionCache` | 1 | `LogGap` | Warning |
 | `Respire.FusionCache` | 2 | `LogMessageFailure` | Warning |
 | `Respire.FusionCache` | 3 | `LogSubscriptionEnded` | Warning |

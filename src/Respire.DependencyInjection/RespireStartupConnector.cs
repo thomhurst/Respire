@@ -6,8 +6,8 @@ using Microsoft.Extensions.Options;
 
 namespace Respire.DependencyInjection;
 
-/// <summary>Records a client registered through <c>AddRespire</c> or <c>AddKeyedRespire</c>.</summary>
-internal sealed record RespireClientRegistration(string? ServiceKey);
+/// <summary>Records a client or failover group registered through <c>AddRespire</c>, <c>AddRespireFailoverGroup</c> or their keyed forms.</summary>
+internal sealed record RespireClientRegistration(string? ServiceKey, bool IsFailoverGroup = false);
 
 /// <summary>
 /// Connects registered lazy clients in the background when the host starts. A host behind a
@@ -66,6 +66,16 @@ internal sealed partial class RespireStartupConnector(
         {
             try
             {
+                if (registration.IsFailoverGroup)
+                {
+                    // Creating the group starts its health probes, which connect every member.
+                    _ = registration.ServiceKey is null
+                        ? services.GetRequiredService<RespireFailoverGroup>()
+                        : services.GetRequiredKeyedService<RespireFailoverGroup>(registration.ServiceKey);
+                    LogFailoverGroupStarted(_logger, name, attempt);
+                    return;
+                }
+
                 client ??= registration.ServiceKey is null
                     ? services.GetRequiredService<RespireClient>()
                     : services.GetRequiredKeyedService<RespireClient>(registration.ServiceKey);
@@ -117,4 +127,7 @@ internal sealed partial class RespireStartupConnector(
 
     [LoggerMessage(3, LogLevel.Error, "Respire client '{Client}' could not be created for startup connection (attempt {Attempt}); retrying in {Delay}", EventName = "StartupResolveFailed")]
     private static partial void LogResolveFailed(ILogger logger, string client, int attempt, TimeSpan delay, Exception exception);
+
+    [LoggerMessage(4, LogLevel.Debug, "Respire failover group '{Client}' started health probes at startup after {Attempts} attempt(s)", EventName = "StartupFailoverGroupStarted")]
+    private static partial void LogFailoverGroupStarted(ILogger logger, string client, int attempts);
 }
