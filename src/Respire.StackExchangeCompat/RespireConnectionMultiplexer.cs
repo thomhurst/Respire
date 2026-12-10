@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Respire.Internal;
 using StackExchange.Redis;
 
 // IConnectionMultiplexer includes synchronous wait helpers.
@@ -20,6 +21,9 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
     private readonly CancellationTokenSource _queuedShutdown = new();
     private readonly int _defaultDatabase;
     private readonly bool _ownsClients;
+    private readonly RespireClient? _wrappedClient;
+    private readonly KeyPrefix? _keyPrefix;
+    private readonly byte[]? _pubSubPrefix;
     private Task? _closeTask;
 
     private RespireConnectionMultiplexer(RespireOptions options)
@@ -28,6 +32,16 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
         _configuration = _options;
         _defaultDatabase = _options.Database;
         _ownsClients = true;
+
+        if (!_options.KeyPrefix.IsEmpty)
+        {
+            _keyPrefix = _options.KeyPrefix.Text is { } text ? new KeyPrefix(text) : new KeyPrefix(_options.KeyPrefix.ToBytes());
+        }
+
+        if (!_options.PubSubPrefix.IsEmpty)
+        {
+            _pubSubPrefix = _options.PubSubPrefix.ToBytes();
+        }
     }
 
     private RespireConnectionMultiplexer(RespireClient client, bool ownsClient)
@@ -37,6 +51,7 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
         _clients.Add(database, client);
         _defaultDatabase = database;
         _ownsClients = ownsClient;
+        _wrappedClient = client;
     }
 
     /// <summary>Creates a lazy adapter using native configuration, with independently owned clients for each database.</summary>

@@ -8,15 +8,6 @@ partial class RespireConnectionMultiplexer
     public global::System.Boolean Configure(global::System.IO.TextWriter @log)
         => throw Compatibility.Unsupported("Configure");
     /// <inheritdoc />
-    public global::System.Int32 GetHashSlot(global::StackExchange.Redis.RedisKey @key)
-        => throw Compatibility.Unsupported("GetHashSlot");
-    /// <inheritdoc />
-    public global::System.Int32 HashSlot(global::StackExchange.Redis.RedisChannel @channel)
-        => throw Compatibility.Unsupported("HashSlot");
-    /// <inheritdoc />
-    public global::System.Int32 HashSlot(global::StackExchange.Redis.RedisKey @key)
-        => throw Compatibility.Unsupported("HashSlot");
-    /// <inheritdoc />
     public global::System.Int64 PublishReconfigure(global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("PublishReconfigure");
     /// <inheritdoc />
