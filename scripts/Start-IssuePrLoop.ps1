@@ -21,8 +21,10 @@
 #      above new issues. Starts no new issue while -MaxOpenPrs or more of the loop's
 #      PRs are open and not parked, because every PR in flight is another chance of a
 #      conflict; existing PRs, stranded branches, and stale claims still run. Takes
-#      parents whose sub-issues are all closed, then issues that
-#      block the most other issues. An item that a deferral named as its blocker goes
+#      parents whose sub-issues are all closed, then issues strictly by priority label
+#      (`P0`/`priority:critical`, `P1`/`priority:high`, `P2`/`priority:medium` and
+#      unlabelled, `P3`/`priority:low`), then `ci` pipeline-health issues, then issues
+#      that block the most other issues. An item that a deferral named as its blocker goes
 #      first, so the next unit works the blocker instead of the blocked item.
 #   4. Acquires the item's Redis lock, moving on to the next candidate when another
 #      worker holds it.
@@ -438,6 +440,33 @@ function Test-HasLabel($Issue, [string[]]$Names) {
     @($Issue.labels.nodes | Where-Object { $_.name -in $Names }).Count -gt 0
 }
 
+# Maps priority labels to numeric tiers matching pick-an-issue.md:
+#   0 = P0 / priority:critical
+#   1 = P1 / priority:high
+#   2 = P2 / priority:medium / unlabelled
+#   3 = P3 / priority:low
+# When multiple priority labels are present, the highest priority (lowest tier) wins.
+function Get-PriorityTier($Labels) {
+    $best = $null
+    foreach ($label in @($Labels)) {
+        if (-not $label -or -not $label.name) { continue }
+        $tier = switch -Exact (([string]$label.name).ToLowerInvariant()) {
+            'p0' { 0 }
+            'priority:critical' { 0 }
+            'p1' { 1 }
+            'priority:high' { 1 }
+            'p2' { 2 }
+            'priority:medium' { 2 }
+            'p3' { 3 }
+            'priority:low' { 3 }
+            default { $null }
+        }
+        if ($null -ne $tier -and ($null -eq $best -or $tier -lt $best)) { $best = $tier }
+    }
+    if ($null -eq $best) { return 2 }
+    return $best
+}
+
 function Test-HasOpenPr($Issue) {
     @($Issue.closedByPullRequestsReferences.nodes | Where-Object { $_.state -eq 'OPEN' }).Count -gt 0
 }
@@ -473,17 +502,19 @@ function New-Candidate([string]$Kind, [int]$Number, [int]$Rank, [string]$Fingerp
     $lockKind = if ($Kind -eq 'pr') { 'pr' } else { 'issue' }
     $label = if ($Kind -eq 'pr') { "PR #$Number" } elseif ($Kind -eq 'stranded') { "stranded branch $Branch" } else { "issue #$Number" }
     [pscustomobject]@{
-        Kind        = $Kind
-        Number      = $Number
-        LockName    = "$lockKind-$Number"
-        Label       = $label
-        Rank        = $Rank
-        Fingerprint = $Fingerprint
-        Light       = $Light
-        Hint        = $Hint
-        Branch      = $Branch
-        Blocking    = 0
-        Comments    = 0
+        Kind           = $Kind
+        Number         = $Number
+        LockName       = "$lockKind-$Number"
+        Label          = $label
+        Rank           = $Rank
+        Fingerprint    = $Fingerprint
+        Light          = $Light
+        Hint           = $Hint
+        Branch         = $Branch
+        Priority       = 2
+        PipelineHealth = $false
+        Blocking       = 0
+        Comments       = 0
     }
 }
 
@@ -574,10 +605,12 @@ function Get-Candidates {
         }
         else { '' }
         # A green, clean PR usually needs only the merge gate or a disposition reply.
-        New-Candidate 'pr' ([int]$pr.number) $rank (Get-PrFingerprint $pr) ($rank -eq 0) $hint |
+        $candidate = New-Candidate 'pr' ([int]$pr.number) $rank (Get-PrFingerprint $pr) ($rank -eq 0) $hint |
             Add-Member -NotePropertyName ReviewFingerprint -NotePropertyValue (Get-PrFingerprint $pr -ReviewWait) -PassThru
+        $candidate.Priority = Get-PriorityTier $pr.labels
+        $candidate
     }
-    foreach ($c in @($ranked | Sort-Object Rank, Number)) { $candidates.Add($c) }
+    foreach ($c in @($ranked | Sort-Object Rank, Priority, Number)) { $candidates.Add($c) }
 
     $issues = @(Get-OpenIssues)
     $surveyStats['issues'] = $issues.Count
@@ -587,7 +620,7 @@ function Get-Candidates {
     # starting more once enough PRs are in flight.
     $atPrLimit = $MaxOpenPrs -gt 0 -and $inFlight -ge $MaxOpenPrs
     $stranded = Get-StrandedBranches $openIssues
-    foreach ($number in @($stranded.Keys | Sort-Object)) {
+    $strandedCandidates = foreach ($number in @($stranded.Keys | Sort-Object)) {
         $s = $stranded[$number]
         # A stranded branch waits under the same rules as its issue. The branch stays on
         # disk, and the issue's own candidate is skipped below while the branch exists.
@@ -595,8 +628,12 @@ function Get-Candidates {
         if ($s.Issue.issueDependenciesSummary.blockedBy -gt 0) { $surveyStats['issue-blocked']++; continue }
         $hint = "Local branch $($s.Branch) holds $($s.Commits) commit(s) for issue #$number that are not on origin/main, and no PR exists for it. " +
             'Follow the stranded-branch procedure in the recovery guidance: publish the finished work as a PR, or record why it cannot ship.'
-        $candidates.Add((New-Candidate 'stranded' $number 4 (Get-StrandedFingerprint $s.Branch $s.Issue) $false $hint $s.Branch))
+        $candidate = New-Candidate 'stranded' $number 4 (Get-StrandedFingerprint $s.Branch $s.Issue) $false $hint $s.Branch
+        $candidate.Priority = Get-PriorityTier $s.Issue.labels.nodes
+        $candidate.PipelineHealth = Test-HasLabel $s.Issue @('ci')
+        $candidate
     }
+    foreach ($c in @($strandedCandidates | Sort-Object Priority, @{ Expression = 'PipelineHealth'; Descending = $true }, Number)) { $candidates.Add($c) }
 
     $queueableCount = 0
     $ranked = foreach ($issue in $issues) {
@@ -610,6 +647,8 @@ function Get-Candidates {
         if ($issue.issueDependenciesSummary.blockedBy -gt 0) { $surveyStats['issue-blocked']++; continue }
         $children = $issue.subIssuesSummary
         $fingerprint = Get-IssueFingerprint $issue
+        $priority = Get-PriorityTier $issue.labels.nodes
+        $pipelineHealth = Test-HasLabel $issue @('ci')
         if ($children.total -gt $children.completed) {
             # A parent normally waits for its children. When no open child can be worked,
             # the parent is the only place left to move the tree.
@@ -620,7 +659,10 @@ function Get-Candidates {
             $list = ($open | ForEach-Object { "#$($_.number)" }) -join ', '
             $hint = "Every open sub-issue of #$number ($list) is parked or blocked. Check each child's blocker: unpark children whose condition is met, " +
                 'flatten the chain into one claimable issue where it is deeper than parent and child, and implement work that does not need the blocker.'
-            New-Candidate 'issue' $number 5 $fingerprint $false $hint
+            $candidate = New-Candidate 'issue' $number 5 $fingerprint $false $hint
+            $candidate.Priority = $priority
+            $candidate.PipelineHealth = $pipelineHealth
+            $candidate
             continue
         }
         if (Test-HasLabel $issue @('in-progress')) {
@@ -629,19 +671,27 @@ function Get-Candidates {
             $surveyStats['issue-claimed']++
             $hint = "Issue #$number carries an in-progress claim, but it has no open PR and no lock holder. Look for its branch or worktree and publish that work; " +
                 'otherwise remove the stale claim and implement the issue.'
-            New-Candidate 'issue' $number 7 $fingerprint $false $hint
+            $candidate = New-Candidate 'issue' $number 7 $fingerprint $false $hint
+            $candidate.Priority = $priority
+            $candidate.PipelineHealth = $pipelineHealth
+            $candidate
             continue
         }
         if ($children.total -gt 0) {
             $hint = "All $($children.total) native sub-issues of #$number are closed. Check the parent's remaining acceptance criteria against origin/main, " +
                 'then close it with evidence or implement what is left.'
-            New-Candidate 'issue' $number 5 $fingerprint $true $hint
+            $candidate = New-Candidate 'issue' $number 5 $fingerprint $true $hint
+            $candidate.Priority = $priority
+            $candidate.PipelineHealth = $pipelineHealth
+            $candidate
             continue
         }
         # Count fresh work even when the current PR limit stops us from starting it.
         $queueableCount++
         if ($atPrLimit) { $surveyStats['issue-wip']++; continue }
         $candidate = New-Candidate 'issue' $number 6 $fingerprint $false
+        $candidate.Priority = $priority
+        $candidate.PipelineHealth = $pipelineHealth
         $candidate.Blocking = [int]$issue.issueDependenciesSummary.blocking
         $candidate.Comments = [int]$issue.comments.totalCount
         $candidate
@@ -649,9 +699,10 @@ function Get-Candidates {
     $script:lastIssues = $issues
     $script:queueableCount = $queueableCount
 
-    # Unblock the most other issues first, then prefer less discussion: such issues are
-    # usually smaller and clearer.
-    foreach ($c in @($ranked | Sort-Object Rank, @{ Expression = 'Blocking'; Descending = $true }, Comments, Number)) { $candidates.Add($c) }
+    # Strict priority tier first (P0/priority:critical -> P1/priority:high -> P2/priority:medium/unlabelled -> P3/priority:low),
+    # then pipeline health (`ci`), then unblock the most other issues, then prefer less
+    # discussion: such issues are usually smaller and clearer.
+    foreach ($c in @($ranked | Sort-Object Rank, Priority, @{ Expression = 'PipelineHealth'; Descending = $true }, @{ Expression = 'Blocking'; Descending = $true }, Comments, Number)) { $candidates.Add($c) }
 
     # A deferral that named an open blocker promotes it: working the blocker is the only
     # way the blocked item moves. Red main still comes first.

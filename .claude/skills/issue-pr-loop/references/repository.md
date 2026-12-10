@@ -28,7 +28,7 @@ No issue class is reserved for the owner beyond the `[human]` category in `SKILL
 
 ## Issue labels
 
-The repository has no `priority:*` or `ci` labels, so every issue sits in one tier of `pick-an-issue.md`; apply its within-tier order, judging pipeline-health issues by content.
+Priority tiers in `pick-an-issue.md` map to `P0` (`priority:critical`), then `P1` (`priority:high`), then `P2` (`priority:medium` and unlabelled issues), then `P3` (`priority:low`). Never claim a lower priority tier while a higher tier has a claimable issue. `scripts/Start-IssuePrLoop.ps1` enforces the same tier order automatically. The repository has no `ci` label, so judge pipeline-health issues by content within each tier.
 
 ## Validation
 

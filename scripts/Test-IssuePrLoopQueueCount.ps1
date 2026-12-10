@@ -120,4 +120,43 @@ if ($discovery.Kind -ne 'discovery' -or $discovery.Queueable -ne 0) {
     throw 'A completed survey with no issues or due audits should schedule discovery.'
 }
 
+# Strict priority ordering: P0/priority:critical -> P1/priority:high -> P2/priority:medium/unlabelled -> P3/priority:low,
+# with ci, Blocking (desc), Comments (asc), Number (asc) breaking ties within the same tier.
+function New-LabeledIssue([int]$Number, [string[]]$Labels = @(), [int]$Blocking = 0, [int]$Comments = 0) {
+    $issue = New-Issue $Number
+    $issue.labels.nodes = @($Labels | ForEach-Object { @{ name = $_ } })
+    $issue.issueDependenciesSummary.blocking = $Blocking
+    $issue.comments.totalCount = $Comments
+    return $issue
+}
+
+$fixturePrs = '[]'
+$fixtureIssues = @(
+    (New-LabeledIssue 10 @('P3') -Blocking 5 -Comments 0)
+    (New-LabeledIssue 11 @('priority:low') -Blocking 10 -Comments 0)
+    (New-LabeledIssue 12 @() -Blocking 0 -Comments 1)
+    (New-LabeledIssue 13 @('P2') -Blocking 2 -Comments 3)
+    (New-LabeledIssue 14 @('priority:medium', 'ci') -Blocking 0 -Comments 5)
+    (New-LabeledIssue 15 @('P1') -Blocking 0 -Comments 4)
+    (New-LabeledIssue 16 @('P1', 'P3') -Blocking 1 -Comments 2)
+    (New-LabeledIssue 17 @('priority:high') -Blocking 1 -Comments 0)
+    (New-LabeledIssue 18 @('p0') -Blocking 0 -Comments 9)
+    (New-LabeledIssue 19 @('priority:critical') -Blocking 2 -Comments 1)
+)
+Reset-SurveyStats
+$ordered = @(Get-Candidates | Where-Object Rank -eq 6 | ForEach-Object Number)
+$expectedOrder = @(19, 18, 17, 16, 15, 14, 13, 12, 11, 10)
+if (($ordered -join ',') -ne ($expectedOrder -join ',')) {
+    throw "Priority ordering returned [$($ordered -join ',')], expected [$($expectedOrder -join ',')]."
+}
+
+# Same-rank PRs respect priority labels when present while leaving unlabelled PRs in number order.
+$fixtureIssues = @()
+$fixturePrs = '[{"number":50,"state":"OPEN","isDraft":true,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","labels":[],"statusCheckRollup":[],"comments":[],"reviews":[]},{"number":51,"state":"OPEN","isDraft":true,"mergeable":"MERGEABLE","mergeStateStatus":"BLOCKED","labels":[{"name":"P0"}],"statusCheckRollup":[],"comments":[],"reviews":[]}]'
+Reset-SurveyStats
+$orderedPrs = @(Get-Candidates | Where-Object Kind -eq 'pr' | ForEach-Object Number)
+if (($orderedPrs -join ',') -ne '51,50') {
+    throw "PR priority ordering returned [$($orderedPrs -join ',')], expected [51,50]."
+}
+
 Write-Host 'Issue/PR loop queue count and scheduling tests passed.'
