@@ -35,6 +35,7 @@ public class JsonCommandHookTests
     [Arguments("delete", "JSON.DEL")]
     [Arguments("forget", "JSON.FORGET")]
     [Arguments("memory", "JSON.DEBUG MEMORY")]
+    [Arguments("array-append", "JSON.ARRAPPEND")]
     public async Task TypedOwnersRejectAndCompleteOnce(string route, string operation)
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply)
@@ -43,7 +44,8 @@ public class JsonCommandHookTests
                 : command.StartsWith("JSON.MGET ", StringComparison.Ordinal) ? Bytes("*1\r\n$1\r\n1\r\n")
                 : command.StartsWith("JSON.DEL ", StringComparison.Ordinal)
                     || command.StartsWith("JSON.FORGET ", StringComparison.Ordinal)
-                    || command.StartsWith("JSON.DEBUG ", StringComparison.Ordinal) ? Bytes(":1\r\n") : null,
+                    || command.StartsWith("JSON.DEBUG ", StringComparison.Ordinal)
+                    || command.StartsWith("JSON.ARRAPPEND ", StringComparison.Ordinal) ? Bytes(":1\r\n") : null,
         };
         var hook = new RecordingHook();
         await using var client = await Connect(server, hook);
@@ -117,6 +119,9 @@ public class JsonCommandHookTests
                     break;
                 case "memory":
                     await json.GetMemoryUsageAsync("key", cancellationToken: token);
+                    break;
+                case "array-append":
+                    await json.ArrayAppendJsonAsync("key", "$.items", ["1"], token);
                     break;
             }
         }

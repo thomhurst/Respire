@@ -588,6 +588,49 @@ public sealed class RespireJsonClient
         return result.AsInteger();
     }
 
+    /// <summary>Appends pre-serialized JSON values to the arrays at a path with JSON.ARRAPPEND.</summary>
+    /// <remarks>
+    /// Each value is sent unchanged; Redis rejects invalid JSON with a <see cref="RespireServerException"/>.
+    /// With a legacy path, Redis also raises an error when the value at the path is not an array.
+    /// Argument failures, including an empty value list, are reported through the returned task.
+    /// </remarks>
+    /// <returns>
+    /// One new array length for a legacy path, or one entry per JSONPath match. A <see langword="null"/> entry
+    /// means the match is not an array and nothing was appended there. A JSONPath with no matches yields an empty array.
+    /// </returns>
+    public ValueTask<long?[]> ArrayAppendJsonAsync(
+        RespireKey key, RespireJsonPath path, string[] jsonValues, CancellationToken cancellationToken = default)
+        => _client is RespireClient client && client.Core.Options.CommandHook is { } hook
+            ? CommandHookScope.RunAsync(hook, "JSON.ARRAPPEND", cancellationToken,
+                (Owner: this, key, path, jsonValues, cancellationToken),
+                static s => s.Owner.ArrayAppendJsonUnhookedAsync(s.key, s.path, s.jsonValues, s.cancellationToken))
+            : ArrayAppendJsonUnhookedAsync(key, path, jsonValues, cancellationToken);
+
+    private async ValueTask<long?[]> ArrayAppendJsonUnhookedAsync(
+        RespireKey key, RespireJsonPath path, string[] jsonValues, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(jsonValues);
+
+        if (jsonValues.Length == 0)
+        {
+            throw new ArgumentException("At least one JSON value is required.", nameof(jsonValues));
+        }
+
+        var arguments = new RespireValue[checked(jsonValues.Length + 2)];
+        arguments[0] = key;
+        arguments[1] = path.Value;
+
+        for (var index = 0; index < jsonValues.Length; index++)
+        {
+            var value = jsonValues[index];
+            ArgumentException.ThrowIfNullOrWhiteSpace(value, nameof(jsonValues));
+            arguments[index + 2] = value;
+        }
+
+        using var result = await DispatchAsync(ArrayAppendCommand, arguments, cancellationToken).ConfigureAwait(false);
+        return ReadNullableIntegers(result);
+    }
+
     /// <summary>Reports the memory used by the values at a path, in bytes, with JSON.DEBUG MEMORY.</summary>
     /// <returns>One size for a legacy path, or one size per JSONPath match.</returns>
     public ValueTask<long[]> GetMemoryUsageAsync(
@@ -623,6 +666,29 @@ public sealed class RespireJsonClient
         return sizes;
     }
 
+    private static long?[] ReadNullableIntegers(RespireResult result)
+    {
+        if (result.IsNull)
+        {
+            return [];
+        }
+
+        if (result.Type is not (RespireDataType.Array or RespireDataType.Set))
+        {
+            return [result.AsInteger()];
+        }
+
+        var values = new long?[result.Count];
+
+        for (var index = 0; index < values.Length; index++)
+        {
+            var item = result[index];
+            values[index] = item.IsNull ? null : item.AsInteger();
+        }
+
+        return values;
+    }
+
     private async ValueTask<bool> SetCoreAsync(
         RespireKey key, RespireValue json, RespireJsonPath path, string? condition, CancellationToken cancellationToken,
         string? floatingPointType)
@@ -647,6 +713,7 @@ public sealed class RespireJsonClient
     private static readonly RespireCommand MergeCommand = RespireCommand.Create("JSON.MERGE", RespireCacheMutation.SingleKey);
     private static readonly RespireCommand DeleteCommand = RespireCommand.Create("JSON.DEL", RespireCacheMutation.SingleKey);
     private static readonly RespireCommand ForgetCommand = RespireCommand.Create("JSON.FORGET", RespireCacheMutation.SingleKey);
+    private static readonly RespireCommand ArrayAppendCommand = RespireCommand.Create("JSON.ARRAPPEND", RespireCacheMutation.SingleKey);
     private static readonly RespireCommand DebugCommand = RespireCommand.Create("JSON.DEBUG", RespireCacheMutation.ReadOnly);
 
     // Only called by the private result owners above. External decorators retain public dispatch;
