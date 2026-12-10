@@ -100,12 +100,22 @@ public class StandaloneBatchFlushTests
         Console.WriteLine($"Standalone batch start: {bytes} bytes; one Task per operation control: {controlBytes} bytes.");
         // Includes the execution state machine; excludes queued operations and response-thread work.
         // The control adds one real Task per operation, so the limit must catch that regression.
-        if (bytes >= MaxStartBytes || controlBytes < MaxStartBytes || controlBytes - bytes < 100 * MinimumTaskBytes)
+        if (controlBytes - bytes < 100 * MinimumTaskBytes)
+        {
+            throw new InvalidOperationException(
+                $"Expected the control to add at least {100 * MinimumTaskBytes} bytes; observed {bytes} and {controlBytes} bytes.");
+        }
+
+#if !DEBUG
+        // Debug builds allocate async state machines and unoptimized helper frames per operation.
+        // The start budget applies to optimized Release code; the positive control runs in both.
+        if (bytes >= MaxStartBytes || controlBytes < MaxStartBytes)
         {
             throw new InvalidOperationException(
                 $"Expected under {MaxStartBytes} bytes to start 100 operations and a control of at least {MaxStartBytes} bytes; "
                 + $"observed {bytes} and {controlBytes} bytes.");
         }
+#endif
     }
 
     private static async Task<long> MeasureAndCompleteAsync(FakeRespServer server, RespireClient client, byte[] replyBytes,
