@@ -62,7 +62,11 @@ public class DeferredRawKeyLayoutTests(RedisTestContainer fixture)
             .ToHashSet(StringComparer.Ordinal);
         var deferredOperations = Respire.Commands.RawCommandKeyLayouts.DeferredOperations.ToArray();
         var unavailable = deferredOperations.Except(serverOperations).ToArray();
-        unavailable.Should().BeSubsetOf(["DELEX", "DELIFEQ", "LMOVEM", "INCREX", "XCFGSET", "SDIFFCARD", "SUNIONCARD"]);
+        unavailable.Should().BeSubsetOf([
+            "DELEX", "DELIFEQ", "LMOVEM", "INCREX", "XCFGSET", "SDIFFCARD", "SUNIONCARD",
+            "SADDEX", "SEXPIRE", "SPEXPIRE", "SEXPIREAT", "SPEXPIREAT", "SPERSIST", "STTL", "SPTTL",
+            "SEXPIRETIME", "SPEXPIRETIME", "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET",
+            "BLESS SCAN", "ZMOVE", "ZMOVEMEMBER"]);
         verified.Should().BeEquivalentTo(deferredOperations.Except(unavailable));
     }
 

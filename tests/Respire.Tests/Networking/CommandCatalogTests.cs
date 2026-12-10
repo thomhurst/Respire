@@ -175,11 +175,11 @@ public class CommandCatalogTests
     {
         var commands = RespireCommands.All.ToArray();
 
-        await Assert.That(commands.Length).IsEqualTo(667);
+        await Assert.That(commands.Length).IsEqualTo(687);
         await Assert.That(commands.Select(static command => command.Name).Distinct(StringComparer.Ordinal).Count())
             .IsEqualTo(commands.Length);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.Redis)))
-            .IsEqualTo(598);
+            .IsEqualTo(619);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.Valkey)))
             .IsEqualTo(494);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.KeyDb)))
@@ -191,6 +191,37 @@ public class CommandCatalogTests
         await Assert.That(commands.Where(static command =>
                 command.IsCallerSupplied || command.Sources == RespireCommandSource.None))
             .IsEmpty();
+    }
+
+    [Test]
+    [Arguments("SADDEX", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SEXPIRE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPEXPIREAT", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPERSIST", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPTTL", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("SEXPIRETIME", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("ZMOVE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("ZMOVEMEMBER", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BZMOVE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BITRANGEINTARRAY", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("BLESS SET", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.Never)]
+    [Arguments("BLESS GET", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
+    [Arguments("BLESS SCAN", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
+    public async Task Redis812CommandsCarryAuditedMetadata(
+        string name, RespireCacheMutation cacheMutation, bool isReadOnly, RespireCommandRetryCategory retryCategory)
+    {
+        var command = RespireCommands.All.ToArray().Single(command => command.Name == name);
+        await Assert.That(command.Sources.HasFlag(RespireCommandSource.Redis)).IsTrue();
+        await Assert.That(command.CacheMutation).IsEqualTo(cacheMutation);
+        await Assert.That(command.IsReadOnly).IsEqualTo(isReadOnly);
+        await Assert.That(command.RetryCategory).IsEqualTo(retryCategory);
+    }
+
+    [Test]
+    public async Task SaddexCatalogSources_IncludeRedisAndDragonfly()
+    {
+        await Assert.That(RespireCommands.Dragonfly.SADDEX.Sources)
+            .IsEqualTo(RespireCommandSource.Redis | RespireCommandSource.Dragonfly);
     }
 
     [Test]
@@ -329,7 +360,7 @@ public class CommandCatalogTests
     public async Task CompatibleServerExtensionsHaveExactNamesAndProvenance()
     {
         var commands = RespireCommands.All.ToArray();
-        await Assert.That(commands.Where(command => command.Sources == RespireCommandSource.Dragonfly)
+        await Assert.That(commands.Where(command => command.Sources.HasFlag(RespireCommandSource.Dragonfly))
             .Select(command => command.Name)).IsEquivalentTo(new[]
         {
             "STICK", "CL.THROTTLE", "SADDEX", "FIELDEXPIRE", "FIELDTTL", "RM",
@@ -516,6 +547,32 @@ public class CommandCatalogTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Bzmove_RunsOnDedicatedConnectionInsteadOfMultiplexedConnection(bool catalog)
+    {
+        await using var server = new FakeRespServer(2, FakeRespServer.PongReply);
+        server.ReplyOverride = static (_, command) => command.StartsWith("BZMOVE", StringComparison.Ordinal)
+            ? "*-1\r\n"u8.ToArray()
+            : null;
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        using var ping = await client.ExecuteAsync("PING");
+        RespireCommand descriptor = catalog ? RespireCommands.SortedSet.BZMOVE : "BZMOVE";
+
+        using var response = await client.ExecuteAsync(descriptor, ["source", "destination", "MIN", 0]);
+
+        await Assert.That(response.IsNull).IsTrue();
+        var commands = server.ReceivedCommands;
+        var connections = server.ReceivedConnectionIds;
+        var pingIndex = Array.LastIndexOf(commands.ToArray(), "PING");
+        var moveIndex = Array.FindLastIndex(commands.ToArray(),
+            static command => command.StartsWith("BZMOVE", StringComparison.Ordinal));
+        await Assert.That(pingIndex).IsGreaterThanOrEqualTo(0);
+        await Assert.That(moveIndex).IsGreaterThanOrEqualTo(0);
+        await Assert.That(connections[moveIndex]).IsNotEqualTo(connections[pingIndex]);
+    }
+
+    [Test]
     public async Task Catalog_ClassifiesCommandsThatCannotUseTheMultiplexedPath()
     {
         var commands = RespireCommands.All.ToArray();
@@ -530,8 +587,16 @@ public class CommandCatalogTests
 
         await Assert.That(blocking).IsEquivalentTo(new[]
         {
-            "BLMOVE", "BLMOVEM", "BLMPOP", "BLPOP", "BRPOP", "BRPOPLPUSH", "BZMPOP", "BZPOPMAX", "BZPOPMIN",
+            "BLMOVE", "BLMOVEM", "BLMPOP", "BLPOP", "BRPOP", "BRPOPLPUSH", "BZMOVE", "BZMPOP", "BZPOPMAX", "BZPOPMIN",
         });
+
+        // Redis names each always-blocking command after its immediate form with a "B" prefix.
+        // A regenerated catalog that adds such a pair must classify the blocking form too.
+        var names = commands.Select(static command => command.Name).ToHashSet(StringComparer.Ordinal);
+        var blockingVariants = names
+            .Where(name => name.Length > 1 && name[0] == 'B' && names.Contains(name[1..]))
+            .ToArray();
+        await Assert.That(blocking).IsEquivalentTo(blockingVariants);
         await Assert.That(connectionScoped).IsEquivalentTo(new[]
         {
             "ASKING", "AUTH", "CLIENT", "CLIENT CACHING", "CLIENT CAPA", "CLIENT GETNAME", "CLIENT GETREDIR",

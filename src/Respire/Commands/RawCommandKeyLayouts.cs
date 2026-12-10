@@ -149,6 +149,13 @@ internal static class RawCommandKeyLayouts
         AddPrefixable(LayoutKind.None, "JSON.DEBUG HELP");
         // LMOVEM/BLMOVEM are Redis 8.10 commands, with source and destination in the first two positions.
         AddImmediate(LayoutKind.FirstTwo, "BLMOVE", "BLMOVEM", "BRPOPLPUSH");
+        // Redis 8.12 set-member expiry, sorted-set moves, bitmap ranges and key blessing.
+        Add(LayoutKind.First,
+            "SADDEX", "SEXPIRE", "SPEXPIRE", "SEXPIREAT", "SPEXPIREAT", "SPERSIST", "STTL", "SPTTL",
+            "SEXPIRETIME", "SPEXPIRETIME", "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET");
+        Add(LayoutKind.None, "BLESS SCAN");
+        Add(LayoutKind.FirstTwo, "ZMOVE", "ZMOVEMEMBER");
+        AddImmediate(LayoutKind.FirstTwo, "BZMOVE");
         AddImmediate(LayoutKind.AllExceptLast, "BLPOP", "BRPOP", "BZPOPMIN", "BZPOPMAX");
         AddPrefixable(LayoutKind.AllExceptLast, "JSON.MGET");
         AddImmediate(LayoutKind.CountedAfterTimeout, "BLMPOP", "BZMPOP");

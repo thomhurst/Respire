@@ -45,6 +45,15 @@ public class KeyCommandTests
     }
 
     [Test]
+    public async Task Type_ParsesRedisNativeBitmap()
+    {
+        await using var server = new FakeRespServer(Bulk("bitmap"));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await Assert.That(await client.Keys.TypeAsync("flags")).IsEqualTo(RespireKeyType.Bitmap);
+    }
+
+    [Test]
     [Arguments(RespireKeyType.String, "string")]
     [Arguments(RespireKeyType.List, "list")]
     [Arguments(RespireKeyType.Set, "set")]
@@ -52,6 +61,8 @@ public class KeyCommandTests
     [Arguments(RespireKeyType.Hash, "hash")]
     [Arguments(RespireKeyType.Stream, "stream")]
     [Arguments(RespireKeyType.VectorSet, "vectorset")]
+    [Arguments(RespireKeyType.Array, "array")]
+    [Arguments(RespireKeyType.Bitmap, "bitmap")]
     public async Task Scan_TypeFilterUsesRedisToken(RespireKeyType type, string token)
     {
         await using var server = new FakeRespServer("*2\r\n$1\r\n0\r\n*0\r\n"u8.ToArray());

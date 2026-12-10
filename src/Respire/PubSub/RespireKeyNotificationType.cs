@@ -151,6 +151,16 @@ public enum RespireKeyNotificationType
     ZRemByScore,
     /// <summary>The Redis <c>zunionstore</c> event.</summary>
     ZUnionStore,
+    /// <summary>The Redis <c>bless</c> event, raised when BLESS SET adds a protection flag. Redis 8.12 or later.</summary>
+    Bless,
+    /// <summary>The Redis <c>unbless</c> event, raised when BLESS CLEAR removes a protection flag. Redis 8.12 or later.</summary>
+    Unbless,
+    /// <summary>The Redis <c>sexpire</c> event, raised when set members get an expiration time. Redis 8.12 or later.</summary>
+    SExpire,
+    /// <summary>The Redis <c>sexpired</c> event, raised when expired set members are removed. Redis 8.12 or later.</summary>
+    SExpired,
+    /// <summary>The Redis <c>spersist</c> event, raised when set members lose their expiration time. Redis 8.12 or later.</summary>
+    SPersist,
 }
 
 internal static class KeyNotificationTypes
@@ -235,6 +245,10 @@ internal static class KeyNotificationTypes
                 if (value.SequenceEqual("arset"u8))
                 {
                     return RespireKeyNotificationType.ArSet;
+                }
+                if (value.SequenceEqual("bless"u8))
+                {
+                    return RespireKeyNotificationType.Bless;
                 }
                 if (value.SequenceEqual("lpush"u8))
                 {
@@ -340,6 +354,14 @@ internal static class KeyNotificationTypes
                 {
                     return RespireKeyNotificationType.Restore;
                 }
+                if (value.SequenceEqual("sexpire"u8))
+                {
+                    return RespireKeyNotificationType.SExpire;
+                }
+                if (value.SequenceEqual("unbless"u8))
+                {
+                    return RespireKeyNotificationType.Unbless;
+                }
                 if (value.SequenceEqual("zpopmax"u8))
                 {
                     return RespireKeyNotificationType.ZPopMax;
@@ -365,6 +387,14 @@ internal static class KeyNotificationTypes
                 if (value.SequenceEqual("setrange"u8))
                 {
                     return RespireKeyNotificationType.SetRange;
+                }
+                if (value.SequenceEqual("sexpired"u8))
+                {
+                    return RespireKeyNotificationType.SExpired;
+                }
+                if (value.SequenceEqual("spersist"u8))
+                {
+                    return RespireKeyNotificationType.SPersist;
                 }
                 break;
             case 9:
@@ -494,6 +524,7 @@ internal static class KeyNotificationTypes
         RespireKeyNotificationType.ArRing => "arring"u8,
         RespireKeyNotificationType.ArSeek => "arseek"u8,
         RespireKeyNotificationType.ArSet => "arset"u8,
+        RespireKeyNotificationType.Bless => "bless"u8,
         RespireKeyNotificationType.CopyTo => "copy_to"u8,
         RespireKeyNotificationType.Del => "del"u8,
         RespireKeyNotificationType.Evicted => "evicted"u8,
@@ -532,12 +563,16 @@ internal static class KeyNotificationTypes
         RespireKeyNotificationType.Set => "set"u8,
         RespireKeyNotificationType.SetBit => "setbit"u8,
         RespireKeyNotificationType.SetRange => "setrange"u8,
+        RespireKeyNotificationType.SExpire => "sexpire"u8,
+        RespireKeyNotificationType.SExpired => "sexpired"u8,
         RespireKeyNotificationType.SInterStore => "sinterstore"u8,
+        RespireKeyNotificationType.SPersist => "spersist"u8,
         RespireKeyNotificationType.SortStore => "sortstore"u8,
         RespireKeyNotificationType.SPop => "spop"u8,
         RespireKeyNotificationType.SRem => "srem"u8,
         RespireKeyNotificationType.SUnionStore => "sunionstore"u8,
         RespireKeyNotificationType.TypeChanged => "type_changed"u8,
+        RespireKeyNotificationType.Unbless => "unbless"u8,
         RespireKeyNotificationType.XAdd => "xadd"u8,
         RespireKeyNotificationType.XDel => "xdel"u8,
         RespireKeyNotificationType.XGroupCreate => "xgroup-create"u8,

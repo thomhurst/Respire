@@ -57,6 +57,13 @@ public enum RespireKeyType
 
     /// <summary>A Redis sparse array.</summary>
     Array,
+
+    /// <summary>A Redis native bitmap. Redis 8.12 or later.</summary>
+    /// <remarks>
+    /// Redis stores a bitmap natively only when the <c>bitmap-default-roaring</c> configuration is on
+    /// or after an explicit conversion. Otherwise a bitmap is a string value and reports <see cref="String"/>.
+    /// </remarks>
+    Bitmap,
 }
 
 /// <summary>Generic key management commands.</summary>
@@ -768,6 +775,7 @@ internal sealed partial class KeyCommands(RespireClient client, TimeProvider? sc
         "stream" => RespireKeyType.Stream,
         "vectorset" => RespireKeyType.VectorSet,
         "array" => RespireKeyType.Array,
+        "bitmap" => RespireKeyType.Bitmap,
         _ => RespireKeyType.Unknown,
     };
 
@@ -782,6 +790,7 @@ internal sealed partial class KeyCommands(RespireClient client, TimeProvider? sc
         RespireKeyType.Stream => "stream",
         RespireKeyType.VectorSet => "vectorset",
         RespireKeyType.Array => "array",
+        RespireKeyType.Bitmap => "bitmap",
         _ => throw new ArgumentOutOfRangeException(
             nameof(type), type, "SCAN TYPE requires a concrete Redis key type."),
     };

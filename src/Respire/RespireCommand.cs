@@ -184,7 +184,7 @@ public readonly struct RespireCommand
     internal static RespireCommandBehavior Classify(string name) => name switch
     {
         "BLMOVE" or "BLMOVEM" or "BLMPOP" or "BLPOP" or "BRPOP" or "BRPOPLPUSH" or
-        "BZMPOP" or "BZPOPMAX" or "BZPOPMIN" => RespireCommandBehavior.Blocking,
+        "BZMOVE" or "BZMPOP" or "BZPOPMAX" or "BZPOPMIN" => RespireCommandBehavior.Blocking,
 
         "TS.READ" or "XREAD" or "XREADGROUP" => RespireCommandBehavior.BlockingWhenRequested,
 
