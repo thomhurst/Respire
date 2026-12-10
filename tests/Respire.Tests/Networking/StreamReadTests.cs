@@ -359,7 +359,7 @@ public class StreamReadTests
 #pragma warning restore RESP010
         await using var reader = client.Streams.ReadAllAsync("events").GetAsyncEnumerator();
         var error = await Assert.That(async () => await reader.MoveNextAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)))
-            .ThrowsExactly<RespireConnectionException>();
+            .ThrowsExactly<RespireAuthenticationException>();
         await Assert.That(error!.InnerException).IsTypeOf<RespireServerException>();
         await Assert.That(server.CommandsSeen).IsEqualTo(1);
     }
