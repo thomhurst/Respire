@@ -424,7 +424,7 @@ public sealed partial class RespireClient
         commandDeadline = CreateCircuitDeadline(commandDeadline);
         // One logical send owns one scope; a handled retirement must not complete it early.
         var telemetry = RespireTelemetry.IsOperationEnabled(operation)
-            ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database,
+            ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database, in command,
                 storedProcedureName: storedProcedureName)
             : default;
 

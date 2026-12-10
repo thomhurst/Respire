@@ -34,7 +34,7 @@ public sealed partial class RespireClient
     {
         var acquisition = new CommandAcquisitionScope(cancellationToken, deadline, _core.Options.CommandTimeout);
         var telemetry = instrument && RespireTelemetry.IsOperationEnabled(operation)
-            ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database,
+            ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database, in command,
                 storedProcedureName: storedProcedureName) : default;
         DedicatedConnectionPool? pool = null;
         RespireConnection? rentedConnection = null;

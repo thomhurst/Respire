@@ -122,7 +122,7 @@ public sealed partial class RespireClient
                     if (!telemetryStarted)
                     {
                         telemetry = RespireTelemetry.StartOperation(operation, connection.Host, connection.Port,
-                            core.Options.Database, started: started);
+                            core.Options.Database, in command, started: started);
                         telemetryStarted = true;
                     }
                     else
@@ -287,7 +287,9 @@ public sealed partial class RespireClient
                             operation,
                             connection.Host,
                             connection.Port,
-                            core.Options.Database, started: started);
+                            core.Options.Database,
+                            in command,
+                            started: started);
                         telemetryStarted = true;
                     }
                     else

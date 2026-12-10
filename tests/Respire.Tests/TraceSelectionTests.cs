@@ -268,18 +268,87 @@ public class TraceSelectionTests
     }
 
     [Test]
+    public async Task EnrichWithKeyReceivesFirstKeyAsSentAfterEnrich()
+    {
+        var calls = new List<string>();
+        using var configuration = new Configuration(null, (_, name) => calls.Add("enrich " + name),
+            (activity, name, key) =>
+            {
+                var text = System.Text.Encoding.UTF8.GetString(key);
+                calls.Add(name + " " + text);
+                activity.SetTag("app.key.pattern", text.Length == 0 ? null : text.Split(':')[0] + ":*");
+            });
+        await using var server = new FakeRespServer("$-1\r\n"u8.ToArray(), "$-1\r\n"u8.ToArray(),
+            "*2\r\n$-1\r\n$-1\r\n"u8.ToArray(), FakeRespServer.PongReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var prefixed = client.WithKeyPrefix("app:");
+        using var capture = new Capture();
+        _ = await client.Strings.GetAsync<string>("user:42");
+        _ = await prefixed.Strings.GetAsync<string>("user:7");
+        _ = await client.Strings.GetManyAsync("first:1", "second:2");
+        await client.PingAsync();
+        await Assert.That(calls.SequenceEqual([
+            "enrich GET", "GET user:42",
+            "enrich GET", "GET app:user:7",
+            "enrich MGET", "MGET first:1",
+            "enrich PING", "PING ",
+        ])).IsTrue();
+        await Assert.That(capture.Activities.Select(activity => activity.GetTagItem("app.key.pattern"))
+            .SequenceEqual(["user:*", "app:*", "first:*", null])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesEmptyKeyForBatchesAndScripts()
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        using var capture = new Capture();
+        Emit("CLIENT LIST");
+        RespireTelemetry.StartOperation("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest")
+            .Complete("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest");
+        Batch("PIPELINE", ["GET", "SET"]);
+        Batch("MULTI", ["GET", "GET"], endpoint: true);
+        await Assert.That(keys.SequenceEqual(["CLIENT LIST ", "EVALSHA ", "PIPELINE ", "MULTI GET "])).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EnrichWithKeyFailureAndUnrecordedSpansDoNotAffectCommands(bool recorded)
+    {
+        var calls = 0;
+        using var configuration = new Configuration(null, enrichWithKey: (_, _, _) =>
+        {
+            calls++;
+            throw new InvalidOperationException();
+        });
+        await using var server = new FakeRespServer("$3\r\nbar\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        using var capture = new Capture(recorded ? ActivitySamplingResult.AllDataAndRecorded : ActivitySamplingResult.PropagationData);
+        await Assert.That(await client.Strings.GetAsync<string>("foo")).IsEqualTo("bar");
+        await Assert.That(calls).IsEqualTo(recorded ? 1 : 0);
+        await Assert.That(capture.Activities.Single().Status).IsEqualTo(ActivityStatusCode.Unset);
+    }
+
+    [Test]
     public async Task ConfigurationCopiesFilterAndEnrichTogether()
     {
         Func<string, bool> filter = static _ => true;
         Action<Activity, string> enrich = static (_, _) =>
         {
         };
-        using var configuration = new Configuration(filter, enrich);
+        RespireCommandSpanEnricher enrichWithKey = static (_, _, _) =>
+        {
+        };
+        using var configuration = new Configuration(filter, enrich, enrichWithKey);
         var copy = RespireTracing.Configuration;
         await Assert.That(copy.CommandFilter).IsSameReferenceAs(filter);
         await Assert.That(copy.Enrich).IsSameReferenceAs(enrich);
+        await Assert.That(copy.EnrichWithKey).IsSameReferenceAs(enrichWithKey);
         RespireTracing.Configure(new() { CommandFilter = filter });
         await Assert.That(RespireTracing.Configuration.Enrich).IsNull();
+        await Assert.That(RespireTracing.Configuration.EnrichWithKey).IsNull();
     }
 
     private static void Emit(string name, Exception? error = null)
@@ -299,9 +368,10 @@ public class TraceSelectionTests
         private readonly RespireTracingOptions _tracing = RespireTracing.Configuration;
         private readonly RespireMetricsOptions _metrics = RespireMetrics.Configuration;
 
-        public Configuration(Func<string, bool>? filter, Action<Activity, string>? enrich = null)
+        public Configuration(Func<string, bool>? filter, Action<Activity, string>? enrich = null,
+            RespireCommandSpanEnricher? enrichWithKey = null)
         {
-            RespireTracing.Configure(new() { CommandFilter = filter, Enrich = enrich });
+            RespireTracing.Configure(new() { CommandFilter = filter, Enrich = enrich, EnrichWithKey = enrichWithKey });
             RespireMetrics.Configure(new() { Groups = RespireMetricGroups.Command });
         }
 

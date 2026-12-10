@@ -1,6 +1,17 @@
+using System.Buffers;
 using System.Diagnostics;
+using Respire.Protocol;
 
 namespace Respire;
+
+/// <summary>Adds application tags to a recorded command span using the command's first key.</summary>
+/// <param name="activity">The recorded command span.</param>
+/// <param name="command">The command name that <see cref="RespireTracingOptions.CommandFilter"/> sees, or the pipeline or transaction span name.</param>
+/// <param name="firstKey">
+/// The command's first key as sent to the server, including any key prefix, or empty when the span has no single
+/// routing key. The bytes are valid only during the call; copy anything you keep.
+/// </param>
+public delegate void RespireCommandSpanEnricher(Activity activity, string command, ReadOnlySpan<byte> firstKey);
 
 /// <summary>Process-wide command trace selection, independent of metric selection.</summary>
 public sealed class RespireTracingOptions
@@ -27,11 +38,26 @@ public sealed class RespireTracingOptions
     /// Called synchronously once per span, when the span starts and after Respire sets its own tags,
     /// only when a listener records the span (<see cref="Activity.IsAllDataRequested"/>). It runs on
     /// the caller's execution context, so ambient values such as <see cref="AsyncLocal{T}"/> are
-    /// visible. Respire never supplies keys or values. The callback must be thread-safe, fast and
+    /// visible. No keys or values are supplied; use <see cref="EnrichWithKey"/> for the first key. The callback must be thread-safe, fast and
     /// nonblocking, and must not stop or dispose the span. Exceptions are ignored and do not affect
     /// the span, command execution or metrics. Tags added here are not visible to samplers.
     /// </remarks>
     public Action<Activity, string>? Enrich
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Adds application tags to a recorded command span using the command's first key, for example to record a
+    /// sanitized key pattern. Null adds nothing.
+    /// </summary>
+    /// <remarks>
+    /// Follows the same rules as <see cref="Enrich"/> and runs after it when both are set. The key is the command's
+    /// first routing key as sent to the server, so it includes any key prefix. It is empty for keyless commands,
+    /// pipelines, transactions, scripts and pub/sub spans. Respire never records the key itself; the callback decides
+    /// what, if anything, to derive from it. The key is read only when a listener records the span and this callback is set.
+    /// </remarks>
+    public RespireCommandSpanEnricher? EnrichWithKey
     {
         get; init;
     }
@@ -55,7 +81,7 @@ public static class RespireTracing
         get
         {
             var options = Current;
-            return new() { CommandFilter = options.CommandFilter, Enrich = options.Enrich };
+            return new() { CommandFilter = options.CommandFilter, Enrich = options.Enrich, EnrichWithKey = options.EnrichWithKey };
         }
     }
 
@@ -67,6 +93,7 @@ public static class RespireTracing
         {
             CommandFilter = options.CommandFilter,
             Enrich = options.Enrich,
+            EnrichWithKey = options.EnrichWithKey,
         });
     }
 
@@ -88,7 +115,7 @@ public static class RespireTracing
         catch (Exception) { return false; } // Diagnostics must not change command outcomes.
     }
 
-    /// <summary>Runs the configured enrichment for a span that a listener records.</summary>
+    /// <summary>Runs the configured enrichment, with an empty key, for a span that a listener records.</summary>
     internal static void EnrichCommand(Activity activity, string operation)
     {
         if (!activity.IsAllDataRequested)
@@ -96,8 +123,62 @@ public static class RespireTracing
             return;
         }
 
-        var enrich = Current.Enrich;
+        var options = Current;
+        Enrich(options.Enrich, activity, operation);
+        EnrichWithKey(options.EnrichWithKey, activity, operation, default);
+    }
 
+    /// <summary>Runs the configured enrichment with the command's first key for a span that a listener records.</summary>
+    internal static void EnrichCommand<TCommand>(Activity activity, string operation, in TCommand command)
+        where TCommand : struct, IRespCommand
+    {
+        if (!activity.IsAllDataRequested)
+        {
+            return;
+        }
+
+        var options = Current;
+        Enrich(options.Enrich, activity, operation);
+        var enrichWithKey = options.EnrichWithKey;
+
+        if (enrichWithKey is null)
+        {
+            return;
+        }
+
+        byte[]? rented = null;
+
+        try
+        {
+            ReadOnlySpan<byte> key = default;
+
+            if (command.TryGetPrimaryKey(out var primaryKey) && !primaryKey.IsNull)
+            {
+                if (primaryKey.TryGetByteMemory(out var memory))
+                {
+                    key = memory.Span;
+                }
+                else
+                {
+                    rented = ArrayPool<byte>.Shared.Rent(Math.Max(1, primaryKey.GetWireLength()));
+                    key = rented.AsSpan(0, primaryKey.WriteWirePayload(rented));
+                }
+            }
+
+            enrichWithKey(activity, operation, key);
+        }
+        catch (Exception) { } // Diagnostics must not change command outcomes.
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+            }
+        }
+    }
+
+    private static void Enrich(Action<Activity, string>? enrich, Activity activity, string operation)
+    {
         if (enrich is null)
         {
             return;
@@ -106,6 +187,21 @@ public static class RespireTracing
         try
         {
             enrich(activity, operation);
+        }
+        catch (Exception) { } // Diagnostics must not change command outcomes.
+    }
+
+    private static void EnrichWithKey(
+        RespireCommandSpanEnricher? enrich, Activity activity, string operation, ReadOnlySpan<byte> key)
+    {
+        if (enrich is null)
+        {
+            return;
+        }
+
+        try
+        {
+            enrich(activity, operation, key);
         }
         catch (Exception) { } // Diagnostics must not change command outcomes.
     }

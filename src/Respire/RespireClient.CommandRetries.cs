@@ -122,7 +122,8 @@ public sealed partial class RespireClient
         {
             if (RespireTelemetry.IsOperationEnabled(operation))
             {
-                telemetry = RespireTelemetry.StartOperation(operation, _core.Endpoint, _core.Options.Database);
+                telemetry = RespireTelemetry.StartOperation(
+                    operation, _core.Endpoint.Host, _core.Endpoint.Port, _core.Options.Database, in command);
             }
         }
         catch (Exception) { /* A tracing listener cannot prevent application dispatch. */ }
@@ -284,7 +285,8 @@ public sealed partial class RespireClient
         {
             if (RespireTelemetry.IsOperationEnabled(operation))
             {
-                telemetry = RespireTelemetry.StartOperation(operation, _core.Endpoint, _core.Options.Database);
+                telemetry = RespireTelemetry.StartOperation(
+                    operation, _core.Endpoint.Host, _core.Endpoint.Port, _core.Options.Database, in command);
             }
         }
         catch (Exception) { /* A tracing listener cannot prevent application dispatch. */ }

@@ -3299,7 +3299,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         where TCommand : struct, IRespCommand
     {
         var telemetry = RespireTelemetry.StartOperation(
-            operation, connection, _core.Options.Database);
+            operation, connection, _core.Options.Database, in command);
         // The circuit retry owns the final endpoint; transfer the scope so a reroute retargets it.
         if (_core.Circuits is not null && !_snapshotPrefixedBinaryKeys)
         {
@@ -3555,7 +3555,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         {
             // One telemetry scope and one command deadline span the reselection.
             var telemetry = RespireTelemetry.IsOperationEnabled(operation)
-                ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database)
+                ? RespireTelemetry.StartOperation(operation, connection, _core.Options.Database, in command)
                 : default;
             return SendCircuitResponseAsync(operation, connection, command, cancellationToken, sendAsking: false,
                 commandDeadline: readDeadline, allowStreamingConnectionReroute: false, observation, telemetry,
@@ -4685,6 +4685,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             operation,
             connection,
             core.Options.Database,
+            in command,
             storedProcedureName: storedProcedureName);
 
         try
@@ -5300,7 +5301,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         var core = _core;
         var previousActivity = Activity.Current;
         var telemetry = RespireTelemetry.StartOperation(
-            operation, connection, core.Options.Database);
+            operation, connection, core.Options.Database, in command);
         var telemetryCompleted = 0;
         CircuitStreamCompletion? circuitCompletion = null;
         var circuitHandedOver = false;
@@ -5542,6 +5543,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             operation,
             connection,
             core.Options.Database,
+            in command,
             storedProcedureName: storedProcedureName);
         // The circuit retry owns the final endpoint, including rejection before dispatch.
         // Transfer telemetry with the command instead of completing against the source.
@@ -5669,7 +5671,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                     if (!telemetryStarted)
                     {
                         telemetry = RespireTelemetry.StartOperation(operation, connection,
-                            core.Options.Database, storedProcedureName: storedProcedureName, started: started);
+                            core.Options.Database, in command, storedProcedureName: storedProcedureName, started: started);
                         telemetryStarted = true;
                     }
                     else
@@ -5879,6 +5881,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                             operation,
                             connection,
                             core.Options.Database,
+                            in command,
                             storedProcedureName: storedProcedureName, started: started);
                         telemetryStarted = true;
                     }
