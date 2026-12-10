@@ -94,6 +94,12 @@ internal static partial class RespireLog
     internal static void SentinelPrimaryRoleUnverified(this ILogger logger, RespireEndpoint endpoint)
         => SentinelPrimaryRoleUnverifiedMessage(logger, endpoint, null);
 
+    [LoggerMessage(148, LogLevel.Warning, "Read replica {Endpoint} was accepted without confirmation because the server denied ROLE and INFO replication did not report a role; grant ROLE to the data user", EventName = "ReadReplicaRoleUnverified")]
+    private static partial void ReadReplicaRoleUnverifiedMessage(ILogger logger, RespireEndpoint endpoint, Exception? exception);
+
+    internal static void ReadReplicaRoleUnverified(this ILogger logger, RespireEndpoint endpoint)
+        => ReadReplicaRoleUnverifiedMessage(logger, endpoint, null);
+
     [LoggerMessage(EventId = 139, Message = "Sentinel {Channel} event for service {Service} from {Sentinel}: {Event}", EventName = "SentinelEvent")]
     internal static partial void SentinelEvent(this ILogger logger, LogLevel level, string channel, string? service, RespireEndpoint sentinel, string Event);
 }

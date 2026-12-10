@@ -61,8 +61,16 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     /// <summary>Records a ROLE reply taken at <paramref name="checkedAt"/> (a Stopwatch timestamp).</summary>
     /// <returns>False, and forgets the connection, when the node is not a replica.</returns>
     internal bool Record(TConnection connection, long checkedAt, in RespValue role)
+        => Record(connection, checkedAt, IsReplica(in role, out var linkUp), linkUp);
+
+    /// <summary>
+    /// Records a replica check taken at <paramref name="checkedAt"/> from evidence other than a
+    /// <c>ROLE</c> reply, such as <c>INFO replication</c>.
+    /// </summary>
+    /// <returns>False, and forgets the connection, when <paramref name="isReplica"/> is false.</returns>
+    internal bool Record(TConnection connection, long checkedAt, bool isReplica, bool linkUp)
     {
-        if (!IsReplica(in role, out var linkUp))
+        if (!isReplica)
         {
             _validated.Remove(connection);
             return false;

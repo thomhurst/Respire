@@ -170,6 +170,7 @@ See [observability](observability.md#logging) for logger configuration.
 | `Respire` | 145 | `ReadOnlyReplacementDeferred` | Warning |
 | `Respire` | 146 | `SentinelPrimaryRoleUnverified` | Warning |
 | `Respire` | 147 | `ConnectionReplacedAfterReadOnly` | Warning |
+| `Respire` | 148 | `ReadReplicaRoleUnverified` | Warning |
 | `Respire` | 4001 | `CredentialRefreshFailed` | Warning |
 | `Respire` | 4101 | `CoordinationCleanupAbandoned` | Warning |
 | `Respire.Caching.Hybrid` | 1 | `LogObservationSweepFailure` | Warning |
