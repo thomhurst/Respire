@@ -269,6 +269,40 @@ public class StandaloneReadOnlyReplacementTests
         await Assert.That(sets[1]).IsNotEqualTo(0);
     }
 
+    [Test]
+    public async Task StandaloneReadOnlyScriptRetryWritesThroughTheReplacementSocket()
+    {
+        await using var server = new FakeRespServer(16, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (connection, command) => command switch
+            {
+                _ when command.StartsWith("EVALSHA ", StringComparison.Ordinal) => connection == 0 ? ReadOnlyError : ":7\r\n"u8.ToArray(),
+                "ROLE" => RoleReply(connection == 0 ? "slave" : "master"),
+                _ => null,
+            },
+        };
+        // Declared script retries would exhaust on the demoted socket unless they wait for its replacement.
+        server.DelayCommand("ROLE", 300);
+#pragma warning disable RESP010 // Test-owned client isolates the scripted failover and retry policy for this scenario.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            RetryPolicy = new() { InitialBackoff = TimeSpan.Zero, MaxCommandRetryCategory = RespireCommandRetryCategory.WriteLastWins },
+        });
+#pragma warning restore RESP010
+
+        var script = RespireScript.Create("return 7", readOnly: false).WithRetryCategory(RespireCommandRetryCategory.WriteLastWins);
+        await Assert.That(await client.Scripts.ExecuteIntegerAsync(script, ["key"])).IsEqualTo(7L);
+
+        var evaluations = server.ReceivedCommands.Zip(server.ReceivedConnectionIds)
+            .Where(entry => entry.First.StartsWith("EVALSHA ", StringComparison.Ordinal)).Select(entry => entry.Second).ToArray();
+        await Assert.That(evaluations.Length).IsEqualTo(2);
+        await Assert.That(evaluations[0]).IsEqualTo(0);
+        await Assert.That(evaluations[1]).IsNotEqualTo(0);
+    }
+
     private static async Task WriteRejectedAsync(RespireConnection connection)
     {
         using var reply = await connection.SendAsync(new RawCommand(SetFrame));

@@ -557,8 +557,8 @@ attempt.
 
 The `READONLY` reply that started the replacement still reaches the caller. With a
 [retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
-replacement and then runs on a new socket; this applies to batches too. Without one, later
-commands use the new sockets.
+replacement and then runs on a new socket; this applies to batches, scripts and functions too.
+Without one, later commands use the new sockets.
 
 Respire logs the Warning event `ConnectionReplacedAfterReadOnly` (147) for each replacement, and
 `ReadOnlyReplacementDeferred` (145) when the endpoint still reaches a replica or the new
