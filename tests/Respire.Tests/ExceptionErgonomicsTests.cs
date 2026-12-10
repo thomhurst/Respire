@@ -185,6 +185,15 @@ public class ExceptionErgonomicsTests
     }
 
     [Test]
+    public async Task LegacyUnknownSubcommand_ToStringNamesContainerCommandRelease()
+    {
+        var text = new RespireServerException(
+            "ERR Unknown subcommand or wrong number of arguments for 'SHARDS'. Try CLUSTER HELP.").ToString();
+
+        await Assert.That(text).Contains("Server support: CLUSTER SHARDS was introduced in Redis 7.0.0");
+    }
+
+    [Test]
     [Arguments("ERR unknown command")]
     [Arguments("ERR unknown command 'NOTAREALCOMMAND', with args beginning with: ")]
     [Arguments("ERR unknown command 'JSON.GET', with args beginning with: ")]
@@ -202,6 +211,8 @@ public class ExceptionErgonomicsTests
     [Arguments("ERR unknown command 'GETDEL', with args beginning with: ", "GETDEL")]
     [Arguments("ERR unknown command \"lmpop\", with args beginning with: ", "lmpop")]
     [Arguments("ERR unknown subcommand 'shards'. Try CLUSTER HELP.", "CLUSTER shards")]
+    [Arguments("ERR Unknown subcommand or wrong number of arguments for 'SHARDS'. Try CLUSTER HELP.", "CLUSTER SHARDS")]
+    [Arguments("ERR Unknown subcommand or wrong number of arguments for SHARDS. Try CLUSTER HELP.", null)]
     [Arguments("ERR unknown subcommand ''. Try CLIENT HELP.", null)]
     [Arguments("ERR unknown subcommand 'x'. Try HELP.", null)]
     [Arguments("ERR unknown command GETDEL", null)]

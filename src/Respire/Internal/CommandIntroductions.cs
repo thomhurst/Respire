@@ -32,19 +32,27 @@ internal static partial class CommandIntroductions
     }
 
     // Reads "ERR unknown command 'NAME', ..." and "ERR unknown subcommand 'SUB'. Try CONTAINER HELP.".
-    // Redis 6.0 and earlier quote names with backticks.
+    // Redis 6.0 and earlier quote names with backticks. Redis 6.2 and earlier reply
+    // "ERR Unknown subcommand or wrong number of arguments for 'SUB'. Try CONTAINER HELP." to an unknown
+    // subcommand, and also to a known one with the wrong arity, which the hint's wording allows for.
     internal static string? GetRejectedCommand(string errorMessage)
     {
         const string unknownCommand = "ERR unknown command ";
         const string unknownSubcommand = "ERR unknown subcommand ";
+        const string legacyUnknownSubcommand = "ERR Unknown subcommand or wrong number of arguments for ";
 
         if (errorMessage.StartsWith(unknownCommand, StringComparison.OrdinalIgnoreCase))
         {
             return ReadQuoted(errorMessage.AsSpan(unknownCommand.Length));
         }
 
-        if (!errorMessage.StartsWith(unknownSubcommand, StringComparison.OrdinalIgnoreCase)
-            || ReadQuoted(errorMessage.AsSpan(unknownSubcommand.Length)) is not { } subcommand)
+        var subcommandStart = errorMessage.StartsWith(legacyUnknownSubcommand, StringComparison.OrdinalIgnoreCase)
+            ? legacyUnknownSubcommand.Length
+            : errorMessage.StartsWith(unknownSubcommand, StringComparison.OrdinalIgnoreCase)
+                ? unknownSubcommand.Length
+                : -1;
+
+        if (subcommandStart < 0 || ReadQuoted(errorMessage.AsSpan(subcommandStart)) is not { } subcommand)
         {
             return null;
         }

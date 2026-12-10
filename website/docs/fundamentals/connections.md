@@ -679,7 +679,7 @@ Redis error replies throw `RespireServerException` with `Code`, `CommandName`, a
 
 ### Unknown commands
 
-An older or managed server rejects a command it does not have with `ERR unknown command` or `ERR unknown subcommand`. For Redis and Valkey core commands, `RespireServerException.ToString()`, which most loggers write, adds a line naming the releases that introduced the command:
+An older or managed server rejects a command it does not have with `ERR unknown command` or `ERR unknown subcommand`. Redis 6.2 and earlier reject a subcommand with `ERR Unknown subcommand or wrong number of arguments`, which they also send for a known subcommand given the wrong number of arguments. For Redis and Valkey core commands, `RespireServerException.ToString()`, which most loggers write, adds a line naming the releases that introduced the command:
 
 ```text
 Respire.RespireServerException: ERR unknown command 'HSETEX', with args beginning with: 'key'
