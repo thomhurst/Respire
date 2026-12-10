@@ -3,6 +3,7 @@ using System.Collections;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using Respire.Internal;
 using Respire.Protocol;
 using Respire.Serialization;
@@ -177,7 +178,9 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
         {
             "inf" or "+inf" => double.PositiveInfinity,
             "-inf" => double.NegativeInfinity,
-            _ => throw new FormatException($"The {value.Type} reply '{text}' is not a valid double."),
+            _ => throw new FormatException(IsTextual(value.Type)
+                ? $"The {value.Type} reply {DescribeText(in value)} is not a valid double."
+                : $"A {value.Type} reply cannot be read as a double."),
         };
     }
 
@@ -209,10 +212,7 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
             case RespireDataType.Boolean:
                 parsed = value.AsBoolean() ? 1 : 0;
                 return true;
-            case RespireDataType.SimpleString:
-            case RespireDataType.BulkString:
-            case RespireDataType.VerbatimString:
-            case RespireDataType.BigNumber:
+            case var type when IsTextual(type):
                 var text = value.AsSpan();
                 return Utf8Parser.TryParse(text, out parsed, out int consumed) && consumed == text.Length;
             default:
@@ -221,15 +221,44 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
         }
     }
 
+    private static bool IsTextual(RespireDataType type)
+        => type is RespireDataType.SimpleString or RespireDataType.BulkString
+            or RespireDataType.VerbatimString or RespireDataType.BigNumber;
+
     private static bool IsAggregate(RespireDataType type)
         => type is RespireDataType.Array or RespireDataType.Map or RespireDataType.Set
             or RespireDataType.Push or RespireDataType.Attribute;
 
     private static InvalidCastException CannotConvert(in RespValue value, string target)
-        => value.Type is RespireDataType.SimpleString or RespireDataType.BulkString
-            or RespireDataType.VerbatimString or RespireDataType.BigNumber
-            ? new InvalidCastException($"The {value.Type} reply '{value.AsString()}' is not {target}.")
+        => IsTextual(value.Type)
+            ? new InvalidCastException($"The {value.Type} reply {DescribeText(in value)} is not {target}.")
             : CannotConvert(value.Type, target);
+
+    /// <summary>
+    /// Quotes a text reply for an exception message, keeping at most <see cref="MaxDescribedTextBytes"/>
+    /// bytes so a large value does not end up whole in the message, logs or error telemetry.
+    /// </summary>
+    private static string DescribeText(in RespValue value)
+    {
+        var text = value.AsSpan();
+
+        if (text.Length <= MaxDescribedTextBytes)
+        {
+            return $"'{Encoding.UTF8.GetString(text)}'";
+        }
+
+        int length = MaxDescribedTextBytes;
+
+        // Cut on a UTF-8 character boundary: step back over continuation bytes (10xxxxxx).
+        while (length > 0 && (text[length] & 0xC0) == 0x80)
+        {
+            length--;
+        }
+
+        return $"'{Encoding.UTF8.GetString(text[..length])}...' ({text.Length} bytes)";
+    }
+
+    private const int MaxDescribedTextBytes = 64;
 
     private static InvalidCastException CannotConvert(RespireDataType type, string target)
         => new($"A {type} reply cannot be read as {target}.");

@@ -305,6 +305,55 @@ public class RespireResultTests
     }
 
     [Test]
+    public async Task ConversionFailures_QuoteShortTextInFull()
+    {
+        using var result = new RespireResult(RespValue.BulkString("forty-two"));
+
+        var integerFailure = await Assert.That(() => result.AsInteger()).ThrowsExactly<InvalidCastException>();
+
+        await Assert.That(integerFailure!.Message).IsEqualTo("The BulkString reply 'forty-two' is not an integer.");
+    }
+
+    [Test]
+    public async Task ConversionFailures_TruncateLongTextInTheMessage()
+    {
+        var payload = new string('x', 1024 * 1024);
+        using var result = new RespireResult(RespValue.BulkString(payload));
+
+        var integerFailure = await Assert.That(() => result.AsInteger()).ThrowsExactly<InvalidCastException>();
+        var booleanFailure = await Assert.That(() => result.AsBoolean()).ThrowsExactly<InvalidCastException>();
+        var doubleFailure = await Assert.That(() => result.AsDouble()).ThrowsExactly<FormatException>();
+
+        string expectedText = $"'{new string('x', 64)}...' (1048576 bytes)";
+
+        await Assert.That(integerFailure!.Message).IsEqualTo($"The BulkString reply {expectedText} is not an integer.");
+        await Assert.That(booleanFailure!.Message).IsEqualTo($"The BulkString reply {expectedText} is not a boolean.");
+        await Assert.That(doubleFailure!.Message).IsEqualTo($"The BulkString reply {expectedText} is not a valid double.");
+    }
+
+    [Test]
+    public async Task ConversionFailures_TruncateTextOnACharacterBoundary()
+    {
+        // 63 ASCII bytes then a 3-byte euro sign: the 64-byte limit falls inside the euro sign.
+        var payload = new string('a', 63) + new string('€', 10);
+        using var result = new RespireResult(RespValue.BulkString(payload));
+
+        var failure = await Assert.That(() => result.AsInteger()).ThrowsExactly<InvalidCastException>();
+
+        await Assert.That(failure!.Message).IsEqualTo($"The BulkString reply '{new string('a', 63)}...' (93 bytes) is not an integer.");
+    }
+
+    [Test]
+    public async Task AsDouble_DescribesNonTextRepliesByTypeOnly()
+    {
+        using var array = new RespireResult(RespValue.Array(RespValue.Integer(1)));
+
+        var failure = await Assert.That(() => array.AsDouble()).ThrowsExactly<FormatException>();
+
+        await Assert.That(failure!.Message).IsEqualTo("A Array reply cannot be read as a double.");
+    }
+
+    [Test]
     public async Task AsInteger_ThrowsForNullDoubleAggregateAndErrorReplies()
     {
         using var nullReply = new RespireResult(RespValue.Null);
