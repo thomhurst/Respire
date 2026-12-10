@@ -783,6 +783,28 @@ public class CredentialProviderTests
     }
 
     [Test]
+    public async Task PeerPinnedConnectionRequestsCredentialsForLogicalEndpoint()
+    {
+        await using var server = Server();
+        var provider = new RecordingContextProvider();
+        var logical = new RespireCredentialContext(new("logical-node", 6390), RespireCredentialRole.Replica);
+        var options = (new RespireOptions
+        {
+            Endpoints = { new("127.0.0.1", server.Port) },
+            Connections = 1,
+            CredentialProvider = provider,
+            Protocol = RespireProtocol.Resp2,
+            ConnectTimeout = Limit,
+        }.ToConnectionOptions()).PinToPeer("127.0.0.1", logical);
+
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, options);
+
+        await Assert.That(provider.Contexts.ToArray()).IsEquivalentTo(new[] { logical });
+        await Assert.That(connection.CredentialContext).IsEqualTo(logical);
+        await Assert.That(server.ReceivedCommands).Contains("AUTH user Replica-logical-node:6390");
+    }
+
+    [Test]
     public async Task ContextOverloadDefaultsToCredentialsWithoutContext()
     {
         IRespireCredentialProvider provider = new Provider();
@@ -1438,6 +1460,25 @@ public class CredentialProviderTests
         public ValueTask<RespireCredentials> GetCredentialsAsync(
             RespireCredentialContext context, CancellationToken cancellationToken = default)
             => ValueTask.FromResult(new RespireCredentials("user", $"{context.Role}-{context.Endpoint.Port}"));
+    }
+
+    private sealed class RecordingContextProvider : IRespireCredentialProvider
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<RespireCredentialContext> Contexts
+        {
+            get;
+        } = new();
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default)
+            => throw new InvalidOperationException("The context overload must be used.");
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(
+            RespireCredentialContext context, CancellationToken cancellationToken = default)
+        {
+            Contexts.Enqueue(context);
+            return ValueTask.FromResult(new RespireCredentials("user",
+                $"{context.Role}-{context.Endpoint.Host}:{context.Endpoint.Port}"));
+        }
     }
 
     private sealed class FailingLogger : Microsoft.Extensions.Logging.ILogger

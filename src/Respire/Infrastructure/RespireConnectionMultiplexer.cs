@@ -963,11 +963,13 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
 
     // TlsHost is the name used for TLS authentication; address mapping and MOVING can
     // make it differ from the configured host. The fence must validate the same identity.
-    private readonly record struct RetiredClientIdentity(long ClientId, string Host, int Port, string TlsHost)
+    // CredentialContext keeps the logical endpoint so the fence authenticates as the original did.
+    private readonly record struct RetiredClientIdentity(long ClientId, string Host, int Port, string TlsHost,
+        RespireCredentialContext CredentialContext)
     {
         internal static RetiredClientIdentity From(RespireConnection connection)
             => new(connection.ServerClientId, connection.PeerKey.Host,
-                connection.PeerKey.Port, connection.TlsHost);
+                connection.PeerKey.Port, connection.TlsHost, connection.CredentialContext);
     }
 
     internal bool HasCurrentPeer(string host, int port)
@@ -1087,7 +1089,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                     SubscriptionConfirmationHandler = null,
                     MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled,
                 };
-                options = options.PinToPeer(identity.TlsHost);
+                options = options.PinToPeer(identity.TlsHost, identity.CredentialContext);
 
                 try
                 {

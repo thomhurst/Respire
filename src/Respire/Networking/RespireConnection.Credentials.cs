@@ -132,7 +132,7 @@ internal sealed partial class RespireConnection
             // Bound even a provider that returns an incomplete task without honoring cancellation.
             // The provider remains caller-owned; cancellation must not dispose it.
             var pending = options.CredentialProvider!.GetCredentialsAsync(
-                new RespireCredentialContext(new(host, port), options.CredentialRole), linked.Token);
+                options.GetCredentialContext(host, port), linked.Token);
             credentials = pending.IsCompletedSuccessfully ? pending.Result
                 : await (providerTask = pending.AsTask()).WaitAsync(linked.Token).ConfigureAwait(false);
             linked.Token.ThrowIfCancellationRequested();

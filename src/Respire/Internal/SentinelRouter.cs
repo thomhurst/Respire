@@ -146,7 +146,7 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
                 SubscriptionConfirmationHandler = null,
                 MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled,
             };
-            options = options.PinToPeer(original.TlsHost);
+            options = options.PinToPeer(original.TlsHost, original.CredentialContext);
             // Corrections remain on the original physical peer, even after DNS or Sentinel moves.
             var pool = new DedicatedConnectionPool(original.PeerKey.Host,
                 original.PeerKey.Port, options, core.Logger);

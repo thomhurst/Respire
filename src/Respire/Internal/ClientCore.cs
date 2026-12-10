@@ -353,7 +353,7 @@ internal sealed class ClientCore : IAsyncDisposable
 
         if (original is not null)
         {
-            options = options.PinToPeer(original.TlsHost);
+            options = options.PinToPeer(original.TlsHost, original.CredentialContext);
         }
         // Client IDs belong to the original physical server, not the current MOVING destination.
         lock (_hubGate)
