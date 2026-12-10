@@ -563,6 +563,95 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task SetAsync_MemberPinningClient_SendsDelayedTtlCorrectionToPinnedMember()
+    {
+        const string key = "pinned-delayed-set";
+        // The set's reply arrives after the delay tolerance, so the cache sends a TTL correction.
+        // The set and its correction must both reach the member pinned when the set started.
+        var pinned = new ScriptInterceptingClient(Client, async (call, send) =>
+        {
+            if (call == 1)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1200));
+            }
+
+            return await send();
+        });
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, pinned);
+        await using var cache = new RespireDistributedCache(switching.Client);
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
+
+        await cache.SetAsync(key, [1], new DistributedCacheEntryOptions { AbsoluteExpiration = deadline })
+            .WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+        await Assert.That(pinned.ScriptCalls).IsEqualTo(2);
+        await Assert.That(await PttlAsync(key)).IsLessThanOrEqualTo((long)(deadline - DateTimeOffset.UtcNow).TotalMilliseconds);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReadOrRefresh_MemberPinningClient_SendsDelayedTtlCorrectionToPinnedMember(bool refresh)
+    {
+        var key = refresh ? "pinned-delayed-refresh" : "pinned-delayed-get";
+        await Cache.SetAsync(key, [1], new DistributedCacheEntryOptions
+        {
+            AbsoluteExpiration = DateTimeOffset.UtcNow.AddMinutes(5),
+            SlidingExpiration = TimeSpan.FromMinutes(1),
+        });
+        // The sliding re-arm's reply arrives after the delay tolerance, so the cache sends a TTL
+        // correction. The re-arm and its correction must both reach the pinned member.
+        var pinned = new ScriptInterceptingClient(Client, async (call, send) =>
+        {
+            if (call == 1)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(1200));
+            }
+
+            return await send();
+        });
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, pinned);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        if (refresh)
+        {
+            await cache.RefreshAsync(key).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            await Assert.That(await cache.GetAsync(key).WaitAsync(TimeSpan.FromSeconds(10)))
+                .IsEquivalentTo(new byte[] { 1 });
+        }
+
+        await Assert.That(switching.PinCount).IsEqualTo(1);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+        await Assert.That(pinned.ScriptCalls).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task MemberPinningClient_ReusesTheCacheOfAnUnchangedMember()
+    {
+        const string key = "pinned-wire-roundtrip";
+        var unpinned = new ScriptInterceptingClient(Client, (_, send) => send());
+        var switching = MemberPinningProxy.Create(unpinned, Client);
+        await using var cache = new RespireDistributedCache(switching.Client);
+
+        await cache.SetAsync(key, [7], new DistributedCacheEntryOptions { SlidingExpiration = TimeSpan.FromMinutes(1) });
+        await cache.RefreshAsync(key);
+
+        await Assert.That(await cache.GetAsync(key)).IsEquivalentTo(new byte[] { 7 });
+        await Assert.That(switching.PinCount).IsEqualTo(3);
+        await Assert.That(switching.UnpinnedCalls).IsEmpty();
+        await Assert.That(unpinned.ScriptCalls).IsEqualTo(0);
+    }
+
+    [Test]
     [NotInParallel(ClientPause), Category(ClientPause)]
     public async Task DelayedSet_CrossingAbsoluteDeadlineWithinDelayTolerance_ExpiresEntry()
     {

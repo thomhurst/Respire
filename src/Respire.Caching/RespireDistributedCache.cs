@@ -208,6 +208,14 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     // degrades to the plain command path and keeps only its weaker ordering.
     private readonly RespireClient? _wireClient;
 
+    // A client that switches between members per call (a failover group) is pinned to one member
+    // for each operation, which then runs through a cache bound to that member. A write or refresh
+    // and its TTL correction, and a removal's lease, delete and revocation, must reach the same
+    // server: a correction sent to another member would leave the first member's stale TTL in
+    // place. The member's cache also restores the wire-level guarantees when the member is a
+    // RespireClient. The last member's cache is reused until the group switches.
+    private MemberCache? _memberCache;
+
     // HybridCache observes physical L2 keys on a separate tracking connection. The Lua
     // connection retains its existing cache, codec, and atomic expiration behavior.
     internal RespireKey ResolveCoherenceKey(string key) => _client.ResolveKey(key);
@@ -252,12 +260,43 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         _wireClient = _client as RespireClient;
     }
 
+    // A cache bound to one pinned member. The member already carries the instance-name prefix.
+    private RespireDistributedCache(IRespireClient member, IRespireValueCodec? valueCodec, bool disableSlidingExpiration)
+    {
+        _client = member;
+        _valueCodec = valueCodec;
+        _disableSlidingExpiration = disableSlidingExpiration;
+        _wireClient = member as RespireClient;
+    }
+
     /// <summary>Owns <paramref name="ownedClient"/> — disposes it with the cache.</summary>
     internal RespireDistributedCache(RespireClient ownedClient, RespireCacheOptions? options)
         : this((IRespireClient)ownedClient, options)
     {
         _ownedClient = ownedClient;
     }
+
+    private RespireDistributedCache? PinMember()
+    {
+        if (_client is not IRespireMemberPinning pinning)
+        {
+            return null;
+        }
+
+        var member = pinning.PinMember();
+        var cached = Volatile.Read(ref _memberCache);
+
+        if (cached is not null && ReferenceEquals(cached.Member, member))
+        {
+            return cached.Cache;
+        }
+
+        var cache = new RespireDistributedCache(member, _valueCodec, _disableSlidingExpiration);
+        Volatile.Write(ref _memberCache, new MemberCache(member, cache));
+        return cache;
+    }
+
+    private sealed record MemberCache(IRespireClient Member, RespireDistributedCache Cache);
 
     private static IRespireClient ApplyInstanceName(IRespireClient client, RespireCacheOptions? options)
         => string.IsNullOrEmpty(options?.InstanceName) ? client : client.WithKeyPrefix(options.InstanceName);
@@ -456,6 +495,12 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         ArgumentNullException.ThrowIfNull(key);
         ValidateSetOptions(options);
         token.ThrowIfCancellationRequested();
+
+        if (PinMember() is { } pinned)
+        {
+            await pinned.SetCoreAsync(key, value, options, token, observation).ConfigureAwait(false);
+            return;
+        }
 
         if (_valueCodec is not null)
         {
@@ -870,18 +915,20 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
         // expired, so a copy already flushed to the server cannot delete anything written after
         // the caller saw the failure. A mocked/decorated client gets the same lease invariant
         // through public client APIs; its token-less lease revocation is bounded by expiry.
-        // A client that switches between members per call (a failover group) is pinned to one
-        // member for the whole removal: a lease placed on one server and revoked on another
-        // would report revocation while the first server's lease and delete stay live.
-        var client = _client is IRespireMemberPinning pinning ? pinning.PinMember() : _client;
-
-        if (client is RespireClient wire)
+        // A failover group's client is pinned to one member for the whole removal: a lease placed
+        // on one server and revoked on another would report revocation while the first server's
+        // lease and delete stay live.
+        if (PinMember() is { } pinned)
+        {
+            await pinned.RemoveCoreAsync(key, token, observation).ConfigureAwait(false);
+        }
+        else if (_wireClient is { } wire)
         {
             await wire.UnlinkGuardedAsync(key, token, observation).ConfigureAwait(false);
         }
         else
         {
-            await UnlinkWrappedGuardedAsync(client, key, token, observation).ConfigureAwait(false);
+            await UnlinkWrappedGuardedAsync(_client, key, token, observation).ConfigureAwait(false);
         }
     }
 
@@ -1095,6 +1142,11 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
     private async ValueTask<RespireResult> RunGetScriptAsync(string key, bool returnData, CancellationToken token,
         RespireTelemetry.ErrorObservation observation)
     {
+        if (PinMember() is { } pinned)
+        {
+            return await pinned.RunGetScriptAsync(key, returnData, token, observation).ConfigureAwait(false);
+        }
+
         var trackedWire = await GetTrackedWireAsync(token).ConfigureAwait(false);
         return await RunGetScriptCoreAsync(key, returnData, token, trackedWire, observation).ConfigureAwait(false);
     }
