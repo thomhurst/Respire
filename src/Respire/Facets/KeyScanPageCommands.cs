@@ -122,7 +122,7 @@ internal sealed partial class KeyCommands : IRespireKeyScanPageCommands
     internal static (string Cursor, string[] Page, int Count) ParseStandaloneScanPage(
         in RespValue reply, KeyPrefix? prefix, byte[]? localPattern)
     {
-        var parts = CollectionScan.ParsePage(in reply, "SCAN", out _);
+        var parts = CollectionScan.ParseKeyPage(in reply, out var cursor);
         string[] page;
         int pageCount;
 
@@ -146,6 +146,6 @@ internal sealed partial class KeyCommands : IRespireKeyScanPageCommands
             }
         }
 
-        return (parts[0].AsString(), page, pageCount);
+        return (cursor, page, pageCount);
     }
 }

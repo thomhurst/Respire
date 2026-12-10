@@ -5671,7 +5671,8 @@ public partial class ErrorMetricsTests
                     ? "*2\r\n$1\r\n7\r\n*0\r\n"u8.ToArray()
                     : failure switch
                     {
-                        "cursor" => "*2\r\n$3\r\nbad\r\n*0\r\n"u8.ToArray(),
+                        // Key SCAN accepts opaque proxy cursors, so only an empty cursor is invalid for every scan.
+                        "cursor" => "*2\r\n$0\r\n\r\n*0\r\n"u8.ToArray(),
                         "items" => "*2\r\n$1\r\n0\r\n:1\r\n"u8.ToArray(),
                         _ => "-WRONGTYPE private-key\r\n"u8.ToArray(),
                     };

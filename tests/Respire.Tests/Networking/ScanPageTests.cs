@@ -41,7 +41,28 @@ public class ScanPageTests
     }
 
     [Test]
+    public async Task KeyPagesReturnOpaqueProxyCursors()
+    {
+        await using var server = new FakeRespServer(
+            "*2\r\n$9\r\nnode-a:17\r\n*1\r\n$5\r\nfirst\r\n"u8.ToArray(),
+            "*2\r\n$1\r\n0\r\n*1\r\n$6\r\nsecond\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var page = await Pages(client).ScanPageAsync();
+        var next = await Pages(client).ScanPageAsync(page.Cursor);
+
+        await Assert.That(page.Cursor).IsEqualTo("node-a:17");
+        await Assert.That(page.IsComplete).IsFalse();
+        await Assert.That(page.Keys).IsEquivalentTo(new[] { "first" });
+        await Assert.That(next.IsComplete).IsTrue();
+        await Assert.That(next.Keys).IsEquivalentTo(new[] { "second" });
+        await Assert.That(server.ReceivedCommands.Where(command => command.StartsWith("SCAN", StringComparison.Ordinal)).ToArray())
+            .IsEquivalentTo(new[] { "SCAN 0", "SCAN node-a:17" });
+    }
+
+    [Test]
     [Arguments("*2\r\n$0\r\n\r\n*0\r\n")]
+    [Arguments("*2\r\n:5\r\n*0\r\n")]
     [Arguments("*1\r\n$1\r\n0\r\n")]
     public async Task KeyPagesRejectMalformedCursors(string reply)
     {

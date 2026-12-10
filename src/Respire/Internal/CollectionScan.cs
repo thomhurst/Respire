@@ -117,6 +117,27 @@ internal static class CollectionScan
         return parts;
     }
 
+    // Key SCAN cursors are opaque: proxies can encode a backend node in them. Only "0" ends the scan.
+    internal static ReadOnlySpan<RespValue> ParseKeyPage(in RespValue reply, out string cursor)
+    {
+        if (reply.Type == RespireDataType.Array)
+        {
+            var parts = reply.AsArray();
+
+            if (parts.Length == 2
+                && parts[0].Type is RespireDataType.BulkString or RespireDataType.SimpleString
+                && !parts[0].IsNull
+                && parts[1].Type == RespireDataType.Array
+                && parts[0].AsString() is { Length: > 0 } text)
+            {
+                cursor = text;
+                return parts;
+            }
+        }
+
+        throw new RespireProtocolException("SCAN must return a cursor string and a key array.");
+    }
+
     internal static RespireValue[] Arguments(
         RespireValue key, RespireValue cursor, string? match, int? countHint, bool noValues)
     {
