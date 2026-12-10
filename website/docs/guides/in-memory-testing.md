@@ -115,7 +115,7 @@ a server error that names the command. Each error uses one response slot, so lat
 | Hashes | `HSET`, `HSETNX`, `HMSET`, `HGET`, `HMGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`, `HKEYS`, `HVALS`, `HSTRLEN`, `HINCRBY`; `HSCAN` with `MATCH`, `COUNT`, `NOVALUES`; `HIMPORT PREPARE`, `SET`, `DISCARD`, `DISCARDALL` (see [hash import](hash-import.md)) |
 | Lists | `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`/`RPOP` with optional count, `LLEN`, `LRANGE`, `LINDEX`, `LSET`, `LTRIM`, `LREM`, `LINSERT BEFORE/AFTER`, `LPOS RANK/COUNT/MAXLEN`, `LMOVEM`, `BLMOVEM` |
 | Sets | `SADD`, `SREM`, `SMEMBERS`, `SSCAN` with `MATCH` and `COUNT`, `SCARD`, `SISMEMBER`, `SMISMEMBER`, `SMOVE`, `SINTER`, `SUNION`, `SDIFF`, their `STORE` forms; `SINTERCARD`, `SDIFFCARD`, and `SUNIONCARD` with `LIMIT` (`SUNIONCARD APPROX` returns the exact count) |
-| Sorted sets | `ZADD` with `NX`, `XX`, `GT`, `LT`, `CH`, `INCR`; `ZINCRBY`, `ZREM`, `ZSCAN` with `MATCH` and `COUNT`, `ZCARD`, `ZSCORE`, `ZMSCORE`; `ZRANK` and `ZREVRANK` with optional `WITHSCORE`; `ZCOUNT`, `ZLEXCOUNT`; `ZRANGE` with `BYSCORE`/`BYLEX`, `REV`, `LIMIT`, `WITHSCORES`; legacy `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGEBYLEX`, `ZREVRANGEBYLEX`; `ZPOPMIN`, `ZPOPMAX`; `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYLEX`; `ZINTERCARD` with `LIMIT` |
+| Sorted sets | `ZADD` with `NX`, `XX`, `GT`, `LT`, `CH`, `INCR`; `ZINCRBY`, `ZREM`, `ZSCAN` with `MATCH` and `COUNT`, `ZCARD`, `ZSCORE`, `ZMSCORE`; `ZRANK` and `ZREVRANK` with optional `WITHSCORE`; `ZCOUNT`, `ZLEXCOUNT`; `ZRANGE` with `BYSCORE`/`BYLEX`, `REV`, `LIMIT`, `WITHSCORES`; legacy `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGEBYLEX`, `ZREVRANGEBYLEX`; `ZPOPMIN`, `ZPOPMAX`; `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYLEX`; `ZINTERCARD` with `LIMIT`; `ZMOVE`, `ZMOVEMEMBER`, `BZMOVE` |
 | Pub/sub | `SUBSCRIBE`, `UNSUBSCRIBE`, `PUBLISH`, with binary channel names and payloads |
 | Streams | `XADD` with numeric IDs or `*`, optional `NOMKSTREAM`, and manual `IDMP` with `*`; `XLEN`; `XCFGSET IDMP-DURATION/IDMP-MAXSIZE`; `XGROUP CREATE` with optional `MKSTREAM`; `XREAD` with the latest-entry cursor (`+`); `XREAD`/`XREADGROUP` with `COUNT`, `MAXCOUNT`, `MAXSIZE`, `BLOCK`; `XACK`; `XPENDING` summary and ranges with `IDLE` and consumer filters; `XAUTOCLAIM` with `COUNT` and `JUSTID`; `XDEL`; `XINFO GROUPS`; `EVAL`/`EVALSHA` for the built-in [stream worker](stream-workers.md) scripts only |
 | Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `PERSIST`, `KEYS`, `SCAN` with `MATCH` and `COUNT` |
@@ -232,6 +232,7 @@ if (onlineSubscribers.Length != 1 || onlineSubscribers[0] != "Grace")
 - Count-pop returns null for a missing key and an empty array for count zero.
 - Omit `waitFor` from `LeftPopAsync` or `RightPopAsync` to use a single-key pop in the fake. Use a real server for `PopManyAsync` and `MoveAsync`, which use unsupported commands even without `waitFor`. If your code can use an array result, `MoveManyAsync` is supported by the fake.
 - `LMOVEM` and `BLMOVEM` support `COUNT`/`EXACTLY` and `OBO`/`BULK`. `BLMOVEM` timeouts use wall-clock time; cancellation or server disposal releases the wait. Inside `MULTI` it runs immediately, as in Redis.
+- `BZMOVE` waits the same way as `BLMOVEM`. It never waits when the source and destination are the same key.
 
 ```csharp
 using Respire.Testing;

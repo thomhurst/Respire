@@ -1,0 +1,16 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireBatchSortedSetMoveCommands",
+      "OwnerType": "Respire.BatchSortedSetCommands",
+      "Members": [
+        "Move(RespireKey,RespireKey,long,bool):RespirePending<RespireSortedSetEntry[]?>",
+        "MoveMembers(RespireKey,RespireKey,ReadOnlySpan<RespireValue>,RespireSetWhen):RespirePending<RespireSortedSetEntry[]?>",
+        "MoveRangeByScore(RespireKey,RespireKey,RespireScoreRange,long?):RespirePending<RespireSortedSetEntry[]?>"
+      ],
+      "Contract": "Queue methods own synchronous validation and serialization. Execute/commit owns transport and cleanup; each pending result owns its later caller inspection and conversion. Never consume a pending result to observe errors."
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

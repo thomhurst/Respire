@@ -1,0 +1,23 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireSortedSetMoveCommands",
+      "OwnerType": "Respire.SortedSetCommands",
+      "Members": [
+        "MoveAsync(RespireKey,RespireKey,TimeSpan?,long,bool,CancellationToken):ValueTask<RespireSortedSetEntry[]?>",
+        "MoveAsync(RespireKey,RespireKey,long,bool,CancellationToken):ValueTask<RespireSortedSetEntry[]?>",
+        "MoveMembersAsync(RespireKey,RespireKey,ReadOnlySpan<RespireValue>,RespireSetWhen,CancellationToken):ValueTask<RespireSortedSetEntry[]?>",
+        "MoveRangeByScoreAsync(RespireKey,RespireKey,RespireScoreRange,long?,CancellationToken):ValueTask<RespireSortedSetEntry[]?>"
+      ],
+      "Contract": "Start the caller owner before validation or command construction. Keep it through dispatch, native result inspection, typed conversion and cleanup. Delegated methods borrow it; cache hits and successful calls keep the default failure-only owner. These migrated entries retain the failure-only dispatch owner through preflight, conversion and cleanup; synchronous construction failure completes its Fail boundary.",
+      "Overrides": {
+        "MoveAsync(RespireKey,RespireKey,TimeSpan?,long,bool,CancellationToken):ValueTask<RespireSortedSetEntry[]?>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "MoveAsync(RespireKey,RespireKey,long,bool,CancellationToken):ValueTask<RespireSortedSetEntry[]?>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "MoveMembersAsync(RespireKey,RespireKey,ReadOnlySpan<RespireValue>,RespireSetWhen,CancellationToken):ValueTask<RespireSortedSetEntry[]?>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "MoveRangeByScoreAsync(RespireKey,RespireKey,RespireScoreRange,long?,CancellationToken):ValueTask<RespireSortedSetEntry[]?>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

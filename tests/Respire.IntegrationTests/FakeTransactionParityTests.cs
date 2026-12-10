@@ -273,6 +273,18 @@ public class FakeTransactionParityTests(Redis7ReferenceContainer fixture)
             new([["ZADD", "key", "1", "member"]], ["ZREM", "key", "member"], true),
             new([["ZADD", "key", "1", "member"]], ["ZPOPMIN", "key", "0"], false),
             new([["ZADD", "key", "1", "member"]], ["ZPOPMAX", "key"], true),
+            new([["ZADD", "key", "1", "member"]], ["ZMOVE", "key", "other", "MIN", "COUNT", "1"], true),
+            new([["ZADD", "other", "1", "member"]], ["ZMOVE", "other", "key", "MIN", "COUNT", "1"], true),
+            new([["ZADD", "key", "1", "member"]], ["ZMOVE", "key", "other", "BYSCORE", "2", "3"], false),
+            new([["ZADD", "key", "1", "member"], ["SET", "other", "wrong"]], ["ZMOVE", "key", "other", "MIN", "COUNT", "1"], false, Error: true),
+            new([], ["ZMOVE", "key", "other", "MIN", "COUNT", "1"], false),
+            new([["ZADD", "key", "1", "member"]], ["BZMOVE", "key", "other", "MIN", "0.001", "COUNT", "1"], true),
+            new([["ZADD", "other", "1", "member"]], ["BZMOVE", "other", "key", "MAX", "0.001", "COUNT", "1"], true),
+            new([], ["BZMOVE", "key", "other", "MIN", "0.001", "COUNT", "1"], false),
+            new([["ZADD", "key", "1", "member"]], ["ZMOVEMEMBER", "key", "other", "MEMBERS", "1", "member"], true),
+            new([["ZADD", "other", "1", "member"]], ["ZMOVEMEMBER", "other", "key", "MEMBERS", "1", "member"], true),
+            new([["ZADD", "key", "1", "member"]], ["ZMOVEMEMBER", "key", "other", "MEMBERS", "1", "missing"], false),
+            new([["ZADD", "key", "1", "member"]], ["ZMOVEMEMBER", "key", "other", "XX", "MEMBERS", "1", "member"], false),
             new([["ZADD", "key", "1", "member"]], ["ZREMRANGEBYRANK", "key", "0", "-1"], true),
             new([["ZADD", "key", "1", "member"]], ["ZREMRANGEBYSCORE", "key", "2", "3"], false),
             new([["ZADD", "key", "1", "member"]], ["ZREMRANGEBYSCORE", "key", "1", "1"], true),
@@ -328,7 +340,7 @@ public class FakeTransactionParityTests(Redis7ReferenceContainer fixture)
 
         if (!useFake)
         {
-            var optionalCommands = new[] { "LMOVEM", "BLMOVEM", "INCREX", "XCFGSET", "HIMPORT" }
+            var optionalCommands = new[] { "LMOVEM", "BLMOVEM", "INCREX", "XCFGSET", "HIMPORT", "ZMOVE", "BZMOVE", "ZMOVEMEMBER" }
                 .Concat(scenarios.Select(scenario => scenario.Mutation[0]).Where(command => command.StartsWith("AR", StringComparison.Ordinal)).Distinct());
 
             foreach (var command in optionalCommands)

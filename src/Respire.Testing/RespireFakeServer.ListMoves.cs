@@ -121,7 +121,7 @@ public sealed partial class RespireFakeServer
     private LinkedListNode<ListMoveWaiter> RegisterListMoveLocked(Connection connection, byte[][] arguments, long started)
     {
         // A null move reply proves the handler accepted every argument, including timeout.
-        _ = TryListMoveTimeout(arguments[5], out var seconds);
+        _ = TryListMoveTimeout(arguments[Token(arguments[0]) == "BZMOVE" ? 4 : 5], out var seconds);
         var key = arguments[1];
 
         if (!_listMoveWaiters.TryGetValue(key, out var waiters))
@@ -180,7 +180,9 @@ public sealed partial class RespireFakeServer
         }
 
         // Already-blocked moves wait through changes to the source's type.
-        if (Find(waiter.Arguments[1])?.Data is not List<byte[]>)
+        var data = Find(waiter.Arguments[1])?.Data;
+
+        if (Token(waiter.Arguments[0]) == "BZMOVE" ? data is not Dictionary<byte[], double> : data is not List<byte[]>)
         {
             return;
         }

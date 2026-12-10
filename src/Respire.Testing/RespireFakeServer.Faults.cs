@@ -152,7 +152,7 @@ public sealed partial class RespireFakeServer
             ? ExecuteLocked(connection, arguments, scope, out _, expectedReply: expectation.Response)
             : Token(arguments[0]) switch
             {
-                "BLMOVEM" => await ExecuteBlockingListMoveAsync(connection, arguments, scope).ConfigureAwait(false),
+                "BLMOVEM" or "BZMOVE" => await ExecuteBlockingListMoveAsync(connection, arguments, scope).ConfigureAwait(false),
                 "XREAD" or "XREADGROUP" => await ExecuteStreamReadAsync(connection, arguments, scope).ConfigureAwait(false),
                 _ => ExecuteLocked(connection, arguments, scope, out _),
             };

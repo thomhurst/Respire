@@ -14,7 +14,7 @@ public sealed partial class RespireFakeServer
     private static readonly HashSet<string> ScriptForbiddenCommands = new(StringComparer.Ordinal)
     {
         "HELLO", "CLIENT", "SELECT", "SUBSCRIBE", "UNSUBSCRIBE", "MULTI", "EXEC", "DISCARD",
-        "WATCH", "UNWATCH", "EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "SCRIPT", "BLMOVEM",
+        "WATCH", "UNWATCH", "EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "SCRIPT", "BLMOVEM", "BZMOVE",
         "XREAD", "XREADGROUP", "HIMPORT"
     };
 
