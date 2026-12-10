@@ -111,6 +111,17 @@ On a Cluster client with client-side caching, a read that populates the cache re
 operation, including its `CLIENT CACHING` prelude and redirects. Concurrent callers waiting
 for the same entry receive one result.
 
+### Subscriptions
+
+`SubscribeAsync`, `SubscribePatternAsync` and `SubscribeShardedAsync` retry the whole subscription
+under the `Connection` category. A failed attempt releases its routes and channels before the
+next attempt subscribes again, and each attempt delivers to a fresh buffer. The selected failures
+and `MaxAttempts` apply as above. Each control command keeps its own `CommandTimeout`; the
+caller's cancellation token bounds every attempt and backoff. Disposing the client ends a
+pending backoff with `ObjectDisposedException`. Recovery of existing
+subscriptions after a reconnect uses `ReconnectPolicy`, not `RetryPolicy`; see
+[connection recovery](reconnect-policy.md#pubsub-reconnection-and-resubscription).
+
 ### Metrics
 
 The `respire.command.retries` counter records `respire.command.retry.category` and

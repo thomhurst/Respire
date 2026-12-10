@@ -776,7 +776,7 @@ public class ClusterShardedPubSubTests
     [Arguments(2, true)]
     [Arguments(3, false)]
     [Arguments(3, true)]
-    public async Task RecoveryRejectsNewSubscriptionWhileControlReplyIsPending(int protocol, bool configured)
+    public async Task RecoveryDefersNewSubscriptionWhileControlReplyIsPending(int protocol, bool configured)
     {
         await using var cluster = new Cluster(protocol);
         await using var client = cluster.CreateClient(configured
@@ -790,9 +790,14 @@ public class ClusterShardedPubSubTests
             await cluster.First.SendRawAsync(cluster.Confirmation("sunsubscribe", "bar"), ControlIds(cluster.First).Last());
             await WaitAsync(() => cluster.First.ReceivedCommands.Count(command => command == "SSUBSCRIBE bar") == 2);
             // Recovery now owns the control gate and is blocked on a real wire reply.
+            // A new subscription waits for the episode instead of joining the blocked control queue.
             var pending = hub.SubscribeAsync(RespireSubscriptionKind.Sharded, ["foo"], new(), CancellationToken.None).AsTask();
-            await Assert.That(pending.IsCompleted).IsTrue();
-            await Assert.That(async () => await pending).ThrowsExactly<RespireConnectionException>();
+            await Task.Delay(50);
+            await Assert.That(pending.IsCompleted).IsFalse();
+            await Assert.That(cluster.Second.ReceivedCommands.Contains("SSUBSCRIBE foo")).IsFalse();
+            // Disposal ends the episode, and the waiting subscription observes the disposed hub.
+            await hub.DisposeAsync().AsTask().WaitAsync(Deadline);
+            await Assert.That(async () => await pending.WaitAsync(Deadline)).Throws<ObjectDisposedException>();
             await Assert.That(cluster.Second.ReceivedCommands.Contains("SSUBSCRIBE foo")).IsFalse();
         }
         finally

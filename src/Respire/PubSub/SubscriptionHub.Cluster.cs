@@ -366,9 +366,10 @@ internal sealed partial class SubscriptionHub
             throw exhausted;
         }
         // Both configured and default recovery own the routes until their episode ends.
-        if (_shardedRecovery is { Task.IsCompleted: false })
+        if (_shardedRecovery is { Task.IsCompleted: false } recovery)
         {
-            throw new RespireConnectionException("Sharded pub/sub recovery is in progress. Subscribe again after recovery completes.");
+            throw new PubSubRecoveryPendingException(
+                "Sharded pub/sub recovery is in progress. Subscribe again after recovery completes.", recovery.Task);
         }
     }
 

@@ -10,6 +10,7 @@ namespace Respire;
 /// Standalone and Sentinel batches retry as complete units: every attempt resends every
 /// member, and a resend after any send started requires the policy to permit every member's category.
 /// Cluster batches retry each slot group as a complete unit.
+/// New subscriptions retry as complete subscriptions under the Connection category.
 /// Direct watched commits, hash import sessions,
 /// cursor continuations and streams are excluded.
 /// It does not recover a lost reply or provide exactly-once execution. A lost EXEC reply is

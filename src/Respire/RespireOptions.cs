@@ -823,7 +823,7 @@ public sealed record RespireOptions
     /// <remarks>One deadline spans all attempts. Caller-supplied commands, scripts and functions retry only
     /// with a declared category. Every transaction member must permit replay of the whole unit.
     /// Watched transaction helpers replay whole callbacks when every queued category permits the
-    /// commit's write outcome. Standalone and Sentinel batches retry as complete units only when
+    /// commit's write outcome. New subscriptions retry as complete subscriptions under the Connection category. Standalone and Sentinel batches retry as complete units only when
     /// every member's category is permitted. Direct watched commits, Cluster batches and transactions,
     /// hash import sessions, cursor continuations and streams retain their existing behavior.
     /// A lost EXEC reply can mean execution;
