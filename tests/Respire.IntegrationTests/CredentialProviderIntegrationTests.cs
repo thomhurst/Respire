@@ -146,23 +146,35 @@ public class CredentialProviderIntegrationTests
             messages.Current.Text.Should().Be("after");
             (await ConnectionsAsync(administrators)).Keys.Should().BeEquivalentTo(initial.Keys);
 
-            await client.PingAsync();
-            var active = await ConnectionsAsync(administrators);
-            var pooled = active.FirstOrDefault(pair => pair.Value is "get" or "publish" or "ping");
+            Dictionary<string, string> active = [];
+            KeyValuePair<string, string> pooled = default;
+            var reconnectCalls = 0;
+            var killedCount = 0L;
 
-            if (pooled.Key is null)
+            // A connection listed by CLIENT LIST can close before CLIENT KILL reaches it, and
+            // KILL then reports 0. List again and pick a live pooled connection.
+            for (var attempt = 0; attempt < 5 && killedCount == 0; attempt++)
             {
-                throw new InvalidOperationException($"No ordinary pooled command connection was visible: {string.Join(",", active.Select(pair => $"{pair.Key}={pair.Value}"))}.");
+                await client.PingAsync();
+                active = await ConnectionsAsync(administrators);
+                pooled = active.FirstOrDefault(pair => pair.Value is "get" or "publish" or "ping");
+
+                if (pooled.Key is null)
+                {
+                    throw new InvalidOperationException($"No ordinary pooled command connection was visible: {string.Join(",", active.Select(pair => $"{pair.Key}={pair.Value}"))}.");
+                }
+
+                var candidate = pooled.Key.Split(':');
+                reconnectCalls = data.Calls;
+
+                using var killed = await administrators[int.Parse(candidate[0])].ExecuteAsync("CLIENT", "KILL", "ID", candidate[1]);
+                killedCount = killed.AsInteger();
             }
+
+            killedCount.Should().Be(1, "CLIENT KILL must close a listed pooled connection; active [{0}]",
+                string.Join(",", active.Select(pair => $"{pair.Key}={pair.Value}")));
 
             var endpointPrefix = pooled.Key.Split(':')[0] + ":";
-            var identity = pooled.Key.Split(':');
-            var reconnectCalls = data.Calls;
-
-            using (var killed = await administrators[int.Parse(identity[0])].ExecuteAsync("CLIENT", "KILL", "ID", identity[1]))
-            {
-                killed.AsInteger().Should().Be(1);
-            }
             // Killing an idle TCP connection is only observable when the client next uses it.
             // Evict cached reads, then route through each Cluster primary so the test actually
             // exercises the dead socket before waiting for its replacement credentials.
