@@ -7,6 +7,11 @@ namespace Respire.Tests.Networking;
 
 public class AsyncLifecycleCancellationTests
 {
+    // CancelAsync runs registered callbacks on the thread pool, and the parallel unit suite can starve
+    // the pool for several seconds. Every wait below is for progress, not for an expected timeout, so a
+    // generous budget costs nothing when the test passes.
+    private static readonly TimeSpan ProgressTimeout = TimeSpan.FromSeconds(60);
+
     [Test]
     public async Task CleanupDisposalYieldsWhileCancellationCallbackRuns()
     {
@@ -29,24 +34,33 @@ public class AsyncLifecycleCancellationTests
         {
         });
 
-        await attemptStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        var invokeDisposal = Task.Run(() => disposalReturned.TrySetResult(queue.DisposeAsync().AsTask()));
+        await attemptStarted.Task.WaitAsync(ProgressTimeout);
+
+        // A dedicated thread starts disposal without waiting for a pool thread. If DisposeAsync ran the
+        // cancellation callback synchronously, this thread would block in the callback and never publish
+        // the disposal task.
+        var invokeDisposal = new Thread(() => disposalReturned.TrySetResult(queue.DisposeAsync().AsTask()))
+        {
+            IsBackground = true,
+            Name = nameof(CleanupDisposalYieldsWhileCancellationCallbackRuns),
+        };
+
+        invokeDisposal.Start();
 
         try
         {
-            await callbackStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            var disposal = await disposalReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await callbackStarted.Task.WaitAsync(ProgressTimeout);
+            var disposal = await disposalReturned.Task.WaitAsync(ProgressTimeout);
             await Assert.That(disposal.IsCompleted).IsFalse();
             releaseCallback.TrySetResult();
-            await disposal.WaitAsync(TimeSpan.FromSeconds(5));
-            await Assert.That(await cleanup.WaitAsync(TimeSpan.FromSeconds(5))).IsFalse();
+            await disposal.WaitAsync(ProgressTimeout);
+            await Assert.That(await cleanup.WaitAsync(ProgressTimeout)).IsFalse();
         }
         finally
         {
             releaseCallback.TrySetResult();
-            await invokeDisposal.WaitAsync(TimeSpan.FromSeconds(5));
-            var disposal = await disposalReturned.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await disposal.WaitAsync(TimeSpan.FromSeconds(5));
+            var disposal = await disposalReturned.Task.WaitAsync(ProgressTimeout);
+            await disposal.WaitAsync(ProgressTimeout);
         }
     }
 }
