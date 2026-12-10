@@ -847,6 +847,12 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                         SetSlotOwner(slot, node);
                     }
 
+                    if (IsSelfRedirect(endpoint, source) && node.RetireSelfRedirectedConnection(source))
+                    {
+                        return await GetSelfRedirectReplacementAsync(node, slot, preferredZone, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     return preferredZone is null ? node.GetConnection(slot) : node.GetConnectionForZone(preferredZone, slot);
                 }
                 catch (Exception failure) when (CanRetryRetiredRedirect(failure, node, attempt, cancellationToken))
@@ -1150,7 +1156,16 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                         SetSlotOwner(slot, node);
                     }
 
-                    return GetOrCreateDedicatedPool(endpoint);
+                    var pool = GetOrCreateDedicatedPool(endpoint);
+
+                    if (IsSelfRedirect(endpoint, source))
+                    {
+                        // The source socket may be closing. The next rent must open another one.
+                        pool.Evict(source);
+                        node.RetireSelfRedirectedConnection(source);
+                    }
+
+                    return pool;
                 }
                 catch (Exception failure) when (CanRetryRetiredRedirect(failure, node, attempt, cancellationToken))
                 {
@@ -1169,6 +1184,37 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             }
 
             throw;
+        }
+    }
+
+    // Some proxies and load balancers answer MOVED or ASK with their own address and then close
+    // the socket. Resending on that socket would fail or redirect again until the limit.
+    private static bool IsSelfRedirect(RespireEndpoint target, RespireConnection source)
+        => RespireEndpointComparer.Instance.Equals(target, new RespireEndpoint(source.Host, source.Port));
+
+    // The self-redirected socket is retired. Return another healthy socket, or wait for the
+    // replacement that selection schedules once the retired socket has drained and closed.
+    // FailFast commands without a retry policy carry no deadline, and an unlimited reconnect
+    // policy never exhausts, so the wait is also bounded by one command timeout.
+    private async ValueTask<RespireConnection> GetSelfRedirectReplacementAsync(
+        RespireConnectionMultiplexer node, int slot, string? preferredZone, CancellationToken cancellationToken)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var limit = _options.CommandTimeout ?? _options.ConnectTimeout;
+
+        while (true)
+        {
+            try
+            {
+                return preferredZone is null ? node.GetConnection(slot) : node.GetConnectionForZone(preferredZone, slot);
+            }
+            catch (RespireConnectionException error) when (error is not RespireReconnectLimitException && !node.IsRetired
+                && Stopwatch.GetElapsedTime(started) < limit)
+            {
+                // The replacement socket is still connecting.
+            }
+
+            await Task.Delay(RouteReplacementPollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
