@@ -187,19 +187,20 @@ internal abstract partial class CompatDatabaseAsync : IDatabaseAsync
         }
 
         RedisValue redisKey = Key(key);
-        var condition = when switch
-        {
-            RedisExpireWhen.Always => null,
-            RedisExpireWhen.HasNoExpiry => "NX",
-            RedisExpireWhen.HasExpiry => "XX",
-            RedisExpireWhen.GreaterThanCurrentExpiry => "GT",
-            RedisExpireWhen.LessThanCurrentExpiry => "LT",
-            _ => throw new ArgumentOutOfRangeException(nameof(when)),
-        };
-
+        var condition = ExpireCondition(when);
         RedisValue[] args = condition is null ? [redisKey, expiryValue] : [redisKey, expiryValue, condition];
         return Send(command, args, flags, static result => (long)result != 0);
     }
+
+    private static string? ExpireCondition(RedisExpireWhen when) => when switch
+    {
+        RedisExpireWhen.Always => null,
+        RedisExpireWhen.HasNoExpiry => "NX",
+        RedisExpireWhen.HasExpiry => "XX",
+        RedisExpireWhen.GreaterThanCurrentExpiry => "GT",
+        RedisExpireWhen.LessThanCurrentExpiry => "LT",
+        _ => throw new ArgumentOutOfRangeException(nameof(when)),
+    };
 
     public Task<RedisValue[]> ListRangeAsync(RedisKey key, long start, long stop, CommandFlags flags)
         => Send(RespireCommands.List.LRANGE, [Key(key), start, stop], flags, Values);

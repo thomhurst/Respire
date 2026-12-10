@@ -33,6 +33,8 @@ internal sealed class CompatBatch(CompatDatabase database) : CompatDatabaseAsync
 
     internal static bool SupportsCommand(RespireCommand command) => command.Name is
         "HGET" or "HMGET" or "HGETALL" or "HLEN" or "HSET" or "HMSET" or "HSETNX" or "HDEL"
+        or "HEXPIRE" or "HPEXPIRE" or "HEXPIREAT" or "HPEXPIREAT" or "HPERSIST" or "HPTTL" or "HPEXPIRETIME"
+        or "HGETDEL" or "HGETEX" or "HSETEX"
         or "LLEN" or "LINDEX" or "LRANGE" or "LPUSH" or "LPUSHX" or "RPUSH" or "RPUSHX"
         or "LREM" or "LTRIM" or "RPOPLPUSH"
         or "EXPIRE" or "EXPIREAT" or "PEXPIRE" or "PEXPIREAT" or "PERSIST"

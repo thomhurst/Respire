@@ -59,6 +59,13 @@ internal static class RawCommandKeyLayouts
     // Prefixable marks layouts that name every key position, so key-prefixed views may rewrite them.
     private readonly record struct Definition(LayoutKind Kind, bool Deferred, MutationKind Mutation, bool Prefixable = false);
 
+    // Declared before Layouts: static initializers run in textual order, and CreateLayouts reads this list.
+    internal static readonly string[] HashFieldExpiryOperations =
+    [
+        "HEXPIRE", "HPEXPIRE", "HEXPIREAT", "HPEXPIREAT", "HPERSIST", "HTTL", "HPTTL", "HEXPIRETIME",
+        "HPEXPIRETIME", "HGETDEL", "HGETEX", "HSETEX",
+    ];
+
     private static readonly FrozenDictionary<string, Definition> Layouts = CreateLayouts();
 
     // Test-only enumeration keeps COMMAND GETKEYS coverage aligned with the full deferred allowlist.
@@ -193,7 +200,13 @@ internal static class RawCommandKeyLayouts
             layouts[operation] = layouts[operation] with { Prefixable = true };
         }
 
-        AddPrefixable(LayoutKind.First, "HSETEX", "HPEXPIRE");
+        // Hash-field expiry commands name exactly one key, so deferred raw queues such as the
+        // StackExchange.Redis compatibility batches can route them, and key-prefixed views can rewrite them.
+        foreach (var operation in HashFieldExpiryOperations)
+        {
+            layouts.Add(operation, CreateDefinition(operation, LayoutKind.First, deferred: true, prefixable: true));
+        }
+
         return layouts.ToFrozenDictionary(StringComparer.Ordinal);
 
         void Add(LayoutKind kind, params string[] operations)

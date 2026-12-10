@@ -357,6 +357,29 @@ public class CommandCatalogTests
     }
 
     [Test]
+    [Arguments("HEXPIRE")]
+    [Arguments("HPEXPIRE")]
+    [Arguments("HEXPIREAT")]
+    [Arguments("HPEXPIREAT")]
+    [Arguments("HPERSIST")]
+    [Arguments("HTTL")]
+    [Arguments("HPTTL")]
+    [Arguments("HEXPIRETIME")]
+    [Arguments("HPEXPIRETIME")]
+    [Arguments("HGETDEL")]
+    [Arguments("HGETEX")]
+    [Arguments("HSETEX")]
+    public async Task HashFieldExpiryLayoutsDeferAndPrefixOnlyTheHashKey(string name)
+    {
+        RespireValue[] arguments = ["{key}:hash", "10", "FIELDS", "1", "{field}:name"];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout(name, arguments, out var layout)).IsTrue();
+        await Assert.That(layout.Start).IsEqualTo(0);
+        await Assert.That(layout.Count).IsEqualTo(1);
+        await Assert.That(layout.Extra).IsLessThan(0);
+        await Assert.That(RawCommandKeyLayouts.DeferredOperations.Contains(name)).IsTrue();
+    }
+
+    [Test]
     public async Task CompatibleServerExtensionsHaveExactNamesAndProvenance()
     {
         var commands = RespireCommands.All.ToArray();

@@ -200,6 +200,11 @@ Each member has sync and async variants.
 | `HashSet` | Entry array, or a field/value with `When.Always` or `When.NotExists`; null field values in the scalar overload delete the field |
 | `HashGetAll`, `HashLength` | Binary field/value entries and original field count; empty array/zero for a missing hash |
 | `HashDelete` | One field or an array of fields; original deletion boolean/count; empty array is a no-op |
+| `HashFieldExpire`, `HashFieldPersist` | Relative `TimeSpan` or absolute local/UTC `DateTime` expiry with `ExpireWhen` conditions; one `ExpireResult` or `PersistResult` per field, with `NoSuchField` for missing fields and missing keys. Needs Redis 7.4 or later |
+| `HashFieldGetTimeToLive`, `HashFieldGetExpireDateTime` | One value per field: the TTL in milliseconds or the Unix expiry time in milliseconds, `-1` for a field without expiry and `-2` for a missing field or key. Needs Redis 7.4 or later |
+| `HashFieldGetAndDelete`, `HashFieldGetLeaseAndDelete` | One field or an array of fields; values in field order, null for missing fields or keys; an empty array sends nothing. Sends `HGETDEL` (Redis 8.0 or later) |
+| `HashFieldGetAndSetExpiry`, `HashFieldGetLeaseAndSetExpiry` | Returns the values and sets a relative or absolute expiry, removes it with `persist: true`, or leaves it unchanged when no expiry is given. Expiry and `persist` together throw `ArgumentException`. Sends `HGETEX` (Redis 8.0 or later) |
+| `HashFieldSetAndSetExpiry` | One field/value or an entry array with a relative or absolute expiry, `keepTtl`, and `When.Always`, `When.Exists` or `When.NotExists`; returns `1` when the fields were set and `0` when the condition failed. Sends `HSETEX` (Redis 8.0 or later) |
 | `KeyExpire` | Relative `TimeSpan?`, absolute local/UTC `DateTime?`, and `ExpireWhen` conditions; null and maximum-value sentinels persist unconditionally |
 | `KeyDelete` | One key or an array of keys; original deletion boolean/count |
 | `KeyExists`, `KeyPersist`, `KeyTimeToLive` | Existence boolean (or array count), original persistence outcome, and millisecond TTL; TTL is null for missing or persistent keys |
