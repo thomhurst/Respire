@@ -101,6 +101,26 @@ public class ReadEndpointRoleAclTests
     }
 
     [Test]
+    public async Task ThrowingLoggerDoesNotRejectAnUnverifiedReplica()
+    {
+        await using var primary = new FakeRespServer(Bulk("primary"));
+        await using var replica = Replica(command => command switch
+        {
+            "ROLE" => RoleDenied,
+            "INFO replication" => InfoDenied,
+            _ => null,
+        });
+        using var logger = new UnverifiedReplicaLogger { ThrowOnUnverified = true };
+        await using var client = RespireClient.Create(Options(primary, replica) with { LoggerFactory = logger });
+
+        var value = await client.WithReadFrom(RespireReadFrom.Replica).GetStringAsync("key").AsTask().WaitAsync(Limit);
+
+        await Assert.That(value).IsEqualTo("replica");
+        await Assert.That(logger.Unverified).IsEqualTo(1);
+        await Assert.That(primary.ReceivedCommands).IsEmpty();
+    }
+
+    [Test]
     public async Task DeniedRoleValidatesDedicatedReplicaConnectionsWithInfoReplication()
     {
         await using var primary = new FakeRespServer(Bulk("primary"));
@@ -199,6 +219,12 @@ public class ReadEndpointRoleAclTests
 
         public int Unverified => Volatile.Read(ref _unverified);
 
+        public bool ThrowOnUnverified
+        {
+            get;
+            init;
+        }
+
         public ILogger CreateLogger(string categoryName) => this;
 
         public void AddProvider(ILoggerProvider provider)
@@ -219,6 +245,11 @@ public class ReadEndpointRoleAclTests
             {
                 Interlocked.Increment(ref _unverified);
                 Messages.Enqueue(formatter(state, exception));
+
+                if (ThrowOnUnverified)
+                {
+                    throw new InvalidOperationException("Logger failure.");
+                }
             }
         }
     }

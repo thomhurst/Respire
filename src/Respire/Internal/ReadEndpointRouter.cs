@@ -1032,7 +1032,12 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
     {
         if (Interlocked.Exchange(ref _unverifiedReplicaWarned, 1) == 0)
         {
-            core.Logger?.ReadReplicaRoleUnverified(endpoint);
+            // A throwing logger must not turn an accepted replica into a failed read.
+            try
+            {
+                core.Logger?.ReadReplicaRoleUnverified(endpoint);
+            }
+            catch (Exception) { }
         }
     }
 
