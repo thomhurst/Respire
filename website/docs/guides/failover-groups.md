@@ -119,6 +119,7 @@ builder.Services.AddRespireFailoverGroup(builder.Configuration.GetSection("Redis
 - `AddKeyedRespireFailoverGroup("geo", section)` registers a keyed group and a keyed `IRespireClient`.
 - To build candidates in code, pass a `Func<IServiceProvider, IEnumerable<RespireFailoverCandidate>>` and optional `RespireFailoverGroupOptions`.
 - A group and a client registered with the same key (or both as the default) throw `InvalidOperationException`.
+- In a .NET Aspire service, `builder.AddRespireFailoverGroup("primary", "secondary")` builds one candidate per Aspire connection name, with health checks and telemetry. See [.NET Aspire](../integrations/aspire.md#register-a-failover-group).
 
 Connection strings cannot describe a failover group. A connection string with several standalone
 endpoints is still rejected; list each deployment as its own candidate.

@@ -1,3 +1,7 @@
 #nullable enable
 Respire.Aspire.RespireClientSettings.DeferConfiguration.get -> bool
 Respire.Aspire.RespireClientSettings.DeferConfiguration.set -> void
+static Microsoft.Extensions.Hosting.AspireRespireExtensions.AddKeyedRespireFailoverGroup(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, string! serviceKey, params string![]! connectionNames) -> void
+static Microsoft.Extensions.Hosting.AspireRespireExtensions.AddKeyedRespireFailoverGroup(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, string! serviceKey, System.Collections.Generic.IEnumerable<string!>! connectionNames, Respire.RespireFailoverGroupOptions? groupOptions = null, System.Func<System.IServiceProvider!, string!, Respire.RespireOptions!, Respire.RespireOptions!>? configureCandidate = null) -> void
+static Microsoft.Extensions.Hosting.AspireRespireExtensions.AddRespireFailoverGroup(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, params string![]! connectionNames) -> void
+static Microsoft.Extensions.Hosting.AspireRespireExtensions.AddRespireFailoverGroup(this Microsoft.Extensions.Hosting.IHostApplicationBuilder! builder, System.Collections.Generic.IEnumerable<string!>! connectionNames, Respire.RespireFailoverGroupOptions? groupOptions = null, System.Func<System.IServiceProvider!, string!, Respire.RespireOptions!, Respire.RespireOptions!>? configureCandidate = null) -> void

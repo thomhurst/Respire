@@ -36,6 +36,35 @@ builder.AddKeyedRespireClient("valkey");
   host startup does not wait for Redis. See
   [connect at startup](dependency-injection.md#connect-at-startup).
 
+## Register a failover group
+
+A [failover group](../guides/failover-groups.md) sends commands to the highest-priority healthy
+Redis deployment and switches when it fails. Register one from several Aspire connection names:
+
+```csharp
+builder.AddRespireFailoverGroup("primary", "secondary");
+builder.AddKeyedRespireFailoverGroup("regions", "east", "west");
+```
+
+- The first connection name has the highest priority.
+- The default group exposes `RespireFailoverGroup` and its `Client` as `IRespireClient`. A keyed
+  group uses the key you pass, not a connection name.
+- Each candidate reads its connection string, global and named `Options` sections, and named
+  `DisableLogging` and `DeferConfiguration` settings, as a single client does.
+- The health check (`respire_failover_default` or `respire_failover_keyed_<key>`, tagged `ready`)
+  and the tracing and metrics flags come from the global `Aspire:Respire` settings only. Named
+  sections do not turn them off for a group.
+- A connection name that appears twice, or one without endpoints, throws at registration.
+
+Pass group options and a per-candidate callback with the list overload:
+
+```csharp
+builder.AddRespireFailoverGroup(
+    ["primary", "secondary"],
+    new RespireFailoverGroupOptions { FailbackGracePeriod = TimeSpan.FromSeconds(30) },
+    (services, connectionName, options) => options with { ClientName = $"web-{connectionName}" });
+```
+
 ## Hosting resources
 
 In the AppHost, use the normal Aspire hosting integrations and references:
