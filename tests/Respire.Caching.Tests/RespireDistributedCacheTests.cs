@@ -513,7 +513,12 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
         await Cache.SetAsync(key, [1], new DistributedCacheEntryOptions());
         // The leased delete loses its reply, so the cache revokes the lease. Every call of the
         // removal, the revocation included, must reach the member pinned when the removal started.
-        var pinned = new ScriptInterceptingClient(Client, (_, _) => throw new IOException("reply lost"));
+        // The slow placement would outlast half of the default 250 ms lease, so a member cache
+        // that ignored this cache's 10-second lease would place the lease twice.
+        var pinned = new ScriptInterceptingClient(
+            Client,
+            (_, _) => throw new IOException("reply lost"),
+            setDelay: TimeSpan.FromMilliseconds(200));
         var switching = MemberPinningProxy.Create(Client, pinned);
         await using var cache = new RespireDistributedCache(switching.Client)
         {

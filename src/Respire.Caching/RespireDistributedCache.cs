@@ -296,7 +296,16 @@ public sealed class RespireDistributedCache : IDistributedCache, IBufferDistribu
             return cached.Cache;
         }
 
-        var cache = new RespireDistributedCache(member, _valueCodec, _disableSlidingExpiration);
+        // The member cache runs this cache's operations, so it inherits the tuned bounds.
+        var cache = new RespireDistributedCache(member, _valueCodec, _disableSlidingExpiration)
+        {
+            CorrectionWaitBound = CorrectionWaitBound,
+            WrappedRemovalMinimumLeaseTtl = WrappedRemovalMinimumLeaseTtl,
+            WrappedRemovalMaximumLeaseTtl = WrappedRemovalMaximumLeaseTtl,
+            WrappedRemovalLeaseExpiryMargin = WrappedRemovalLeaseExpiryMargin,
+            WrappedRemovalTimeout = WrappedRemovalTimeout,
+        };
+
         Volatile.Write(ref _memberCache, new MemberCache(member, cache));
         return cache;
     }
