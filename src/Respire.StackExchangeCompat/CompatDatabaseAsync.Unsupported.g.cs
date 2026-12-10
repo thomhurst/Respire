@@ -362,9 +362,6 @@ partial class CompatDatabaseAsync
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.RedisValue> VectorSetRandomMemberAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("VectorSetRandomMemberAsync");
     /// <inheritdoc />
-    public global::System.Threading.Tasks.Task<global::StackExchange.Redis.RedisValueWithExpiry> StringGetWithExpiryAsync(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("StringGetWithExpiryAsync");
-    /// <inheritdoc />
     public global::System.Threading.Tasks.Task<global::StackExchange.Redis.RespResult> ExecuteRespAsync(global::System.String @command, global::System.ReadOnlyMemory<global::StackExchange.Redis.RedisKeyOrValue> @args, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ExecuteRespAsync");
     /// <inheritdoc />

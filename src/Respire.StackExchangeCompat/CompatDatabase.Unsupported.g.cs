@@ -626,9 +626,6 @@ partial class CompatDatabase
     public global::StackExchange.Redis.RedisValue[] VectorSetRandomMembers(global::StackExchange.Redis.RedisKey @key, global::System.Int64 @count, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("VectorSetRandomMembers");
     /// <inheritdoc />
-    public global::StackExchange.Redis.RedisValueWithExpiry StringGetWithExpiry(global::StackExchange.Redis.RedisKey @key, global::StackExchange.Redis.CommandFlags @flags)
-        => throw Compatibility.Unsupported("StringGetWithExpiry");
-    /// <inheritdoc />
     public global::StackExchange.Redis.RespResult ExecuteResp(global::System.String @command, global::System.ReadOnlyMemory<global::StackExchange.Redis.RedisKeyOrValue> @args, global::StackExchange.Redis.CommandFlags @flags)
         => throw Compatibility.Unsupported("ExecuteResp");
     /// <inheritdoc />

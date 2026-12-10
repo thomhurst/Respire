@@ -1470,3 +1470,24 @@ static readonly Respire.RespireCommands.Set.STTL -> Respire.RespireCommand
 static readonly Respire.RespireCommands.SortedSet.BZMOVE -> Respire.RespireCommand
 static readonly Respire.RespireCommands.SortedSet.ZMOVE -> Respire.RespireCommand
 static readonly Respire.RespireCommands.SortedSet.ZMOVEMEMBER -> Respire.RespireCommand
+Respire.RespireValueWithTtl<T>
+Respire.RespireValueWithTtl<T>.RespireValueWithTtl() -> void
+Respire.RespireValueWithTtl<T>.RespireValueWithTtl(T? Value, Respire.RespireTtlResult Ttl) -> void
+Respire.RespireValueWithTtl<T>.Found.get -> bool
+Respire.RespireValueWithTtl<T>.Value.get -> T?
+Respire.RespireValueWithTtl<T>.Value.init -> void
+Respire.RespireValueWithTtl<T>.Ttl.get -> Respire.RespireTtlResult
+Respire.RespireValueWithTtl<T>.Ttl.init -> void
+Respire.RespireValueWithTtl<T>.Deconstruct(out T? Value, out Respire.RespireTtlResult Ttl) -> void
+Respire.RespireValueWithTtl<T>.Equals(Respire.RespireValueWithTtl<T> other) -> bool
+~override Respire.RespireValueWithTtl<T>.Equals(object obj) -> bool
+override Respire.RespireValueWithTtl<T>.GetHashCode() -> int
+~override Respire.RespireValueWithTtl<T>.ToString() -> string
+static Respire.RespireValueWithTtl<T>.operator !=(Respire.RespireValueWithTtl<T> left, Respire.RespireValueWithTtl<T> right) -> bool
+static Respire.RespireValueWithTtl<T>.operator ==(Respire.RespireValueWithTtl<T> left, Respire.RespireValueWithTtl<T> right) -> bool
+Respire.IRespireStringValueWithTtlCommands.GetWithTimeToLiveAsync(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<string!>>
+Respire.IRespireStringValueWithTtlCommands.GetWithTimeToLiveAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<T>>
+Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<string!>>!
+Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive<T>(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<T>>!
+Respire.IRespireStringValueWithTtlCommands
+Respire.IRespireBatchStringValueWithTtlCommands

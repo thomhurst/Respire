@@ -20,6 +20,8 @@ internal sealed partial class CompatDatabase
 
     public RedisValue[] StringGet(RedisKey[] keys, CommandFlags flags) => Wait(StringGetAsync(keys, flags));
 
+    public RedisValueWithExpiry StringGetWithExpiry(RedisKey key, CommandFlags flags) => Wait(StringGetWithExpiryAsync(key, flags));
+
     public long StringIncrement(RedisKey key, long value, CommandFlags flags) => Wait(StringIncrementAsync(key, value, flags));
 
     public long StringDecrement(RedisKey key, long value, CommandFlags flags) => Wait(StringDecrementAsync(key, value, flags));
