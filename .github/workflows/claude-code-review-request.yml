@@ -1,0 +1,29 @@
+name: Claude Code Review Request
+
+# Starts Claude Code Review for a pull request push without giving pull request
+# code any secret or write token.
+#
+# GitHub blocks `pull_request_target` by default in public repositories, so the
+# review cannot start from the pull request event itself. This workflow runs on
+# `pull_request`, which forks can trigger safely: it has no secrets, no write
+# scopes, checks out nothing and runs nothing from the pull request. When it
+# completes, `claude-code-review.yml` starts from `workflow_run` on the default
+# branch, finds the pull request from GitHub's own event data, and reviews it.
+#
+# Drafts are reviewed on open and on every push, so agents can settle findings
+# before marking a PR ready and starting CI. `ready_for_review` is not a trigger:
+# the head was already reviewed while draft, and a second review of the same
+# head would only replace the verdict the PR was promoted on.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+jobs:
+  request-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Request Claude Code Review
+        run: echo "Claude Code Review starts when this run completes."

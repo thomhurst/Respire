@@ -23,6 +23,7 @@ from fnmatch import fnmatch
 PR_EVENTS = {"pull_request", "pull_request_target"}
 EXCLUDED_PATHS = (
     ".github/workflows/claude-code-review.yml",
+    ".github/workflows/claude-code-review-request.yml",
     ".github/workflows/benchmark-*.yml",
     ".github/workflows/benchmark-*.yaml",
     ".github/workflows/server-compatibility.yml",

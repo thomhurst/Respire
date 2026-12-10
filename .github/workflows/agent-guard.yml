@@ -40,6 +40,7 @@ on:
       - .github/scripts/test-claude-request-revision.sh
       - .github/workflows/claude.yml
       - .github/workflows/claude-code-review.yml
+      - .github/workflows/claude-code-review-request.yml
       - .github/workflows/agent-guard.yml
   push:
     branches: [main]
@@ -78,6 +79,7 @@ on:
       - .github/scripts/test-claude-request-revision.sh
       - .github/workflows/claude.yml
       - .github/workflows/claude-code-review.yml
+      - .github/workflows/claude-code-review-request.yml
       - .github/workflows/agent-guard.yml
 
 permissions:
