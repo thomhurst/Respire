@@ -520,6 +520,50 @@ long applied = queued.Result.AppliedIncrement;
 - Batches and transactions expose `Strings.IncrementExtended`. Writes invalidate only that key in the client-side cache.
 - Redis versions before 8.8 and Valkey versions before 9.2 return an unsupported-command error. There is no fallback for `IncrementExtendedAsync`. The coordination fixed-window limiter has its own Lua fallback.
 
+## Protect keys from eviction
+
+Redis 8.12 can protect individual keys from eviction with the `BLESS` commands. Use it for keys that must stay in memory when the rest of the dataset is a cache, for example session state or a lock held by a long-running job. A protected key is never chosen for eviction, whatever the `maxmemory-policy`.
+
+Key protection is an optional capability. The built-in `Keys` facet implements `IRespireKeyProtectionCommands`; check for it, because a custom decorator of `IRespireKeyCommands` might not:
+
+```csharp
+if (redis.Keys is not IRespireKeyProtectionCommands protection)
+{
+    throw new NotSupportedException("This client does not support key protection.");
+}
+
+await redis.Strings.SetAsync("session:42", "state");
+
+bool added = await protection.ProtectAsync("session:42");
+RespireKeyProtection flags = await protection.GetProtectionAsync("session:42");
+bool isProtected = flags.HasFlag(RespireKeyProtection.NoEvict);
+
+await foreach (string key in protection.ScanProtectedAsync())
+{
+    Console.WriteLine(key);
+}
+
+bool removed = await protection.UnprotectAsync("session:42");
+```
+
+| Method | Redis | Returns |
+|---|---|---|
+| `ProtectAsync` | `BLESS SET key NO-EVICT` | `true` when the flag was added, `false` when the key already had it |
+| `UnprotectAsync` | `BLESS CLEAR key NO-EVICT` | `true` when the flag was removed, `false` when the key did not have it |
+| `GetProtectionAsync` | `BLESS GET key` | The key's flags, or `RespireKeyProtection.None` |
+| `ScanProtectedAsync` | `BLESS SCAN cursor NO-EVICT [COUNT n]` | Every key in the current database that carries the flag |
+
+- `NO-EVICT` is the only flag Redis 8.12 defines, and each call takes exactly one flag.
+- The key must exist. `ProtectAsync`, `UnprotectAsync` and `GetProtectionAsync` throw `RespireServerException` (`ERR no such key`) for a missing key.
+- Protected keys still count toward `maxmemory`. When protected keys keep Redis from freeing enough memory by eviction, Redis lets memory grow to 1.25 times `maxmemory`, then rejects writes with the usual out-of-memory error. `ProtectAsync` can itself fail with that error; `UnprotectAsync` cannot, so you can always remove protection to make keys evictable again. Watch the `blessed_keys` field in the `stats` section of `INFO` to see how many keys are protected.
+- Protection survives restarts and replicates to replicas. `DUMP` does not include it and `RESTORE` does not set it, so a key copied that way loses its protection.
+- Protection does not stop expiry or deletion. A key with a TTL still expires, and `DEL` still removes it.
+- `ScanProtectedAsync` handles the cursor. Like `ScanAsync`, a key can appear more than once, and keys protected or unprotected during the scan may or may not appear. A null `countHint` uses the server's default. A key-prefixed view returns only keys under its prefix, with the prefix removed.
+- In a Cluster, `ScanProtectedAsync` scans each slot-owning primary in turn. A key that moves to another primary during the scan can be missed or repeated.
+- Batches and transactions expose `Protect`, `Unprotect` and `GetProtection` through `IRespireBatchKeyProtectionCommands` on their `Keys` facet. There is no batch form of the scan.
+- [Command retries](../guides/command-retries.md) treat `BLESS GET` and `BLESS SCAN` as `ReadOnly`. `BLESS SET` and `BLESS CLEAR` are `WriteAccumulating`, so they retry only when `MaxCommandRetryCategory` allows that category: a repeated call reports `false` after the first call changed the flag.
+- Servers without `BLESS`, including Redis before 8.12 and Valkey, return an unknown-command error.
+
 ## Resumable Cluster scans
 
 In Cluster mode, `Keys.ScanAsync` and `Keys.ScanClusterPageAsync` share a slot-aware page engine. Use the page API when you need a durable checkpoint:

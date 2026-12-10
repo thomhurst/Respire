@@ -139,6 +139,50 @@ public class Redis812IntegrationTests(Redis812Container fixture)
         await ReadMatchingAsync(subscription, key, RespireKeyNotificationType.SExpired);
     }
 
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task KeyProtectionAddsReadsScansAndRemovesNoEvict(int protocol)
+    {
+        await using var root = await RespireClient.ConnectAsync(fixture.Options(protocol));
+        var prefix = $"bless:{Guid.NewGuid():N}:";
+        var client = root.WithKeyPrefix(prefix);
+        var keys = (IRespireKeyProtectionCommands)client.Keys;
+        await client.Strings.SetAsync("protected", "value");
+        await client.Strings.SetAsync("plain", "value");
+
+        (await keys.ProtectAsync("protected")).Should().BeTrue();
+        (await keys.ProtectAsync("protected")).Should().BeFalse();
+        (await keys.GetProtectionAsync("protected")).Should().Be(RespireKeyProtection.NoEvict);
+        (await keys.GetProtectionAsync("plain")).Should().Be(RespireKeyProtection.None);
+
+        var scanned = new List<string>();
+
+        await foreach (var key in keys.ScanProtectedAsync(countHint: 1))
+        {
+            scanned.Add(key);
+        }
+
+        scanned.Distinct().Should().Equal("protected");
+        await keys.Invoking(async k => await k.GetProtectionAsync("missing"))
+            .Should().ThrowAsync<RespireServerException>();
+
+        using var batch = client.CreateBatch();
+        var queue = (IRespireBatchKeyProtectionCommands)batch.Keys;
+        var protectPlain = queue.Protect("plain");
+        var readPlain = queue.GetProtection("plain");
+        var unprotectPlain = queue.Unprotect("plain");
+        await batch.ExecuteAsync();
+
+        protectPlain.Result.Should().BeTrue();
+        readPlain.Result.Should().Be(RespireKeyProtection.NoEvict);
+        unprotectPlain.Result.Should().BeTrue();
+
+        (await keys.UnprotectAsync("protected")).Should().BeTrue();
+        (await keys.UnprotectAsync("protected")).Should().BeFalse();
+        (await keys.GetProtectionAsync("protected")).Should().Be(RespireKeyProtection.None);
+    }
+
     private static async Task ReadMatchingAsync(RespireSubscription subscription, byte[] key, RespireKeyNotificationType type)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
