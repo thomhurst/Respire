@@ -18,8 +18,9 @@ internal sealed partial class SentinelRouter
     /// <summary>
     /// Confirms that a node Sentinel named is the primary. <c>ROLE</c> is the evidence. When the
     /// credentials may not run <c>ROLE</c> (ACL <c>NOPERM</c>, or the command is renamed or unknown),
-    /// the <c>role:</c> field of <c>INFO replication</c> is used instead. When both are denied, the
-    /// result is <see cref="PrimaryEvidence.Unverified"/> and the caller trusts Sentinel.
+    /// the <c>role:</c> field of <c>INFO replication</c> is used instead. When <c>INFO</c> is denied as
+    /// well, or its reply has no <c>role:</c> line, the result is <see cref="PrimaryEvidence.Unverified"/>
+    /// and the caller trusts Sentinel.
     /// Any other error reply is <see cref="PrimaryEvidence.NotPrimary"/>, carrying that error.
     /// </summary>
     internal static async ValueTask<(PrimaryEvidence Evidence, string? Error, string? Command)> CheckPrimaryAsync(

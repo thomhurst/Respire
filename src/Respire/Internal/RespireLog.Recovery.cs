@@ -88,7 +88,7 @@ internal static partial class RespireLog
     internal static void SentinelNotificationRepeatedDiscoveryFailure(this ILogger logger, int attempt, Exception? error)
         => SentinelNotificationRepeatedDiscoveryFailureMessage(logger, attempt, error);
 
-    [LoggerMessage(146, LogLevel.Warning, "Sentinel primary {Endpoint} was accepted without confirmation because the server denied both ROLE and INFO replication; grant one of them to the data user", EventName = "SentinelPrimaryRoleUnverified")]
+    [LoggerMessage(146, LogLevel.Warning, "Sentinel primary {Endpoint} was accepted without confirmation because the server denied ROLE and INFO replication did not report a role; grant ROLE to the data user", EventName = "SentinelPrimaryRoleUnverified")]
     private static partial void SentinelPrimaryRoleUnverifiedMessage(ILogger logger, RespireEndpoint endpoint, Exception? exception);
 
     internal static void SentinelPrimaryRoleUnverified(this ILogger logger, RespireEndpoint endpoint)
