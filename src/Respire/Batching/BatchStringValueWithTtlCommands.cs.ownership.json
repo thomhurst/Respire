@@ -1,0 +1,15 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireBatchStringValueWithTtlCommands",
+      "OwnerType": "Respire.BatchStringCommands",
+      "Members": [
+        "GetWithTimeToLive(RespireKey):RespirePending<RespireValueWithTtl<string>>",
+        "GetWithTimeToLive`1(RespireKey):RespirePending<RespireValueWithTtl<T>>"
+      ],
+      "Contract": "Queue methods own synchronous validation and serialization. Execute/commit owns transport and cleanup; each pending result owns its later caller inspection and conversion. Never consume a pending result to observe errors."
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

@@ -17,9 +17,9 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         await client.SetAsync("persistent", "stored");
         await client.SetAsync("expiring", "leased", RespireExpiry.In(TimeSpan.FromSeconds(30)));
 
-        var missing = await client.Strings.GetWithTimeToLiveAsync("missing");
-        var persistent = await client.Strings.GetWithTimeToLiveAsync("persistent");
-        var expiring = await client.Strings.GetWithTimeToLiveAsync("expiring");
+        var missing = await ValueWithTtl(client).GetWithTimeToLiveAsync("missing");
+        var persistent = await ValueWithTtl(client).GetWithTimeToLiveAsync("persistent");
+        var expiring = await ValueWithTtl(client).GetWithTimeToLiveAsync("expiring");
 
         missing.Found.Should().BeFalse();
         missing.Value.Should().BeNull();
@@ -38,8 +38,8 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         var client = root.WithKeyPrefix($"{Guid.NewGuid():N}:");
         await client.SetAsync("counter", 42, RespireExpiry.In(TimeSpan.FromMinutes(1)));
 
-        var (value, ttl) = await client.Strings.GetWithTimeToLiveAsync<int>("counter");
-        var missing = await client.Strings.GetWithTimeToLiveAsync<int>("missing");
+        var (value, ttl) = await ValueWithTtl(client).GetWithTimeToLiveAsync<int>("counter");
+        var missing = await ValueWithTtl(client).GetWithTimeToLiveAsync<int>("missing");
 
         value.Should().Be(42);
         ttl.HasExpiry.Should().BeTrue();
@@ -54,7 +54,7 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         var client = root.WithKeyPrefix($"{Guid.NewGuid():N}:");
         await client.Hashes.SetAsync("hash", "field", "value");
 
-        var read = async () => await client.Strings.GetWithTimeToLiveAsync("hash");
+        var read = async () => await ValueWithTtl(client).GetWithTimeToLiveAsync("hash");
 
         (await read.Should().ThrowAsync<RespireServerException>()).Which.Message.Should().Contain("WRONGTYPE");
     }
@@ -70,14 +70,14 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         await client.SetAsync("number", 7);
 
         using var batch = client.CreateBatch();
-        var batchString = batch.Strings.GetWithTimeToLive("string");
-        var batchNumber = batch.Strings.GetWithTimeToLive<int>("number");
-        var batchMissing = batch.Strings.GetWithTimeToLive("missing");
+        var batchString = BatchValueWithTtl(batch.Strings).GetWithTimeToLive("string");
+        var batchNumber = BatchValueWithTtl(batch.Strings).GetWithTimeToLive<int>("number");
+        var batchMissing = BatchValueWithTtl(batch.Strings).GetWithTimeToLive("missing");
         await batch.ExecuteAsync();
 
         var transaction = client.CreateTransaction();
-        var transactionString = transaction.Strings.GetWithTimeToLive("string");
-        var transactionMissing = transaction.Strings.GetWithTimeToLive<int>("missing");
+        var transactionString = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive("string");
+        var transactionMissing = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive<int>("missing");
         await transaction.CommitAsync();
 
         batchString.Result.Value.Should().Be("value");
@@ -90,6 +90,13 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         transactionString.Result.Ttl.HasExpiry.Should().BeTrue();
         transactionMissing.Result.Found.Should().BeFalse();
     }
+
+    // The built-in facets, including key-prefixed views, implement the optional capability.
+    private static IRespireStringValueWithTtlCommands ValueWithTtl(IRespireClient client)
+        => client.Strings.Should().BeAssignableTo<IRespireStringValueWithTtlCommands>().Subject;
+
+    private static IRespireBatchStringValueWithTtlCommands BatchValueWithTtl(IRespireBatchStringCommands strings)
+        => strings.Should().BeAssignableTo<IRespireBatchStringValueWithTtlCommands>().Subject;
 
     private Task<RespireClient> ConnectAsync(int protocol)
         => RespireClient.ConnectAsync(

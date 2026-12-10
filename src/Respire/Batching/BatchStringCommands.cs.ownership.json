@@ -17,8 +17,6 @@
         "GetMany`1(params ReadOnlySpan<RespireKey>):RespirePending<T?[]>",
         "GetRange(RespireKey,long,long):RespirePending<string>",
         "GetString(RespireKey):RespirePending<string?>",
-        "GetWithTimeToLive(RespireKey):RespirePending<RespireValueWithTtl<string>>",
-        "GetWithTimeToLive`1(RespireKey):RespirePending<RespireValueWithTtl<T>>",
         "Get`1(RespireKey):RespirePending<T?>",
         "Increment(RespireKey,double):RespirePending<double>",
         "Increment(RespireKey,long):RespirePending<long>",

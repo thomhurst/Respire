@@ -1,0 +1,19 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.IRespireStringValueWithTtlCommands",
+      "OwnerType": "Respire.StringCommands",
+      "Members": [
+        "GetWithTimeToLiveAsync(RespireKey,CancellationToken):ValueTask<RespireValueWithTtl<string>>",
+        "GetWithTimeToLiveAsync`1(RespireKey,CancellationToken):ValueTask<RespireValueWithTtl<T>>"
+      ],
+      "Contract": "Public entries start the failure-only owner before preflight. Script dispatch shares its retry history through send, conversion and cleanup. DispatchResponseSource owns final result inspection; its Fail boundary owns synchronous preflight failures. Successful calls acquire no ErrorObservation lease storage.",
+      "Overrides": {
+        "GetWithTimeToLiveAsync(RespireKey,CancellationToken):ValueTask<RespireValueWithTtl<string>>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
+        "GetWithTimeToLiveAsync`1(RespireKey,CancellationToken):ValueTask<RespireValueWithTtl<T>>": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult"
+      }
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

@@ -1483,7 +1483,9 @@ override Respire.RespireValueWithTtl<T>.GetHashCode() -> int
 ~override Respire.RespireValueWithTtl<T>.ToString() -> string
 static Respire.RespireValueWithTtl<T>.operator !=(Respire.RespireValueWithTtl<T> left, Respire.RespireValueWithTtl<T> right) -> bool
 static Respire.RespireValueWithTtl<T>.operator ==(Respire.RespireValueWithTtl<T> left, Respire.RespireValueWithTtl<T> right) -> bool
-Respire.IRespireStringCommands.GetWithTimeToLiveAsync(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<string!>>
-Respire.IRespireStringCommands.GetWithTimeToLiveAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<T>>
-Respire.IRespireBatchStringCommands.GetWithTimeToLive(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<string!>>!
-Respire.IRespireBatchStringCommands.GetWithTimeToLive<T>(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<T>>!
+Respire.IRespireStringValueWithTtlCommands.GetWithTimeToLiveAsync(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<string!>>
+Respire.IRespireStringValueWithTtlCommands.GetWithTimeToLiveAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireValueWithTtl<T>>
+Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<string!>>!
+Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive<T>(Respire.RespireKey key) -> Respire.RespirePending<Respire.RespireValueWithTtl<T>>!
+Respire.IRespireStringValueWithTtlCommands
+Respire.IRespireBatchStringValueWithTtlCommands

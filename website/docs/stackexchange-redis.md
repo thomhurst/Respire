@@ -199,7 +199,7 @@ for mappings and explicit rejections. URIs such as `rediss://user:pass@cache-a:6
 | `TimeSpan? expiry` | `RespireExpiry` (implicit from `TimeSpan` and `DateTimeOffset`) |
 | `When.NotExists`, `When.Exists` | `RespireSetWhen.NotExists`, `RespireSetWhen.Exists` |
 | `KeyTimeToLive` result `TimeSpan?` | `RespireTtlResult`, which separates a missing key from a key without expiry |
-| `StringGetWithExpiry` result `RedisValueWithExpiry` | `Strings.GetWithTimeToLiveAsync`, which returns the value and a `RespireTtlResult` read atomically |
+| `StringGetWithExpiry` result `RedisValueWithExpiry` | `GetWithTimeToLiveAsync` on `IRespireStringValueWithTtlCommands` (implemented by `Strings`), which returns the value and a `RespireTtlResult` read atomically |
 
 ## Commands
 

@@ -13,7 +13,7 @@ namespace Respire;
 /// <param name="Ttl">The key's expiry state when the value was read.</param>
 /// <example>
 /// <code>
-/// var (token, ttl) = await client.Strings.GetWithTimeToLiveAsync("session:42");
+/// var (token, ttl) = await ((IRespireStringValueWithTtlCommands)client.Strings).GetWithTimeToLiveAsync("session:42");
 /// </code>
 /// </example>
 public readonly record struct RespireValueWithTtl<T>(T? Value, RespireTtlResult Ttl)

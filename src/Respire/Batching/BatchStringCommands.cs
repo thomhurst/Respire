@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Respire.Commands;
 using Respire.Internal;
-using Respire.Protocol;
 using Respire.Serialization;
 
 namespace Respire;
@@ -77,22 +76,6 @@ public partial interface IRespireBatchStringCommands
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     RespirePending<T?> GetAndExpire<T>(RespireKey key, RespireExpiry expiry);
-
-    /// <summary>
-    /// Gets a key's value and its remaining time to live in one atomic step. Redis: GET and PTTL in one Lua script (EVAL).
-    /// </summary>
-    /// <remarks>
-    /// The server must allow Lua scripts. Matches <see cref="IRespireStringCommands.GetWithTimeToLiveAsync(RespireKey, CancellationToken)"/>.
-    /// </remarks>
-    RespirePending<RespireValueWithTtl<string>> GetWithTimeToLive(RespireKey key);
-
-    /// <summary>
-    /// Gets and deserializes a key's value and reads its remaining time to live in one atomic step.
-    /// Redis: GET and PTTL in one Lua script (EVAL).
-    /// </summary>
-    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
-    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    RespirePending<RespireValueWithTtl<T>> GetWithTimeToLive<T>(RespireKey key);
 
     /// <summary>Appends to a string and returns the new length. Redis: APPEND.</summary>
     RespirePending<long> Append(RespireKey key, RespireValue value);
@@ -253,31 +236,6 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
             "GETEX", new GetExCommand(sink.Client.Key(in key), expiry),
             static (c, v) => c.DeserializeBorrowed<T>(in v));
     }
-
-    public RespirePending<RespireValueWithTtl<string>> GetWithTimeToLive(RespireKey key)
-        => AddGetWithTimeToLive(key, static (c, v) => v.IsNull
-            ? default
-            : new RespireValueWithTtl<string>(
-                ResponseReader.StringOrNull(in v.AsArray()[0]), ReadTimeToLive(in v)));
-
-    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
-    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    public RespirePending<RespireValueWithTtl<T>> GetWithTimeToLive<T>(RespireKey key)
-        => AddGetWithTimeToLive(key, static (c, v) => v.IsNull
-            ? default
-            : new RespireValueWithTtl<T>(c.DeserializeBorrowed<T>(in v.AsArray()[0]), ReadTimeToLive(in v)));
-
-    private RespirePending<TResult> AddGetWithTimeToLive<TResult>(
-        RespireKey key, Func<RespireClient, RespValue, TResult> convert)
-    {
-        var script = StringCommands.GetWithTimeToLiveScript;
-        var tail = sink.Client.BuildScriptTailFromSpans([key], []);
-        var command = new BatchScriptCommand(script.EvalVerb, script.Source, tail, keyCount: 1, script.RetryCategory, script: script);
-        return sink.Add<BatchScriptCommand, TResult>(script.EvalOperation, command, [key], convert);
-    }
-
-    private static RespireTtlResult ReadTimeToLive(in RespValue value)
-        => RespireTtlResult.FromRedisMilliseconds(ResponseReader.Integer(in value.AsArray()[1]));
 
     public RespirePending<long> Append(RespireKey key, RespireValue value)
     {
