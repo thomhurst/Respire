@@ -46,14 +46,24 @@ public static class RespireTestSubscriptions
         return new RespireSubscription(messages, kind, (RespireChannel[])targets.Clone());
     }
 
-    /// <summary>Creates a subscription that yields <paramref name="messages"/>.</summary>
+    /// <summary>Creates a channel subscription that yields <paramref name="messages"/>.</summary>
     /// <param name="messages">The messages the subscription yields, in order.</param>
     /// <param name="targets">The channels reported by <see cref="RespireSubscription.Targets"/>.</param>
     public static RespireSubscription Create(IEnumerable<RespireMessage> messages, params RespireChannel[] targets)
+        => Create(messages, RespireSubscriptionKind.Channel, targets);
+
+    /// <summary>Creates a subscription of the given kind that yields <paramref name="messages"/>.</summary>
+    /// <param name="messages">The messages the subscription yields, in order.</param>
+    /// <param name="kind">The value reported by <see cref="RespireSubscription.Kind"/>.</param>
+    /// <param name="targets">The channels or patterns reported by <see cref="RespireSubscription.Targets"/>.</param>
+    public static RespireSubscription Create(
+        IEnumerable<RespireMessage> messages,
+        RespireSubscriptionKind kind,
+        params RespireChannel[] targets)
     {
         ArgumentNullException.ThrowIfNull(messages);
 
-        return Create(ToAsync(messages), targets);
+        return Create(ToAsync(messages), kind, targets);
     }
 
     /// <summary>Creates a published message with a UTF-8 text payload.</summary>
@@ -100,6 +110,7 @@ public static class RespireTestSubscriptions
             yield return message;
         }
 
+        // Keeps this an async iterator without an await in the loop (avoids CS1998).
         await Task.CompletedTask.ConfigureAwait(false);
     }
 }

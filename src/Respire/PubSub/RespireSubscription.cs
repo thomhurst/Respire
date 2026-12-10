@@ -124,6 +124,9 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
         Names = names;
         Targets = Array.AsReadOnly(names);
         _overflow = RespireSubscriptionOverflow.DropOldest;
+
+        // Never read: a detached subscription enumerates its source. The buffer only keeps the
+        // shared disposal path (Buffer.Complete) free of null checks.
         Buffer = new SubscriptionBuffer(1, _overflow);
     }
 
@@ -271,8 +274,17 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
 
         if (_hub is null)
         {
-            await _sourceDisposal!.CancelAsync().ConfigureAwait(false);
-            _completion.TrySetResult(RespireSubscriptionEndReason.Disposed);
+            try
+            {
+                // Cancellation callbacks registered by the source may throw; the subscription has
+                // still ended, so Completion must settle before the failure propagates.
+                await _sourceDisposal!.CancelAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _completion.TrySetResult(RespireSubscriptionEndReason.Disposed);
+            }
+
             return;
         }
 
@@ -311,6 +323,7 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
         private readonly CancellationToken _cancellationToken;
         private readonly CancellationTokenSource _linked;
         private readonly IAsyncEnumerator<RespireMessage> _inner;
+        private Task<bool>? _abandoned;
 
         public SourceEnumerator(
             RespireSubscription owner,
@@ -336,8 +349,7 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
 
         public async ValueTask<bool> MoveNextAsync()
         {
-            // Disposal ends enumeration quietly, as it does for a live subscription, even when the
-            // source ignores its cancellation token.
+            // Disposal ends enumeration quietly, as it does for a live subscription.
             if (_owner.IsDisposed)
             {
                 return false;
@@ -345,9 +357,52 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
 
             _cancellationToken.ThrowIfCancellationRequested();
 
+            var move = _inner.MoveNextAsync();
+
+            if (move.IsCompleted)
+            {
+                return await AwaitMoveAsync(move).ConfigureAwait(false);
+            }
+
+            // The source may ignore its token, so race the pending read against disposal and caller
+            // cancellation. An abandoned read is left to finish before the source is disposed.
+            var pending = move.AsTask();
+
             try
             {
-                return await _inner.MoveNextAsync().ConfigureAwait(false) && !_owner.IsDisposed;
+                return await pending.WaitAsync(_linked.Token).ConfigureAwait(false) && !_owner.IsDisposed;
+            }
+            catch (OperationCanceledException) when (_owner.IsDisposed || _cancellationToken.IsCancellationRequested)
+            {
+                if (!pending.IsCompleted)
+                {
+                    _abandoned = pending;
+                }
+
+                // Caller cancellation wins over disposal, matching the buffered enumerator.
+                _cancellationToken.ThrowIfCancellationRequested();
+
+                return false;
+            }
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            if (_abandoned is { IsCompleted: false } abandoned)
+            {
+                // An async iterator cannot be disposed while a MoveNextAsync call is still running.
+                _ = DisposeAfterAsync(abandoned);
+                return ValueTask.CompletedTask;
+            }
+
+            return DisposeCoreAsync();
+        }
+
+        private async ValueTask<bool> AwaitMoveAsync(ValueTask<bool> move)
+        {
+            try
+            {
+                return await move.ConfigureAwait(false) && !_owner.IsDisposed;
             }
             catch (OperationCanceledException) when (_owner.IsDisposed && !_cancellationToken.IsCancellationRequested)
             {
@@ -355,7 +410,28 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
             }
         }
 
-        public async ValueTask DisposeAsync()
+        private async Task DisposeAfterAsync(Task<bool> abandoned)
+        {
+            try
+            {
+                await abandoned.ConfigureAwait(false);
+            }
+            catch
+            {
+                // The consumer stopped waiting for this read; its outcome no longer matters.
+            }
+
+            try
+            {
+                await DisposeCoreAsync().ConfigureAwait(false);
+            }
+            catch
+            {
+                // Nobody observes a deferred disposal, so a source disposal failure is dropped.
+            }
+        }
+
+        private async ValueTask DisposeCoreAsync()
         {
             try
             {

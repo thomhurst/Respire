@@ -37,6 +37,7 @@ Respire.Testing.RespireTestSubscriptions
 static Respire.Testing.RespireTestSubscriptions.Create(System.Collections.Generic.IAsyncEnumerable<Respire.RespireMessage>! messages, params Respire.RespireChannel[]! targets) -> Respire.RespireSubscription!
 static Respire.Testing.RespireTestSubscriptions.Create(System.Collections.Generic.IAsyncEnumerable<Respire.RespireMessage>! messages, Respire.RespireSubscriptionKind kind, params Respire.RespireChannel[]! targets) -> Respire.RespireSubscription!
 static Respire.Testing.RespireTestSubscriptions.Create(System.Collections.Generic.IEnumerable<Respire.RespireMessage>! messages, params Respire.RespireChannel[]! targets) -> Respire.RespireSubscription!
+static Respire.Testing.RespireTestSubscriptions.Create(System.Collections.Generic.IEnumerable<Respire.RespireMessage>! messages, Respire.RespireSubscriptionKind kind, params Respire.RespireChannel[]! targets) -> Respire.RespireSubscription!
 static Respire.Testing.RespireTestSubscriptions.Gap(Respire.RespireSubscriptionGap! gap) -> Respire.RespireMessage
 static Respire.Testing.RespireTestSubscriptions.Message(Respire.RespireChannel channel, string! payload, Respire.RespireChannel? pattern = null, Respire.Serialization.IRespireSerializer? serializer = null) -> Respire.RespireMessage
 static Respire.Testing.RespireTestSubscriptions.Message(Respire.RespireChannel channel, System.ReadOnlyMemory<byte> payload, Respire.RespireChannel? pattern = null, Respire.Serialization.IRespireSerializer? serializer = null) -> Respire.RespireMessage

@@ -338,9 +338,9 @@ if (total != 42)
     throw new InvalidOperationException("The subscription should yield both messages.");
 ```
 
-- `Create` accepts a list or an `IAsyncEnumerable<RespireMessage>`. Use an async source to control when messages arrive or to keep the subscription open.
+- `Create` accepts a list or an `IAsyncEnumerable<RespireMessage>`, with an optional `RespireSubscriptionKind` (for example `Pattern`). Use an async source to control when messages arrive or to keep the subscription open.
 - `Message` takes text or bytes, an optional pattern for pattern subscriptions, and an optional serializer for `As<T>()`. `Gap` creates a delivery-gap marker.
-- The subscription ends after the last message. Disposing it ends enumeration and completes `Completion` with `Disposed`. Cancelling the enumeration token throws `OperationCanceledException`, as it does for a live subscription.
+- The subscription ends after the last message. Disposing it ends enumeration and completes `Completion` with `Disposed`. Cancelling the enumeration token throws `OperationCanceledException`, as it does for a live subscription. Both also end a pending read when the async source ignores its cancellation token.
 - It has no client or connection. It never raises `DeliveryGap`, drops messages, or reconnects. Use `RespireFakeServer` to test real `SUBSCRIBE` and `PUBLISH` behavior.
 
 ## Transactions and WATCH
