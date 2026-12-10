@@ -49,6 +49,11 @@ public partial class JsonIntegrationTests(ModernRedisTestContainer fixture)
             .Should().Be("[\"Grace\"]");
         (await json.GetMemoryUsageAsync("customer")).Should().ContainSingle().Which.Should().BePositive();
 
+        (await json.SetJsonAsync("lists", "{\"a\":[1],\"b\":{\"a\":\"text\"}}")).Should().BeTrue();
+        (await json.ArrayAppendJsonAsync("lists", ".a", ["2", "3"])).Should().Equal(3L);
+        (await json.ArrayAppendJsonAsync("lists", "$..a", ["4"])).Should().Equal(4L, null);
+        (await json.ArrayAppendJsonAsync("lists", "$.missing", ["4"])).Should().BeEmpty();
+
         (await json.DeleteAsync("customer", "$.Age")).Should().Be(1);
         (await json.ForgetAsync("customer")).Should().Be(1);
         (await json.GetAsync("customer", info)).Found.Should().BeFalse();

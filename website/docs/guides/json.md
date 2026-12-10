@@ -78,6 +78,11 @@ internal sealed record Customer(string Name, string Email);
   other than `OK`. Redis can apply earlier entries before returning null for an entry with a
   missing intermediate path. Earlier writes can remain after the exception.
 - `GetMemoryUsageAsync` runs `JSON.DEBUG MEMORY`.
+- `ArrayAppendJsonAsync(key, path, jsonValues)` runs `JSON.ARRAPPEND` with pre-serialized JSON
+  values and returns the new array lengths. A legacy path yields one length, and Redis raises an
+  error if the value is not an array. A `$` path yields one entry per match, and a `null` entry
+  means that match is not an array, so nothing was appended there. A `$` path with no matches
+  yields an empty array. Redis rejects invalid JSON values.
 
 ### Floating point array storage
 
@@ -124,6 +129,7 @@ type, response, and toggle commands, including `Commands.MergeAsync` (`JSON.MERG
 
 - They return Redis replies as `RespireResult`; dispose each result.
 - `ArrayLengthAsync` keeps null entries for JSONPath matches that are not arrays.
+- Prefer the typed `ArrayAppendJsonAsync` to `Commands.ArrayAppendAsync`; it reads the per-match lengths for you.
 - Conditional and FPHA `JSON.SET` and `JSON.DEBUG MEMORY` are available only through the typed `SetAsync`,
   `SetJsonAsync`, and `GetMemoryUsageAsync`.
 

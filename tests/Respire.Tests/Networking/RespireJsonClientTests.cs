@@ -451,6 +451,47 @@ public partial class RespireJsonClientTests
     }
 
     [Test]
+    public async Task ArrayAppendJsonRoutesByDocumentKeyAndReadsBothReplyShapes()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "JSON.ARRAPPEND tenant:profile .items 1 \"two\"" => ":5\r\n"u8.ToArray(),
+                "JSON.ARRAPPEND tenant:profile $..items 3" => "*3\r\n:4\r\n$-1\r\n:2\r\n"u8.ToArray(),
+                "JSON.ARRAPPEND tenant:profile $.missing 3" => "*0\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var json = new RespireJsonClient(client.WithKeyPrefix("tenant:"));
+
+        await Assert.That(await json.ArrayAppendJsonAsync("profile", ".items", ["1", "\"two\""]))
+            .IsEquivalentTo(new long?[] { 5 });
+        await Assert.That(await json.ArrayAppendJsonAsync("profile", "$..items", ["3"]))
+            .IsEquivalentTo(new long?[] { 4, null, 2 });
+        await Assert.That(await json.ArrayAppendJsonAsync("profile", "$.missing", ["3"])).IsEmpty();
+    }
+
+    [Test]
+    public async Task ArrayAppendJsonReportsArgumentFailuresWithoutSending()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var json = new RespireJsonClient(client);
+        var baseline = server.CommandsSeen;
+
+        var empty = json.ArrayAppendJsonAsync("profile", "$.items", []);
+        var blank = json.ArrayAppendJsonAsync("profile", "$.items", ["1", " "]);
+        var missing = json.ArrayAppendJsonAsync("profile", "$.items", null!);
+
+        await Assert.That(async () => await empty).Throws<ArgumentException>();
+        await Assert.That(async () => await blank).Throws<ArgumentException>();
+        await Assert.That(async () => await missing).Throws<ArgumentNullException>();
+        await Assert.That(server.CommandsSeen).IsEqualTo(baseline);
+    }
+
+    [Test]
     public async Task PathEqualityUsesTheValueSentToRedis()
     {
         await Assert.That(default(RespireJsonPath)).IsEqualTo(RespireJsonPath.Root);
