@@ -49,7 +49,7 @@ jobs:
         with:
           dotnet-version: 11.0.x
       - name: Install native syscall collector
-        run: sudo apt-get update && sudo apt-get install -y strace
+        run: bash infrastructure/scripts/workflows/install-apt-packages.sh --command strace strace
       - name: Collect original-pair synchronization diagnostics
         run: python infrastructure/scripts/benchmarks/CommandRetrySynchronization.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
