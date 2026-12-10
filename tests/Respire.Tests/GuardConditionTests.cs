@@ -186,6 +186,33 @@ public class GuardConditionTests
     }
 
     [Test]
+    public async Task ConditionReadsShareTheCommitTimeout()
+    {
+        await using var server = new RespireFakeServer();
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { CommandTimeout = TimeSpan.FromSeconds(1) });
+        await client.SetAsync("counter", "1");
+        using var slowReads = server.InjectFault("GET", RespireFakeFault.Delay(TimeSpan.FromMilliseconds(400)), occurrences: null);
+
+        await using var transaction = await client.CreateTransactionAsync("output");
+        var pending = transaction.Set("output", "written");
+
+        // Each read finishes within CommandTimeout, but together they exceed the one commit budget.
+        // The last condition fails, so a per-read timeout would return false after the budget expired.
+        await Assert.That(async () => await transaction.CommitAsync(
+            [
+                RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5),
+                RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5),
+                RespireCondition.NumberIs("counter", RespireComparison.LessThan, 5),
+                RespireCondition.NumberIs("counter", RespireComparison.GreaterThan, 5),
+            ]))
+            .Throws<RespireTimeoutException>();
+        await Assert.That(pending.Status).IsNotEqualTo(RespirePendingStatus.Succeeded);
+
+        slowReads.Dispose();
+        await Assert.That(await client.ExistsAsync("output")).IsFalse();
+    }
+
+    [Test]
     public async Task EmptyGuardedCommitStillValidatesWatch()
     {
         await using var server = new RespireFakeServer();

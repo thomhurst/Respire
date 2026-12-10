@@ -405,9 +405,10 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     }
 
     // Watches every guard key, then reads and compares each one. False means a condition did not match.
+    // Every send uses the commit's deadline, so the reads and EXEC share one CommandTimeout budget.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<bool> GuardsMatchAsync(RespireCondition[] guards, CancellationToken cancellationToken)
+    private async ValueTask<bool> GuardsMatchAsync(RespireCondition[] guards, CommandDeadline deadline, CancellationToken cancellationToken)
     {
         try
         {
@@ -418,7 +419,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 keys[index] = _client.Key(guards[index].Key);
             }
 
-            using (await SendGuardAsync("WATCH", new CmdN(Verbs.Watch, keys), cancellationToken).ConfigureAwait(false))
+            using (await SendGuardAsync("WATCH", new CmdN(Verbs.Watch, keys), deadline, cancellationToken).ConfigureAwait(false))
             {
             }
 
@@ -426,8 +427,8 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
                 var guard = guards[index];
                 using var reply = guard.Guard == RespireCondition.GuardKind.Number
-                    ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), cancellationToken).ConfigureAwait(false)
-                    : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), cancellationToken)
+                    ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), deadline, cancellationToken).ConfigureAwait(false)
+                    : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), deadline, cancellationToken)
                         .ConfigureAwait(false);
 
                 if (reply.IsNull || !guard.Matches(reply.AsSpan()))
@@ -454,7 +455,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     {
         try
         {
-            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), CancellationToken.None).ConfigureAwait(false))
+            using (await SendGuardAsync("UNWATCH", new CmdN(Verbs.Unwatch, []), CommandDeadline.None, CancellationToken.None).ConfigureAwait(false))
             {
             }
 
@@ -467,9 +468,11 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         }
     }
 
-    private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CancellationToken cancellationToken)
+    private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CommandDeadline deadline,
+        CancellationToken cancellationToken)
         => _client.SendOnConnectionAsync(operation, _watchConnection!, new ProtocolCommand<CmdN>(command), cancellationToken,
-            sendAsking: WatchRequiresAsking, allowStreamingConnectionReroute: false, pinToConnection: true);
+            sendAsking: WatchRequiresAsking, commandDeadline: deadline, allowStreamingConnectionReroute: false,
+            pinToConnection: true);
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
@@ -527,7 +530,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 return true;
             }
 
-            if (_guards is { } guards && !await GuardsMatchAsync(guards, cancellationToken).ConfigureAwait(false))
+            if (_guards is { } guards && !await GuardsMatchAsync(guards, deadline, cancellationToken).ConfigureAwait(false))
             {
                 foreach (var op in _ops)
                 {
