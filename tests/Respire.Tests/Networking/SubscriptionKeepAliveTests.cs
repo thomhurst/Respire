@@ -66,8 +66,9 @@ public class SubscriptionKeepAliveTests
     [Test]
     public async Task PingWaitingForCapacityDoesNotAbortTheConnection()
     {
-        // With one in-flight slot, a slow SUBSCRIBE reply holds the ring for several intervals.
-        // The PING waits for admission, and its reply deadline starts only once it is sent.
+        // With one in-flight slot, a slow SUBSCRIBE reply holds the ring for longer than an
+        // interval. The PING may wait up to twice the interval for admission, and its reply
+        // deadline starts only once it is sent.
         await using var server = new FakeRespServer(2, Confirmation("subscribe", "news"));
         server.ReplyOverride = (_, command) => command switch
         {
@@ -75,14 +76,14 @@ public class SubscriptionKeepAliveTests
             "SUBSCRIBE slow" => Confirmation("subscribe", "slow"),
             _ => null,
         };
-        server.DelayCommand("SUBSCRIBE slow", 800);
+        server.DelayCommand("SUBSCRIBE slow", 750);
         await using var client = RespireClient.Create(new RespireOptions
         {
             Protocol = RespireProtocol.Resp2,
             Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
             Connections = 1,
             MaxInflightCommands = 1,
-            SubscriptionPingInterval = TimeSpan.FromMilliseconds(200),
+            SubscriptionPingInterval = TimeSpan.FromMilliseconds(500),
         });
         await using var news = await client.SubscribeAsync("news");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -101,6 +102,52 @@ public class SubscriptionKeepAliveTests
         }
 
         await Assert.That(server.ReceivedConnectionIds.Distinct()).Count().IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task UnansweredCommandHoldingTheRingReconnects()
+    {
+        // With one in-flight slot and no command or read deadline, a SUBSCRIBE whose reply never
+        // arrives would keep the PING out of the ring forever. The admission bound ends the
+        // connection so recovery can resubscribe.
+        var suppressed = 0;
+        await using var server = new FakeRespServer(2, Confirmation("subscribe", "news"));
+        server.SuppressReply = command => command == "SUBSCRIBE lost" && Interlocked.CompareExchange(ref suppressed, 1, 0) == 0;
+        server.ReplyOverride = (_, command) => command switch
+        {
+            "PING" => SubscribedPong,
+            "SUBSCRIBE lost" => Confirmation("subscribe", "lost"),
+            _ => null,
+        };
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            MaxInflightCommands = 1,
+            CommandTimeout = null,
+            SubscriptionPingInterval = TimeSpan.FromMilliseconds(100),
+        });
+        await using var news = await client.SubscribeAsync("news");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var lost = client.SubscribeAsync("lost").AsTask();
+
+        while (server.ReceivedCommands.Count(static command => command == "SUBSCRIBE news") < 2)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        var subscribes = SubscribeConnections(server);
+        await Assert.That(subscribes[1]).IsNotEqualTo(subscribes[0]);
+
+        try
+        {
+            await using var _ = await lost.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (Exception)
+        {
+            // The lost SUBSCRIBE may fail with the aborted connection; only recovery matters here.
+        }
     }
 
     [Test]
