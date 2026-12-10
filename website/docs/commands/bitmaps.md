@@ -5,7 +5,8 @@ description: Read and combine bitmap values and store packed integer fields.
 
 # Bitmaps and bit fields
 
-`redis.Bitmaps` is part of the core `Respire` package. Redis stores bitmaps in string values;
+`redis.Bitmaps` is part of the core `Respire` package. Redis stores bitmaps in string values,
+or in native bitmaps on Redis 8.12 servers configured for them;
 bit offsets start at zero. Large offsets can grow the stored string substantially.
 
 ```csharp
@@ -26,6 +27,40 @@ return the first bit past the stored data. For example, an unbounded search on a
 single `0xff` byte returns `8`, while a search bounded to byte 0 returns `null`.
 On a missing key, a clear-bit search returns `0` even if the start is greater than
 zero. A set-bit search on a missing key returns `null`.
+
+## List every matching offset
+
+`PositionsAsync` returns the offsets of all set bits, or all clear bits, in an inclusive
+range. It sends `BITRANGEINTARRAY` and needs Redis 8.12 or later. It reads values stored
+as strings and native bitmaps.
+
+This read is an optional capability. The built-in `Bitmaps` facet implements
+`IRespireBitmapPositionsCommands`; check for it, because a custom decorator of
+`IRespireBitmapCommands` might not:
+
+```csharp
+await using var redis = await RespireClient.ConnectAsync("redis://localhost:6379");
+
+if (redis.Bitmaps is not IRespireBitmapPositionsCommands bitmaps)
+{
+    throw new NotSupportedException("This Bitmaps facet cannot list bit offsets.");
+}
+
+long[] active = await bitmaps.PositionsAsync("{activity}:today", true, 0, -1);
+long[] firstIdle = await bitmaps.PositionsAsync(
+    "{activity}:today", false, 0, 1023, RespireBitIndexUnit.Bit, limit: 10);
+```
+
+- `value` selects set bits (`true`) or clear bits (`false`, the `ZEROS` option).
+- `start` and `end` are byte indexes by default. Pass `RespireBitIndexUnit.Bit` for bit
+  indexes. Negative indexes count from the end of the value.
+- The result holds zero-based bit offsets in ascending order. A missing key returns an empty
+  array.
+- `limit` caps how many offsets Redis finds. With byte indexes, Redis finishes the byte that
+  holds the last match, so the result can hold more offsets than `limit`. Use bit indexes for
+  an exact cap. A limit of `0` returns an empty array.
+- Batch and transaction `Bitmaps` facets implement `IRespireBatchBitmapPositionsCommands`,
+  which queues `Positions`.
 
 ## Combine bitmaps
 

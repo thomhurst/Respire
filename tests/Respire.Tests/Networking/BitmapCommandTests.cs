@@ -125,6 +125,79 @@ public class BitmapCommandTests
     }
 
     [Test]
+    public async Task Positions_WriteOptionalTokensAndParseOffsetsInImmediateBatchAndTransaction()
+    {
+        var offsets = "*3\r\n:1\r\n:5\r\n:17\r\n"u8.ToArray();
+        var empty = "*0\r\n"u8.ToArray();
+        await using var server = new FakeRespServer(
+            offsets, empty, offsets, empty,
+            "+OK\r\n"u8.ToArray(), "+QUEUED\r\n"u8.ToArray(), "+QUEUED\r\n"u8.ToArray(),
+            "*2\r\n*3\r\n:1\r\n:5\r\n:17\r\n*0\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var bitmaps = (IRespireBitmapPositionsCommands)client.Bitmaps;
+
+        await Assert.That(await bitmaps.PositionsAsync("bits", true, 0, -1))
+            .IsEquivalentTo(new long[] { 1, 5, 17 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(await bitmaps.PositionsAsync("bits", false, 2, 9, RespireBitIndexUnit.Bit, 0)).IsEmpty();
+
+        using var batch = client.CreateBatch();
+        var queue = (IRespireBatchBitmapPositionsCommands)batch.Bitmaps;
+        var batchOffsets = queue.Positions("bits", true, -2, -1, RespireBitIndexUnit.Byte, 3);
+        var batchEmpty = queue.Positions("bits", false, 0, 7, RespireBitIndexUnit.Bit, 2);
+        await batch.ExecuteAsync();
+
+        await Assert.That(batchOffsets.Result)
+            .IsEquivalentTo(new long[] { 1, 5, 17 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(batchEmpty.Result).IsEmpty();
+
+        var batchCommands = server.ReceivedCommands.Count;
+
+        await using (var transaction = client.CreateTransaction())
+        {
+            var transactionQueue = (IRespireBatchBitmapPositionsCommands)transaction.Bitmaps;
+            var transactionOffsets = transactionQueue.Positions("bits", true, 0, -1);
+            var transactionEmpty = transactionQueue.Positions("bits", false, 0, 0, limit: 1);
+            await transaction.CommitAsync();
+
+            await Assert.That(transactionOffsets.Result)
+                .IsEquivalentTo(new long[] { 1, 5, 17 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await Assert.That(transactionEmpty.Result).IsEmpty();
+        }
+
+        await AssertCommands(server.ReceivedCommands,
+            "BITRANGEINTARRAY bits 0 -1",
+            "BITRANGEINTARRAY bits 2 9 BIT LIMIT 0 ZEROS",
+            "BITRANGEINTARRAY bits -2 -1 LIMIT 3",
+            "BITRANGEINTARRAY bits 0 7 BIT LIMIT 2 ZEROS",
+            "MULTI",
+            "BITRANGEINTARRAY bits 0 -1",
+            "BITRANGEINTARRAY bits 0 0 LIMIT 1 ZEROS",
+            "EXEC");
+        await Assert.That(batchCommands).IsEqualTo(4);
+    }
+
+    [Test]
+    public async Task Positions_RejectInvalidArgumentsBeforeSending()
+    {
+        await using var server = new FakeRespServer();
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var bitmaps = (IRespireBitmapPositionsCommands)client.Bitmaps;
+        using var batch = client.CreateBatch();
+        var queue = (IRespireBatchBitmapPositionsCommands)batch.Bitmaps;
+
+        await Assert.That(async () => await bitmaps.PositionsAsync("bits", true, 0, -1, limit: -1))
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(async () => await bitmaps.PositionsAsync("bits", true, 0, -1, (RespireBitIndexUnit)42))
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => queue.Positions("bits", true, 0, -1, limit: -1))
+            .Throws<ArgumentOutOfRangeException>();
+        await Assert.That(() => queue.Positions("bits", true, 0, -1, (RespireBitIndexUnit)42))
+            .Throws<ArgumentOutOfRangeException>();
+
+        await Assert.That(server.ReceivedCommands).IsEmpty();
+    }
+
+    [Test]
     public async Task BitmapCommands_RejectInvalidShapesBeforeSending()
     {
         await using var server = new FakeRespServer();
