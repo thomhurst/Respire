@@ -2004,6 +2004,8 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
 
         public IRespireClient WithoutClientCache() => inner.WithoutClientCache();
 
+        public IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy) => inner.WithBacklogPolicy(policy);
+
         public IRespireClient WithKeyPrefix(RespireKey prefix) => inner.WithKeyPrefix(prefix);
 
         public IRespireClient WithPubSubPrefix(string prefix) => inner.WithPubSubPrefix(prefix);

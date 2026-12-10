@@ -445,6 +445,37 @@ public class ReplicaReconnectBacklogTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task FailFastViewDoesNotEnterQueueWhileTheClientQueues(bool hedged)
+    {
+        await using var fixture = await Fixture.CreateAsync(hedged: hedged);
+        var view = (RespireClient)fixture.View.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await Assert.That(async () => await view.GetStringAsync("unsent").AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(fixture.Client.Core.ReadRouter.IsBacklogDraining).IsFalse();
+        await Assert.That(fixture.Replica.ReceivedCommands.Contains("GET unsent")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task QueueViewWaitsForReplicaWhileTheClientFailsFast(bool hedged)
+    {
+        await using var fixture = await Fixture.CreateAsync(policy: RespireBacklogPolicy.FailFast, hedged: hedged);
+        var view = (RespireClient)fixture.View.WithBacklogPolicy(RespireBacklogPolicy.Queue);
+        var pending = view.GetStringAsync("queued").AsTask();
+
+        await fixture.Connecting.Task.WaitAsync(Limit);
+        await Assert.That(pending.IsCompleted).IsFalse();
+
+        fixture.Resume.TrySetResult();
+        await Assert.That(await pending.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(fixture.Primary.ReceivedCommands.Any(command => command.StartsWith("GET ", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task QueuedReadsOwnBorrowedArguments(bool fireAndForget)
     {
         await using var fixture = await Fixture.CreateAsync();
