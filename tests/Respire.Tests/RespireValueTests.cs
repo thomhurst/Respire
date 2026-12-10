@@ -8,6 +8,36 @@ namespace Respire.Tests;
 public class RespireValueTests
 {
     [Test]
+    public async Task AsciiCaseInsensitiveComparisonFoldsOnlyLetters()
+    {
+        foreach (var value in new[] { new RespireValue("load"), new RespireValue("load"u8.ToArray()) })
+        {
+            await Assert.That(value.EqualsAsciiIgnoreCase("LOAD")).IsTrue();
+            await Assert.That(value.EqualsAsciiIgnoreCase("LoaD")).IsTrue();
+            await Assert.That(value.EqualsAsciiIgnoreCase("LOAE")).IsFalse();
+            await Assert.That(value.EqualsAsciiIgnoreCase("LOA")).IsFalse();
+        }
+
+        // '@' and '`' differ only in the case bit, but they are not letters.
+        await Assert.That(new RespireValue("`"u8.ToArray()).EqualsAsciiIgnoreCase("@")).IsFalse();
+        await Assert.That(new RespireValue("@"u8.ToArray()).EqualsAsciiIgnoreCase("`")).IsFalse();
+        await Assert.That(new RespireValue("LOAD"u8.ToArray()).EqualsAsciiIgnoreCase("load")).IsTrue();
+        RespireValue number = 42;
+        await Assert.That(number.EqualsAsciiIgnoreCase("42")).IsFalse();
+    }
+
+    [Test]
+    public async Task GuidAndTimeSpanConvertWithInvariantFormats()
+    {
+        var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e");
+        RespireValue fromGuid = id;
+        RespireValue fromDuration = TimeSpan.FromSeconds(-90.5);
+
+        await Assert.That(fromGuid.ToString()).IsEqualTo("0f8fad5b-d9cb-469f-a165-70867728950e");
+        await Assert.That(fromDuration.ToString()).IsEqualTo("-00:01:30.5000000");
+    }
+
+    [Test]
     [Arguments(0)]
     [Arguments(255)]
     [Arguments(256)]

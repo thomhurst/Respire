@@ -1278,6 +1278,89 @@ public class SearchClientTests
         await Assert.That(client.IsConnected).IsTrue();
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HybridSearchWritesClausesInWireOrder(bool optional)
+    {
+        await using var server = new FakeRespServer(1, FakeRespServer.PongReply)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("FT.HYBRID", StringComparison.Ordinal)
+                ? "-ERR stop after capture\r\n"u8.ToArray()
+                : null,
+        };
+#pragma warning disable RESP010 // This Search wire-format scenario owns its client and scripted RESP replies.
+        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp2));
+#pragma warning restore RESP010
+        var search = new RespireSearchClient(client);
+        var query = new RespireHybridSearchQuery(RespireSearchExpression.FromRaw("title:foo"), "embedding", "ab"u8.ToArray(), 3, Limit: 20);
+
+        if (optional)
+        {
+            query = query with
+            {
+                Skip = 5,
+                VectorFilter = RespireSearchExpression.FromRaw("@kind:{a}"),
+                RrfConstant = 30,
+                RrfWindow = 50,
+                LoadFields = ["title", "@body", "__key", "@__score"],
+                TimeoutMilliseconds = 250,
+            };
+        }
+
+        try
+        {
+            await search.HybridSearchAsync("idx", query);
+        }
+        catch (RespireServerException)
+        {
+        }
+
+        var arguments = server.ReceivedArguments.First(static command => Encoding.UTF8.GetString(command[0]) == "FT.HYBRID")
+            .Select(Encoding.UTF8.GetString).ToArray();
+        string[] expected = optional
+            ?
+            [
+                "FT.HYBRID", "idx", "SEARCH", "title:foo", "VSIM", "@embedding", "$vector", "KNN", "2", "K", "3",
+                "FILTER", "1", "@kind:{a}", "COMBINE", "RRF", "4", "CONSTANT", "30", "WINDOW", "50",
+                "LIMIT", "5", "20", "LOAD", "4", "@__key", "@__score", "@title", "@body",
+                "PARAMS", "2", "vector", "ab", "TIMEOUT", "250",
+            ]
+            :
+            [
+                "FT.HYBRID", "idx", "SEARCH", "title:foo", "VSIM", "@embedding", "$vector", "KNN", "2", "K", "3",
+                "COMBINE", "RRF", "2", "CONSTANT", "60", "LIMIT", "0", "20", "PARAMS", "2", "vector", "ab",
+            ];
+        await Assert.That(arguments).IsEquivalentTo(expected, CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task HybridSearchRejectsOutOfRangeSettingsBeforeSending()
+    {
+        var valid = new RespireHybridSearchQuery(RespireSearchExpression.FromRaw("title:foo"), "embedding", "ab"u8.ToArray(), 1, Limit: 0);
+        RespireHybridSearchQuery[] invalid =
+        [
+            valid with { K = 0 },
+            valid with { Limit = -1 },
+            valid with { Skip = -1 },
+            valid with { RrfConstant = 0 },
+            valid with { RrfWindow = 0 },
+            valid with { TimeoutMilliseconds = 0 },
+        ];
+        await using var server = new FakeRespServer(1, FakeRespServer.PongReply);
+#pragma warning disable RESP010 // This Search validation scenario owns its client.
+        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp2));
+#pragma warning restore RESP010
+        var search = new RespireSearchClient(client);
+
+        foreach (var query in invalid)
+        {
+            await Assert.That(async () => await search.HybridSearchAsync("idx", query)).Throws<ArgumentOutOfRangeException>();
+        }
+
+        await Assert.That(server.ReceivedCommands.Any(static command => command.StartsWith("FT.HYBRID", StringComparison.Ordinal))).IsFalse();
+    }
+
     private static string[] LastArguments(FakeRespServer server)
         => server.ReceivedArguments.Last().Select(Encoding.UTF8.GetString).ToArray();
 

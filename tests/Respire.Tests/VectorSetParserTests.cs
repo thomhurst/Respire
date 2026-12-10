@@ -68,6 +68,16 @@ public class VectorSetParserTests
         var result = VectorSetParser.Info(in info)!;
         info.Dispose();
         await Assert.That(result.Quantization).IsEqualTo("future-quant");
+        var distinct = Parse("%6\r\n+quant-type\r\n+int8\r\n+vector-dim\r\n:3\r\n+size\r\n:5\r\n+hnsw-m\r\n:16\r\n+max-level\r\n:4\r\n+attributes-count\r\n:7\r\n");
+        var mapped = VectorSetParser.Info(in distinct)!;
+        distinct.Dispose();
+        await Assert.That(mapped.Dimensions).IsEqualTo(3);
+        await Assert.That(mapped.Size).IsEqualTo(5);
+        await Assert.That(mapped.Links).IsEqualTo(16);
+        await Assert.That(mapped.MaximumLevel).IsEqualTo(4);
+        await Assert.That(mapped.AttributesCount).IsEqualTo(7);
+        await Assert.That(mapped.ProjectionInputDimensions).IsNull();
+        await Assert.That(mapped.AdditionalFields).IsEmpty();
         await Assert.That(result.ProjectionInputDimensions).IsEqualTo((long?)9);
         await Assert.That(result.AdditionalFields["future"][0].AsString()).IsEqualTo("hi");
         var nullAttribute = Parse("%1\r\n+m\r\n*2\r\n,1\r\n_\r\n");

@@ -25,6 +25,26 @@ public class TypedSearchQueryTests
     }
 
     [Test]
+    public async Task QuotedTermsEscapeBackslashesBeforeQuotes()
+    {
+        await Assert.That(RespireSearchQueryBuilder.Text(@"C:\dir ""x""").Value).IsEqualTo(@"""C:\\dir \""x\""""");
+        await Assert.That(RespireSearchQueryBuilder.Text(@"ends\").Value).IsEqualTo(@"""ends\\""");
+        await Assert.That(RespireSearchQueryBuilder.TextField("title", @"a\""b").Value).IsEqualTo(@"@title:""a\\\""b""");
+    }
+
+    [Test]
+    public async Task NumericRangeFormatsInvariantBoundsAndAllowsEqualBounds()
+    {
+        await Assert.That(RespireSearchQueryBuilder.NumericRange("n", -0.25, 1.5).Value).IsEqualTo("@n:[-0.25 1.5]");
+        await Assert.That(RespireSearchQueryBuilder.NumericRange("n", 1e-7, 1e20, exclusiveMinimum: true).Value).IsEqualTo("@n:[(1E-07 1E20]");
+        await Assert.That(RespireSearchQueryBuilder.NumericRange("n", 2.5, 2.5).Value).IsEqualTo("@n:[2.5 2.5]");
+        await Assert.That(RespireSearchQueryBuilder.NumericRange("n", double.NegativeInfinity, double.PositiveInfinity, exclusiveMaximum: true).Value)
+            .IsEqualTo("@n:[-inf (+inf]");
+        await Assert.That(() => RespireSearchQueryBuilder.NumericRange("n", 2.5, 2.4)).ThrowsExactly<ArgumentOutOfRangeException>();
+        await Assert.That(() => RespireSearchQueryBuilder.NumericRange("n", double.NaN, 1)).ThrowsExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
     public async Task EmptyValuesUseQuotedSyntaxInBuildersAndGeneratedFilters()
     {
         await Assert.That(RespireSearchQueryBuilder.Text("").Value).IsEqualTo("\"\"");
