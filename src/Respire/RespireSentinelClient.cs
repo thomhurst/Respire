@@ -46,7 +46,7 @@ public enum RespireSentinelFailure
 /// <remarks>Uses Sentinel credentials and TLS from RespireOptions. Mutations require AllowAdmin.
 /// Commands affect this node only; configuration is not broadcast to other Sentinels.
 /// Dispose this client independently of any data client. Accepted commands are never replayed.</remarks>
-public sealed class RespireSentinelClient : IAsyncDisposable
+public sealed class RespireSentinelClient : IRespireSentinelClient
 {
     private readonly RespireClient _client;
     private readonly SentinelServerProfile _profile;
@@ -55,11 +55,12 @@ public sealed class RespireSentinelClient : IAsyncDisposable
     private RespireSentinelClient(RespireClient client, SentinelServerProfile profile)
         => (_client, _profile) = (client, profile);
 
-    /// <summary>The Sentinel endpoint selected at connection time.</summary>
+    /// <inheritdoc/>
     public RespireEndpoint Endpoint => _client.Endpoint;
 
     /// <summary>Connects directly to one Sentinel. Does not discover or connect to a data primary.</summary>
-    /// <remarks>When INFO SERVER is denied by ACL, uses legacy command names and disables multi-option CONFIG SET.</remarks>
+    /// <remarks>When INFO SERVER is denied by ACL, uses legacy command names and disables multi-option CONFIG SET.
+    /// The returned client implements <see cref="IRespireSentinelClient"/>; depend on the interface to mock it in tests.</remarks>
     public static async ValueTask<RespireSentinelClient> ConnectAsync(RespireEndpoint endpoint,
         RespireOptions? options = null, CancellationToken cancellationToken = default)
     {
@@ -95,31 +96,31 @@ public sealed class RespireSentinelClient : IAsyncDisposable
         }
     }
 
-    /// <summary>Lists all monitored primaries, retaining every reported state.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelPrimary[]> PrimariesAsync(CancellationToken cancellationToken = default)
         => ReadAsync(_profile.PrimariesCommand, [], SentinelReply.Primaries, cancellationToken);
 
-    /// <summary>Returns the named primary. Unknown names produce the original server error.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelPrimary> PrimaryAsync(string name, CancellationToken cancellationToken = default)
         => ReadAsync(_profile.PrimaryCommand, [Name(name)], SentinelReply.Primary, cancellationToken);
 
-    /// <summary>Returns replicas, including replicas flagged down or disconnected.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelReplica[]> ReplicasAsync(string name, CancellationToken cancellationToken = default)
         => ReadAsync(_profile.ReplicasCommand, [Name(name)], SentinelReply.Replicas, cancellationToken);
 
-    /// <summary>Returns other Sentinels monitoring the named primary.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelPeer[]> SentinelsAsync(string name, CancellationToken cancellationToken = default)
         => ReadAsync("SENTINELS", [Name(name)], SentinelReply.Peers, cancellationToken);
 
-    /// <summary>Checks quorum and majority. Unreachable quorum throws the original server error.</summary>
+    /// <inheritdoc/>
     public ValueTask<string> CheckQuorumAsync(string name, CancellationToken cancellationToken = default)
         => ReadAsync("CKQUORUM", [Name(name)], SentinelReply.Text, cancellationToken);
 
-    /// <summary>Returns the node ID. Redis 6.2+.</summary>
+    /// <inheritdoc/>
     public ValueTask<string> MyIdAsync(CancellationToken cancellationToken = default)
         => ReadAsync("MYID", [], SentinelReply.Text, cancellationToken);
 
-    /// <summary>Returns cached INFO from all primaries and replicas, or only the requested primaries. Redis 3.2+.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelInfo[]> InfoCacheAsync(string[]? names = null, CancellationToken cancellationToken = default)
     {
         RespireValue[] arguments = names is null ? [] : new RespireValue[names.Length];
@@ -132,16 +133,15 @@ public sealed class RespireSentinelClient : IAsyncDisposable
         return ReadAsync("INFO-CACHE", arguments, SentinelReply.InfoCache, cancellationToken);
     }
 
-    /// <summary>Returns pending scripts with owned argument strings.</summary>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelScript[]> PendingScriptsAsync(CancellationToken cancellationToken = default)
         => ReadAsync("PENDING-SCRIPTS", [], SentinelReply.Scripts, cancellationToken);
 
-    /// <summary>Reads global configuration matching a pattern. Redis 6.2+.</summary>
+    /// <inheritdoc/>
     public ValueTask<IReadOnlyDictionary<string, string>> ConfigGetAsync(string pattern, CancellationToken cancellationToken = default)
         => ReadAsync("CONFIG GET", [Name(pattern)], SentinelReply.Fields, cancellationToken);
 
-    /// <summary>Observes down state or requests a leader vote. Use runId="*" for observation only.</summary>
-    /// <remarks>A non-* runId requires AllowAdmin because it can change the election state.</remarks>
+    /// <inheritdoc/>
     public ValueTask<RespireSentinelDownState> IsPrimaryDownByAddressAsync(RespireEndpoint endpoint,
         long currentEpoch = 0, string runId = "*", CancellationToken cancellationToken = default)
     {
@@ -158,23 +158,22 @@ public sealed class RespireSentinelClient : IAsyncDisposable
             [endpoint.Host, endpoint.Port, currentEpoch, runId], SentinelReply.DownState, cancellationToken);
     }
 
-    /// <summary>Forces failover without quorum agreement. Requires AllowAdmin.</summary>
+    /// <inheritdoc/>
     public ValueTask FailoverAsync(string name, CancellationToken cancellationToken = default)
         => MutateAsync("FAILOVER", [Name(name)], cancellationToken);
 
-    /// <summary>Resets matching monitored primaries and returns the number reset. Requires AllowAdmin.</summary>
+    /// <inheritdoc/>
     public ValueTask<long> ResetAsync(string pattern, CancellationToken cancellationToken = default)
     {
         EnsureAdmin();
         return ReadAsync("RESET", [Name(pattern)], SentinelReply.NonnegativeInteger, cancellationToken);
     }
 
-    /// <summary>Sets ordered monitoring options for one primary. Requires AllowAdmin.</summary>
-    /// <remarks>Preserves enumeration order and duplicate options. Use a list or array when order matters.</remarks>
+    /// <inheritdoc/>
     public ValueTask SetAsync(string name, IEnumerable<KeyValuePair<string, string>> options, CancellationToken cancellationToken = default)
         => MutateAsync("SET", [Name(name), .. Options(options)], cancellationToken);
 
-    /// <summary>Sets global configuration. Requires AllowAdmin. Redis 6.2+; multiple pairs require Redis 7.2+ or Valkey 8+.</summary>
+    /// <inheritdoc/>
     public ValueTask ConfigSetAsync(IReadOnlyDictionary<string, string> options, CancellationToken cancellationToken = default)
     {
         EnsureAdmin();
@@ -188,15 +187,15 @@ public sealed class RespireSentinelClient : IAsyncDisposable
         return MutateAsync("CONFIG SET", arguments, cancellationToken);
     }
 
-    /// <summary>Rewrites this Sentinel's configuration file. Requires AllowAdmin.</summary>
+    /// <inheritdoc/>
     public ValueTask FlushConfigAsync(CancellationToken cancellationToken = default)
         => MutateAsync("FLUSHCONFIG", [], cancellationToken);
 
-    /// <summary>Stops monitoring a primary on this node. Requires AllowAdmin.</summary>
+    /// <inheritdoc/>
     public ValueTask RemoveAsync(string name, CancellationToken cancellationToken = default)
         => MutateAsync("REMOVE", [Name(name)], cancellationToken);
 
-    /// <summary>Starts monitoring a primary on this node. Requires AllowAdmin.</summary>
+    /// <inheritdoc/>
     public ValueTask MonitorAsync(string name, RespireEndpoint endpoint, int quorum, CancellationToken cancellationToken = default)
     {
         ValidateEndpoint(endpoint);
@@ -204,7 +203,7 @@ public sealed class RespireSentinelClient : IAsyncDisposable
         return MutateAsync("MONITOR", [Name(name), endpoint.Host, endpoint.Port, quorum], cancellationToken);
     }
 
-    /// <summary>Configures crash simulation; None clears it. Requires AllowAdmin. Redis 3.2+.</summary>
+    /// <inheritdoc/>
     public async ValueTask SimulateFailureAsync(RespireSentinelFailure failure, CancellationToken cancellationToken = default)
     {
         if ((failure & ~(RespireSentinelFailure.CrashAfterElection | RespireSentinelFailure.CrashAfterPromotion)) != 0)

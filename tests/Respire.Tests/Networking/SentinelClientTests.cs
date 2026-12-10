@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text;
 using Respire.Internal;
 using Respire.Protocol;
@@ -299,5 +300,51 @@ public class SentinelClientTests
         await client.DisposeAsync();
         await Assert.That(fields["announce-ip"]).IsEqualTo("127.0.0.1");
         await Assert.That(fields["announce-port"]).IsEqualTo("26379");
+    }
+
+    [Test]
+    public async Task InterfaceExposesEveryPublicInstanceMember()
+    {
+        var implemented = typeof(RespireSentinelClient).GetInterfaceMap(typeof(IRespireSentinelClient)).TargetMethods
+            .Concat(typeof(RespireSentinelClient).GetInterfaceMap(typeof(IAsyncDisposable)).TargetMethods)
+            .ToHashSet();
+        var missing = typeof(RespireSentinelClient)
+            .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly)
+            .Where(method => !implemented.Contains(method))
+            .Select(method => method.Name)
+            .ToArray();
+        await Assert.That(missing).IsEmpty();
+    }
+
+    [Test]
+    public async Task ConnectedClientServesCallersThatDependOnTheInterface()
+    {
+        await using var server = new FakeRespServer(Bulk("redis_version:7.2.0"))
+        {
+            ReplyOverride = (_, command) => command == "SENTINEL MYID" ? Bulk("node-1") : null,
+        };
+        await using IRespireSentinelClient client = await RespireSentinelClient.ConnectAsync(new("127.0.0.1", server.Port));
+        await Assert.That(await ReadIdAsync(client)).IsEqualTo("node-1");
+        await Assert.That(client.Endpoint).IsEqualTo(new RespireEndpoint("127.0.0.1", server.Port));
+    }
+
+    [Test]
+    public async Task InterfaceCanBeReplacedByATestDouble()
+    {
+        var fake = DispatchProxy.Create<IRespireSentinelClient, MyIdProxy>();
+        await Assert.That(await ReadIdAsync(fake)).IsEqualTo("fake-node");
+    }
+
+    /// <summary>Stands in for application code that receives the Sentinel client by interface.</summary>
+    private static async Task<string> ReadIdAsync(IRespireSentinelClient client) => await client.MyIdAsync();
+
+    /// <summary>Answers MYID without a server, as a mocking library would.</summary>
+    public class MyIdProxy : DispatchProxy
+    {
+        /// <inheritdoc/>
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => targetMethod?.Name == nameof(IRespireSentinelClient.MyIdAsync)
+                ? new ValueTask<string>("fake-node")
+                : throw new NotSupportedException(targetMethod?.Name);
     }
 }
