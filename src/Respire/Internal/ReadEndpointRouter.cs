@@ -1025,6 +1025,17 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         CleanupTasks.Rethrow(failures);
     }
 
+    private int _unverifiedReplicaWarned;
+
+    /// <summary>Logs, once per client, that a replica was accepted without confirming its role.</summary>
+    private void WarnUnverifiedReplica(RespireEndpoint endpoint)
+    {
+        if (Interlocked.Exchange(ref _unverifiedReplicaWarned, 1) == 0)
+        {
+            core.Logger?.ReadReplicaRoleUnverified(endpoint);
+        }
+    }
+
     internal readonly record struct Selection(
         RespireConnection Connection, Entry? Replica, RespireConnectionMultiplexer? Primary);
 
@@ -1089,6 +1100,90 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
         internal void MarkFailed() => _health.MarkFailed();
 
+        /// <summary>
+        /// Confirms that <paramref name="connection"/> reached a replica and records the result.
+        /// <c>ROLE</c> is the evidence. When the credentials may not run <c>ROLE</c> (ACL
+        /// <c>NOPERM</c>, or the command is renamed or unknown), the <c>role:</c> and
+        /// <c>master_link_status:</c> fields of <c>INFO replication</c> are used instead. When
+        /// <c>INFO</c> is denied as well, or its reply has no <c>role:</c> line, the configured or
+        /// Sentinel-reported replica is trusted and a warning is logged once per client.
+        /// Throws when the node reports another role or answers with any other error.
+        /// </summary>
+        private async ValueTask ValidateReplicaAsync(RespireConnection connection, bool pinToConnection,
+            CancellationToken cancellationToken)
+        {
+            var checkedAt = Stopwatch.GetTimestamp();
+
+            using (var role = await connection.SendAsync(new Cmd(Verbs.Role), cancellationToken,
+                pinToConnection: pinToConnection).ConfigureAwait(false))
+            {
+                if (!role.IsError)
+                {
+                    if (!_health.Record(connection, checkedAt, in role))
+                    {
+                        throw NotReplica(connection, null, null);
+                    }
+
+                    return;
+                }
+
+                var error = role.GetErrorMessage();
+
+                if (!ReplicationInfo.IsCommandUnavailable(error))
+                {
+                    _health.Record(connection, checkedAt, isReplica: false, linkUp: false);
+                    throw NotReplica(connection, error, "ROLE");
+                }
+            }
+
+            using var info = await connection.SendAsync(new Cmd1(Verbs.Info, "replication"), cancellationToken,
+                pinToConnection: pinToConnection).ConfigureAwait(false);
+
+            if (info.IsError)
+            {
+                var error = info.GetErrorMessage();
+
+                if (!ReplicationInfo.IsCommandUnavailable(error))
+                {
+                    _health.Record(connection, checkedAt, isReplica: false, linkUp: false);
+                    throw NotReplica(connection, error, "INFO replication");
+                }
+
+                TrustUnverified(connection, checkedAt);
+                return;
+            }
+
+            switch (ReplicationInfo.ReadField(in info, "role"))
+            {
+                case null:
+                    TrustUnverified(connection, checkedAt);
+                    return;
+                case "slave" or "replica":
+                    // A missing link field is unknown, not down; only an explicit state demotes the replica.
+                    var link = ReplicationInfo.ReadField(in info, "master_link_status");
+                    _health.Record(connection, checkedAt, isReplica: true, linkUp: link is null or "up");
+                    return;
+                default:
+                    _health.Record(connection, checkedAt, isReplica: false, linkUp: false);
+                    throw NotReplica(connection, null, null);
+            }
+        }
+
+        private void TrustUnverified(RespireConnection connection, long checkedAt)
+        {
+            _health.Record(connection, checkedAt, isReplica: true, linkUp: true);
+            router.WarnUnverifiedReplica(endpoint);
+        }
+
+        private RespireConnectionException NotReplica(RespireConnection connection, string? error, string? command)
+        {
+            var message = $"Configured read endpoint {endpoint} did not report a replica ROLE.";
+            RespireEndpoint reached = new(connection.Host, connection.Port);
+            return error is not null
+                ? new RespireConnectionException(message, new RespireServerException(error, command!) { Endpoint = reached }) { Endpoint = reached }
+                : new RespireConnectionException(message) { Endpoint = reached };
+        }
+
         internal async ValueTask<(DedicatedConnectionPool Pool, RespireConnection Connection)> RentDedicatedConnectionAsync(
             CancellationToken cancellationToken, string? preferredZone = null)
         {
@@ -1119,17 +1214,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
                 if (_health.Check(connection, router.RoleRevalidationInterval) != ReplicaValidation.Fresh)
                 {
-                    var checkedAt = Stopwatch.GetTimestamp();
-                    using var role = await connection.SendAsync(new Cmd(Verbs.Role), cancellationToken).ConfigureAwait(false);
-
-                    if (!_health.Record(connection, checkedAt, in role))
-                    {
-                        var message = $"Configured read endpoint {endpoint} did not report a replica ROLE.";
-                        throw role.IsError ? new RespireConnectionException(message,
-                            new RespireServerException(role.GetErrorMessage(), "ROLE") { Endpoint = new(connection.Host, connection.Port) })
-                        { Endpoint = new(connection.Host, connection.Port) }
-                            : new RespireConnectionException(message) { Endpoint = new(connection.Host, connection.Port) };
-                    }
+                    await ValidateReplicaAsync(connection, pinToConnection: false, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (_closed || !router.IsCurrent(this))
@@ -1330,21 +1415,9 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
                 using (reservation)
                 {
-                    var checkedAt = Stopwatch.GetTimestamp();
                     // The reservation belongs to this physical socket. A MOVING handoff
                     // must reject validation here, not reroute ROLE onto an unreserved socket.
-                    using var role = await selected.SendAsync(new Cmd(Verbs.Role), linked.Token,
-                        pinToConnection: true).ConfigureAwait(false);
-
-                    if (!_health.Record(selected, checkedAt, in role))
-                    {
-                        throw role.IsError
-                            ? new RespireConnectionException($"Configured read endpoint {endpoint} did not report a replica ROLE.",
-                                new RespireServerException(role.GetErrorMessage(), "ROLE") { Endpoint = new(selected.Host, selected.Port) })
-                            { Endpoint = new(selected.Host, selected.Port) }
-                            : new RespireConnectionException($"Configured read endpoint {endpoint} did not report a replica ROLE.")
-                            { Endpoint = new(selected.Host, selected.Port) };
-                    }
+                    await ValidateReplicaAsync(selected, pinToConnection: true, linked.Token).ConfigureAwait(false);
 
                     return selected;
                 }

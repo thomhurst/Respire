@@ -1119,6 +1119,8 @@ var options = new RespireOptions
 
 Replicas must report `ROLE` replica. Replicas with a `connected` link beat syncing ones; unlinked replicas are used only when no linked one exists, subject to `replica-serve-stale-data`.
 
+Respire checks `ROLE` first. If the data credentials may not run `ROLE` (`NOPERM`, or the command is renamed), Respire reads the `role:` and `master_link_status:` fields of `INFO replication` instead. If `INFO` is denied as well, or its reply has no `role:` field, Respire trusts the configured or Sentinel-reported replica, treats its link as up, and logs `ReadReplicaRoleUnverified` once. Such a replica keeps serving reads after it is promoted, until it is removed from `ReplicaEndpoints` or Sentinel stops reporting it. Grant `ROLE` (or `INFO`) to the data credentials, for example `+role +info`.
+
 `ReplicaRefreshInterval` (default 1 s) bounds staleness:
 
 - A promoted node can serve reads for one interval (two under heavy load).

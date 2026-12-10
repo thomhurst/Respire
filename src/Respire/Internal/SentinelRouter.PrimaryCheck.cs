@@ -1,6 +1,5 @@
 using Respire.Commands;
 using Respire.Networking;
-using Respire.Protocol;
 
 namespace Respire.Internal;
 
@@ -35,7 +34,7 @@ internal sealed partial class SentinelRouter
 
             var error = role.GetErrorMessage();
 
-            if (!IsCommandUnavailable(error))
+            if (!ReplicationInfo.IsCommandUnavailable(error))
             {
                 return (PrimaryEvidence.NotPrimary, error, "ROLE");
             }
@@ -46,10 +45,10 @@ internal sealed partial class SentinelRouter
         if (info.IsError)
         {
             var error = info.GetErrorMessage();
-            return IsCommandUnavailable(error) ? (PrimaryEvidence.Unverified, null, null) : (PrimaryEvidence.NotPrimary, error, "INFO replication");
+            return ReplicationInfo.IsCommandUnavailable(error) ? (PrimaryEvidence.Unverified, null, null) : (PrimaryEvidence.NotPrimary, error, "INFO replication");
         }
 
-        return ReplicationRole(in info) switch
+        return ReplicationInfo.ReadField(in info, "role") switch
         {
             "master" => (PrimaryEvidence.Primary, null, null),
             null => (PrimaryEvidence.Unverified, null, null),
@@ -64,27 +63,5 @@ internal sealed partial class SentinelRouter
         {
             SafeLog(endpoint, static (logger, endpoint) => logger.SentinelPrimaryRoleUnverified(endpoint));
         }
-    }
-
-    private static bool IsCommandUnavailable(string error)
-        => error.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase)
-            || error.StartsWith("ERR unknown command", StringComparison.OrdinalIgnoreCase);
-
-    private static string? ReplicationRole(in RespValue info)
-    {
-        if (info.Type is not (RespireDataType.BulkString or RespireDataType.SimpleString or RespireDataType.VerbatimString))
-        {
-            return null;
-        }
-
-        foreach (var line in info.AsString().Split('\n'))
-        {
-            if (line.StartsWith("role:", StringComparison.Ordinal))
-            {
-                return line[5..].Trim();
-            }
-        }
-
-        return null;
     }
 }
