@@ -97,6 +97,43 @@ RespireTracing.Configure(new RespireTracingOptions
   `Respire.Streaming` source are unaffected. It does not remove the listener-dependent
   dispatch overhead; detach trace listeners when tracing is completely disabled.
 
+### Span enrichment
+
+Use `Enrich` to add your own tags to command spans, such as a tenant or a request category:
+
+```csharp
+RespireTracing.Configure(new RespireTracingOptions
+{
+    Enrich = static (activity, command) =>
+    {
+        activity.SetTag("app.tenant", activity.GetBaggageItem("tenant"));
+
+        if (command is "GET" or "MGET")
+        {
+            activity.SetTag("app.cache.layer", "redis");
+        }
+    },
+});
+```
+
+The callback receives the span and the command name. It runs on the calling code's execution
+context, so ambient values such as `AsyncLocal<T>` and the parent `Activity` are available.
+
+- Respire never passes keys or values to the callback. Derive tags from your own context.
+- The callback runs once per span, when the span starts and after Respire sets its own
+  attributes. Tags you add are not visible to samplers.
+- It runs only when a listener records the span. Unsampled, filtered and propagation-only
+  spans skip it, and with no listener there is no cost.
+- For single commands the name matches what `CommandFilter` receives. For a pipeline or
+  transaction it is the span name, for example `PIPELINE` or `MULTI GET`, and the callback
+  runs once for the whole batch.
+- The callback must be fast, nonblocking and thread-safe, and must not stop or dispose the
+  span. An exception is ignored; it does not affect the span, the command or metrics.
+- `Enrich` and `CommandFilter` are configured together. `Configure` replaces both, so pass
+  both when you use both.
+- Enrichment covers the same command spans as filtering. Maintenance notification spans and
+  the `Respire.Streaming` source are not enriched.
+
 ### Cancelled commands
 
 When your cancellation token cancels a command that was already handed to a connection,

@@ -194,6 +194,94 @@ public class TraceSelectionTests
         await Assert.That(capture.Durations).IsEqualTo(0);
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EnrichAddsTagsToCommandSpanWithoutChangingExecution(bool throws)
+    {
+        var tenant = new AsyncLocal<string?> { Value = "tenant-a" };
+        var names = new List<string>();
+        using var configuration = new Configuration(null, (activity, name) =>
+        {
+            names.Add(name);
+            activity.SetTag("app.tenant", tenant.Value);
+
+            if (throws)
+            {
+                throw new InvalidOperationException();
+            }
+        });
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        using var capture = new Capture();
+        await client.PingAsync();
+        await Assert.That(server.ReceivedCommands).Contains("PING");
+        await Assert.That(names.SequenceEqual(["PING"])).IsTrue();
+        var activity = capture.Activities.Single();
+        await Assert.That(activity.GetTagItem("app.tenant")).IsEqualTo("tenant-a");
+        await Assert.That(activity.GetTagItem("db.operation.name")).IsEqualTo("PING");
+        await Assert.That(activity.Status).IsEqualTo(ActivityStatusCode.Unset);
+        await Assert.That(capture.Durations).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task EnrichReceivesCommandAndBatchNamesOncePerSpan()
+    {
+        var names = new List<string>();
+        using var configuration = new Configuration(null, (activity, name) =>
+        {
+            names.Add(name);
+            activity.SetTag("app.enriched", true);
+        });
+        using var capture = new Capture();
+        Emit("CLIENT LIST");
+        RespireTelemetry.StartOperation("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest")
+            .Complete("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest");
+        Batch("PIPELINE", ["GET", "SET"]);
+        Batch("MULTI", ["GET", "GET"], endpoint: true);
+        await Assert.That(names.SequenceEqual(["CLIENT LIST", "EVALSHA", "PIPELINE", "MULTI GET"])).IsTrue();
+        await Assert.That(capture.Activities.Count).IsEqualTo(4);
+        await Assert.That(capture.Activities.All(activity => activity.GetTagItem("app.enriched") is true)).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichSkipsUnrecordedFilteredAndUnheardSpans()
+    {
+        var calls = 0;
+        using var configuration = new Configuration(static name => name != "SET", (_, _) => calls++);
+        Emit("GET");
+        await Assert.That(calls).IsEqualTo(0);
+
+        using (var propagation = new Capture(ActivitySamplingResult.PropagationData))
+        {
+            Emit("GET");
+            await Assert.That(propagation.Activities.Count).IsEqualTo(1);
+        }
+
+        await Assert.That(calls).IsEqualTo(0);
+
+        using var capture = new Capture();
+        Emit("SET");
+        Emit("GET");
+        await Assert.That(calls).IsEqualTo(1);
+        await Assert.That(capture.Activities.Single().DisplayName).IsEqualTo("GET");
+    }
+
+    [Test]
+    public async Task ConfigurationCopiesFilterAndEnrichTogether()
+    {
+        Func<string, bool> filter = static _ => true;
+        Action<Activity, string> enrich = static (_, _) =>
+        {
+        };
+        using var configuration = new Configuration(filter, enrich);
+        var copy = RespireTracing.Configuration;
+        await Assert.That(copy.CommandFilter).IsSameReferenceAs(filter);
+        await Assert.That(copy.Enrich).IsSameReferenceAs(enrich);
+        RespireTracing.Configure(new() { CommandFilter = filter });
+        await Assert.That(RespireTracing.Configuration.Enrich).IsNull();
+    }
+
     private static void Emit(string name, Exception? error = null)
         => RespireTelemetry.StartOperation(name, "localhost", 6379, 0).Complete(name, "localhost", 6379, 0, error: error);
 
@@ -211,9 +299,9 @@ public class TraceSelectionTests
         private readonly RespireTracingOptions _tracing = RespireTracing.Configuration;
         private readonly RespireMetricsOptions _metrics = RespireMetrics.Configuration;
 
-        public Configuration(Func<string, bool>? filter)
+        public Configuration(Func<string, bool>? filter, Action<Activity, string>? enrich = null)
         {
-            RespireTracing.Configure(new() { CommandFilter = filter });
+            RespireTracing.Configure(new() { CommandFilter = filter, Enrich = enrich });
             RespireMetrics.Configure(new() { Groups = RespireMetricGroups.Command });
         }
 
@@ -236,7 +324,7 @@ public class TraceSelectionTests
         public int SampleCalls;
         public int Durations;
 
-        public Capture()
+        public Capture(ActivitySamplingResult sampling = ActivitySamplingResult.AllDataAndRecorded)
         {
             _activities = new ActivityListener
             {
@@ -244,7 +332,7 @@ public class TraceSelectionTests
                 Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
                 {
                     SampleCalls++;
-                    return ActivitySamplingResult.AllDataAndRecorded;
+                    return sampling;
                 },
                 ActivityStopped = activity => Activities.Add(activity),
             };
