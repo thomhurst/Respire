@@ -243,6 +243,7 @@ public class HandshakeTests
             ClientName = "wire-test",
             Database = 1,
             LibraryName = "Respire(se-compat)",
+            LibraryVersion = "2.1.0-wrapper",
         };
         await using var connection = await RespireConnection.ConnectAsync(
             "127.0.0.1", server.Port, options.ToConnectionOptions(), cancellationToken: timeout.Token);
@@ -252,7 +253,7 @@ public class HandshakeTests
         await Assert.That(server.ReceivedCommands[0]).IsEqualTo(protocol == RespireProtocol.Resp2 ? "AUTH secret" : "HELLO 3 AUTH default secret");
         await Assert.That(server.ReceivedCommands[1]).IsEqualTo("CLIENT SETNAME wire-test");
         await Assert.That(server.ReceivedCommands[2]).IsEqualTo("CLIENT SETINFO LIB-NAME Respire(se-compat)");
-        await Assert.That(server.ReceivedCommands[3]).IsEqualTo($"CLIENT SETINFO LIB-VER {RespireConnection.LibraryVersion}");
+        await Assert.That(server.ReceivedCommands[3]).IsEqualTo("CLIENT SETINFO LIB-VER 2.1.0-wrapper");
         await Assert.That(server.ReceivedCommands[4]).IsEqualTo("SELECT 1");
         await Assert.That(pong.AsString()).IsEqualTo("PONG");
     }

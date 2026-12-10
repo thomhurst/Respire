@@ -33,6 +33,28 @@ public class RespireOptionsTests
     }
 
     [Test]
+    public async Task LibraryVersion_DefaultsToPackageVersionAndForwardsOverride()
+    {
+        var options = ValidOptions();
+        await Assert.That(options.LibraryVersion).IsNull();
+        await Assert.That(options.ToConnectionOptions().LibraryVersion).IsNull();
+        await Assert.That((options with { LibraryVersion = "1.2.3-wrapper" }).ToConnectionOptions().LibraryVersion).IsEqualTo("1.2.3-wrapper");
+        await Assert.That((options with { LibraryVersion = "!1.0~" }).ValidateAndSnapshot().LibraryVersion).IsEqualTo("!1.0~");
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("1.0 beta")]
+    [Arguments("1.0\r\n")]
+    [Arguments("1.0é")]
+    [Arguments("1.0\u007f")]
+    public async Task LibraryVersion_RejectsInvalidTokens(string version)
+    {
+        await Assert.That(() => (ValidOptions() with { LibraryVersion = version }).ValidateAndSnapshot())
+            .ThrowsExactly<RespireConfigurationException>();
+    }
+
+    [Test]
     public async Task LibraryName_AcceptsPrintableAsciiBoundaries()
     {
         var options = ValidOptions() with { LibraryName = "!Respire(wrapper)~" };

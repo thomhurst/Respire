@@ -52,6 +52,7 @@ internal static class RespireConfiguration
         SentinelTlsOptions = Tls(section.GetSection("SentinelTlsOptions"), options.SentinelTlsOptions),
         ClientName = section.GetValue("ClientName", options.ClientName),
         LibraryName = OptionalString(section, "LibraryName", options.LibraryName),
+        LibraryVersion = OptionalString(section, "LibraryVersion", options.LibraryVersion),
         Database = section.GetValue("Database", options.Database),
         KeyPrefix = section["KeyPrefix"] is { } prefix ? (RespireKey)prefix : options.KeyPrefix,
         PubSubPrefix = section["PubSubPrefix"] is { } pubSubPrefix ? (RespireKey)pubSubPrefix : options.PubSubPrefix,

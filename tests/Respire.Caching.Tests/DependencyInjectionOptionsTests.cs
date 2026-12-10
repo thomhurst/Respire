@@ -246,6 +246,7 @@ public class DependencyInjectionOptionsTests
             ["SentinelTlsOptions:TargetHost"] = "sentinel",
             ["ClientName"] = "test",
             ["LibraryName"] = "configured-library",
+            ["LibraryVersion"] = "configured-version",
             ["Database"] = "2",
             ["AllowAdmin"] = "true",
             ["Protocol"] = "Resp3",
@@ -366,6 +367,28 @@ public class DependencyInjectionOptionsTests
         var options = RespireConfiguration.Apply(Section(values), new RespireOptions { LibraryName = initialValue });
 
         await Assert.That(options.LibraryName).IsEqualTo(expectedValue);
+    }
+
+    [Test]
+    [Arguments(false, null, "1.0.0-wrapper", "1.0.0-wrapper")]
+    [Arguments(false, null, null, null)]
+    [Arguments(true, "2.1.0-wrapper", "1.0.0-wrapper", "2.1.0-wrapper")]
+    [Arguments(true, "2.1.0-wrapper", null, "2.1.0-wrapper")]
+    [Arguments(true, "", "1.0.0-wrapper", null)]
+    [Arguments(true, null, "1.0.0-wrapper", null)]
+    public async Task Configuration_LibraryVersion_PreservesAbsentValuesAndResetsToPackageVersion(
+        bool configured, string? value, string? initialValue, string? expectedValue)
+    {
+        var values = new Dictionary<string, string?>();
+
+        if (configured)
+        {
+            values["LibraryVersion"] = value;
+        }
+
+        var options = RespireConfiguration.Apply(Section(values), new RespireOptions { LibraryVersion = initialValue });
+
+        await Assert.That(options.LibraryVersion).IsEqualTo(expectedValue);
     }
 
     [Test]
@@ -696,6 +719,7 @@ public class DependencyInjectionOptionsTests
               "CircuitBreaker": { "OpenDuration": "00:00:20" },
               "StreamProducerId": "worker-1",
               "LibraryName": null,
+              "LibraryVersion": null,
               "NodeAddressMap": "redis.internal:6379=localhost:7001",
               "UseMappedHostForTls": true
             } }
@@ -711,6 +735,7 @@ public class DependencyInjectionOptionsTests
         await Assert.That(options.CircuitBreaker!.OpenDuration).IsEqualTo(TimeSpan.FromSeconds(20));
         await Assert.That(options.StreamProducerId).IsEqualTo("worker-1");
         await Assert.That(options.LibraryName).IsNull();
+        await Assert.That(options.LibraryVersion).IsNull();
         await Assert.That(options.NodeAddressMap![new("REDIS.INTERNAL", 6379)]).IsEqualTo(new RespireEndpoint("localhost", 7001));
         await Assert.That(options.UseMappedHostForTls).IsTrue();
     }

@@ -32,9 +32,12 @@ public class LibraryInfoHandshakeIntegrationTests(VersionedServerFixture servers
             row.Attributes["lib-ver"].Should().Be(expectedVersion);
         }
 
-        await using var wrapper = await RespireClient.ConnectAsync(options with { Connections = 1, LibraryName = "Respire(wrapper)" });
+        await using var wrapper = await RespireClient.ConnectAsync(
+            options with { Connections = 1, LibraryName = "Respire(wrapper)", LibraryVersion = "4.5.6-wrapper" });
         var connection = await wrapper.Server.GetClientConnectionAsync();
-        (await connection.InfoAsync()).Attributes["lib-name"].Should().Be("Respire(wrapper)");
+        var wrapperInfo = await connection.InfoAsync();
+        wrapperInfo.Attributes["lib-name"].Should().Be("Respire(wrapper)");
+        wrapperInfo.Attributes["lib-ver"].Should().Be("4.5.6-wrapper");
 
         await using var disabled = await RespireClient.ConnectAsync(options with { Connections = 1, LibraryName = null });
         var disabledConnection = await disabled.Server.GetClientConnectionAsync();
