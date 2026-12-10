@@ -170,7 +170,7 @@ public class ServerNodeCommandTests
         await using var connection = await pool.RentAsync(CancellationToken.None);
 
         // An unset watchdog follows the longer per-call budget; an explicit one is kept.
-        await Assert.That(connection.ResponseTimeout)
+        await Assert.That(connection.InspectForTests().ResponseTimeout)
             .IsEqualTo(explicitWatchdog ? TimeSpan.FromSeconds(7) : TimeSpan.FromMinutes(15));
     }
 

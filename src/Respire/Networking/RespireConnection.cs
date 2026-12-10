@@ -210,9 +210,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     internal long MovingPublicationGeneration;
     internal long LastQueuedMovingSequence = long.MinValue;
 
-    // Test seam: the receive watchdog budget this connection enforces.
-    internal TimeSpan? ResponseTimeout => _responseTimeout;
-
     public string Host
     {
         get;
