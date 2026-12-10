@@ -4931,6 +4931,8 @@ public class ClusterTests
             $"*2\r\n" +
             $"*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{firstNode.Port}\r\n" +
             $"*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{secondNode.Port}\r\n");
+        firstNode.ClusterSlotsReply = topology;
+        secondNode.ClusterSlotsReply = topology;
         await using var seed = new FakeRespServer(topology);
 #pragma warning disable RESP010 // Test-owned client isolates slot routes, replica selection, and scripted topology changes for this scenario.
         await using var client = await RespireClient.ConnectAsync(new RespireOptions
@@ -4938,7 +4940,6 @@ public class ClusterTests
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
-            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
             AllowAdmin = true,
         });
 #pragma warning restore RESP010
@@ -4969,14 +4970,15 @@ public class ClusterTests
             $"*2\r\n" +
             $"*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{firstNode.Port}\r\n" +
             $"*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{secondNode.Port}\r\n");
-        await using var seed = new FakeRespServer(topology, topology, topology, topology, topology);
+        firstNode.ClusterSlotsReply = topology;
+        secondNode.ClusterSlotsReply = topology;
+        await using var seed = new FakeRespServer(topology);
 #pragma warning disable RESP010 // Test-owned client isolates slot routes, replica selection, and scripted topology changes for this scenario.
         await using var client = await RespireClient.ConnectAsync(new RespireOptions
         {
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
-            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
         });
 #pragma warning restore RESP010
 
@@ -5048,14 +5050,15 @@ public class ClusterTests
             $"*2\r\n" +
             $"*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{firstNode.Port}\r\n" +
             $"*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{secondNode.Port}\r\n");
-        await using var seed = new FakeRespServer(topology, topology, topology, topology, topology);
+        firstNode.ClusterSlotsReply = topology;
+        secondNode.ClusterSlotsReply = topology;
+        await using var seed = new FakeRespServer(topology);
 #pragma warning disable RESP010 // Test-owned client isolates slot routes, replica selection, and scripted topology changes for this scenario.
         await using var client = await RespireClient.ConnectAsync(new RespireOptions
         {
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
             Endpoints = { new RespireEndpoint("127.0.0.1", seed.Port) },
-            RetainClusterSeedTransports = true, // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
         });
 #pragma warning restore RESP010
 

@@ -716,14 +716,6 @@ public sealed record RespireOptions
         get; init;
     } = TimeProvider.System;
 
-    // Test seam: keeps configured Cluster seed transports open after discovery publishes slot owners.
-    // Fake-server fixtures that script every topology reply on the seed connection set it, because
-    // they model the seed as the topology source. Production closes a seed that is not a published node.
-    internal bool RetainClusterSeedTransports
-    {
-        get; init;
-    }
-
     // Test seam: advances READONLY recovery phases independently of socket setup.
     internal TimeProvider ClusterRecoveryClock
     {

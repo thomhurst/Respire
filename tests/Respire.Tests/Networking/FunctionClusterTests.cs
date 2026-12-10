@@ -17,11 +17,12 @@ public class FunctionClusterTests
         byte[][] responses = ["$6\r\nsample\r\n"u8.ToArray(), FakeRespServer.OkReply, FakeRespServer.OkReply, FakeRespServer.OkReply];
         await using var first = new FakeRespServer(responses);
         await using var second = new FakeRespServer(responses);
-        await using var seed = new FakeRespServer(Topology(first.Port, second.Port));
+        var topology = Topology(first.Port, second.Port);
+        first.ClusterSlotsReply = topology;
+        second.ClusterSlotsReply = topology;
+        await using var seed = new FakeRespServer(topology);
 #pragma warning disable RESP010 // This function scenario owns its client, scripted cluster topology, and library propagation state.
-        // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
-        await using var client = await RespireClient.ConnectAsync(
-            Options(seed.Port) with { RetainClusterSeedTransports = true });
+        await using var client = await RespireClient.ConnectAsync(Options(seed.Port));
 #pragma warning restore RESP010
         await Assert.That(await client.Functions.LoadAsync("source", true)).IsEqualTo("sample");
         await client.Functions.DeleteAsync("sample");
