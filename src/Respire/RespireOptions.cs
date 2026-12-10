@@ -217,6 +217,12 @@ public sealed record RespireOptions
 
     private static readonly TimeSpan DefaultCommandTimeout = TimeSpan.FromSeconds(10);
 
+    private static readonly TimeSpan MinimumDefaultConnectionIdleReadTimeout = TimeSpan.FromSeconds(30);
+
+    private const int DefaultConnectionIdleReadTimeoutMultiplier = 3;
+
+    private static readonly long MaximumScaledCommandTimeoutTicks = TimeSpan.FromDays(1).Ticks;
+
     /// <summary>Optionally opens a connected duplex stream for each physical connection, before TLS and Redis setup.</summary>
     /// <remarks>
     /// Receives the destination endpoint and the combined caller/connect-timeout token. Calls may run concurrently
@@ -253,6 +259,7 @@ public sealed record RespireOptions
     private bool _useCluster;
     private string? _sentinelPrimaryName;
     private TimeSpan? _connectionIdleReadTimeout;
+    private bool _connectionIdleReadTimeoutSet;
 
     /// <summary>
     /// Cluster seed nodes or Sentinel discovery endpoints. Standalone mode requires exactly one
@@ -696,14 +703,42 @@ public sealed record RespireOptions
 
     /// <summary>
     /// Aborts a connection when commands are awaiting replies and no bytes arrive within this
-    /// period. Null (default) disables the receive watchdog.
+    /// period, so a half-open or silently dropped connection reconnects instead of timing out
+    /// every command. When not set, defaults to three times <see cref="CommandTimeout"/>, and at
+    /// least 30 seconds; with <see cref="CommandTimeout"/> disabled, the default is disabled too.
+    /// Set null to disable the receive watchdog.
     /// Also supplies the gathered-write stall bound when <see cref="GatheredWriteStallTimeout"/>
     /// is null, preserving the combined watchdog behavior for existing callers.
     /// </summary>
+    /// <remarks>
+    /// Intentionally blocking commands (BLPOP-style waits) and paused stream consumers do not
+    /// trip the watchdog. A non-blocking command that keeps the server busy for longer than this
+    /// period, such as a long script, closes the connection and fails its other pending commands.
+    /// </remarks>
     public TimeSpan? ConnectionIdleReadTimeout
     {
-        get => _connectionIdleReadTimeout;
-        init => _connectionIdleReadTimeout = value;
+        get => ConnectionIdleReadTimeoutFor(CommandTimeout);
+        init
+        {
+            _connectionIdleReadTimeout = value;
+            _connectionIdleReadTimeoutSet = true;
+        }
+    }
+
+    // Connection string parsers: null keeps the CommandTimeout-derived default and
+    // Timeout.InfiniteTimeSpan disables the watchdog.
+    private TimeSpan? ParsedConnectionIdleReadTimeout
+    {
+        init
+        {
+            if (value is not { } timeout)
+            {
+                return;
+            }
+
+            _connectionIdleReadTimeout = timeout == Timeout.InfiniteTimeSpan ? null : timeout;
+            _connectionIdleReadTimeoutSet = true;
+        }
     }
 
     /// <summary>
@@ -1246,6 +1281,23 @@ public sealed record RespireOptions
     internal RespireConnectionOptions ToControlConnectionOptions()
         => ToTransportConnectionOptions() with { Protocol = RespireProtocol.Resp2 };
 
+    // Receive watchdog for a connection whose command budget overrides CommandTimeout:
+    // an explicit ConnectionIdleReadTimeout wins, otherwise the default follows the override.
+    internal TimeSpan? ConnectionIdleReadTimeoutFor(TimeSpan? commandTimeout)
+        => _connectionIdleReadTimeoutSet ? _connectionIdleReadTimeout : DefaultConnectionIdleReadTimeout(commandTimeout);
+
+    private static TimeSpan? DefaultConnectionIdleReadTimeout(TimeSpan? commandTimeout)
+    {
+        // Very large command timeouts mean "effectively unbounded"; keep the watchdog off.
+        if (commandTimeout is not { } timeout || timeout.Ticks > MaximumScaledCommandTimeoutTicks)
+        {
+            return null;
+        }
+
+        var scaled = TimeSpan.FromTicks(timeout.Ticks * DefaultConnectionIdleReadTimeoutMultiplier);
+        return scaled > MinimumDefaultConnectionIdleReadTimeout ? scaled : MinimumDefaultConnectionIdleReadTimeout;
+    }
+
     private RespireConnectionOptions ToTransportConnectionOptions()
         => new()
         {
@@ -1290,7 +1342,8 @@ public sealed record RespireOptions
     /// <c>syncTimeout</c>, <c>protocol</c>, <c>allowAdmin</c>, <c>keyPrefix</c>, <c>pubSubPrefix</c>, and Sentinel credentials/TLS.
     /// Recognized URI query parameters:
     /// <c>clientName</c>, <c>connections</c>, <c>connectTimeoutMs</c>, <c>commandTimeoutMs</c>,
-    /// <c>connectionIdleReadTimeoutMs</c>, <c>gatheredWriteStallTimeoutMs</c> (-1 disables the
+    /// <c>connectionIdleReadTimeoutMs</c> (-1 disables the receive watchdog; omitted keeps the
+    /// default derived from the command timeout), <c>gatheredWriteStallTimeoutMs</c> (-1 disables the
     /// gathered-write bound; omitted inherits <c>connectionIdleReadTimeoutMs</c>),
     /// <c>protocol</c> (2/resp2 or 3/resp3), <c>db</c>,
     /// <c>useCluster</c> (true or false), <c>sentinelPrimaryName</c>, <c>sentinelUser</c>,
@@ -1451,7 +1504,10 @@ public sealed record RespireOptions
                     break;
                 case "responsetimeoutms":
                 case "connectionidlereadtimeoutms":
-                    responseTimeout = TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
+                    // -1 maps to Timeout.InfiniteTimeSpan, which disables the watchdog.
+                    responseTimeout = ParseIntegerOption(name, value) == -1
+                        ? Timeout.InfiniteTimeSpan
+                        : TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
                     break;
                 case "protocol":
                     protocol = ParseProtocolOption(name, value);
@@ -1499,7 +1555,7 @@ public sealed record RespireOptions
             ConnectTimeout = connectTimeout,
             UseTls = useTls,
             CommandTimeout = commandTimeout,
-            ConnectionIdleReadTimeout = responseTimeout,
+            ParsedConnectionIdleReadTimeout = responseTimeout,
             GatheredWriteStallTimeout = gatheredWriteStallTimeout,
             Protocol = protocol,
             UseCluster = mode.UseCluster,
@@ -1876,7 +1932,10 @@ public sealed record RespireOptions
                     reconnectPolicy = new RespireReconnectPolicy { MaxAttempts = ParsePositiveIntegerOption(name, value) };
                     break;
                 case "responsetimeout":
-                    responseTimeout = TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
+                    // -1 maps to Timeout.InfiniteTimeSpan, which disables the watchdog, matching the URI form.
+                    responseTimeout = ParseIntegerOption(name, value) == -1
+                        ? Timeout.InfiniteTimeSpan
+                        : TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
                     break;
                 case "configcheckseconds":
                 case "topologyrefreshseconds":
@@ -2015,7 +2074,7 @@ public sealed record RespireOptions
             Protocol = protocol,
             AllowAdmin = allowAdmin,
             TcpKeepAliveTime = keepAlive,
-            ConnectionIdleReadTimeout = responseTimeout,
+            ParsedConnectionIdleReadTimeout = responseTimeout,
             ClusterTopologyRefreshInterval = topologyRefresh,
             ReconnectPolicy = reconnectPolicy,
             MaintenanceNotifications = maintenance,

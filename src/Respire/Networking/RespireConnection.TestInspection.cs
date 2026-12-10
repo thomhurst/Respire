@@ -10,6 +10,9 @@ internal sealed partial class RespireConnection
         /// <summary>Borrowed ring. Arrange quiescent admission and reply consumption before inspecting slots.</summary>
         /// <remarks>This does not acquire a source reference or transfer enqueue/dequeue ownership.</remarks>
         internal InflightRing Inflight => owner._inflight;
+
+        /// <summary>Primitive copy of the receive watchdog budget this connection enforces.</summary>
+        internal TimeSpan? ResponseTimeout => owner._responseTimeout;
 #if DEBUG
         /// <summary>Primitive copy; inspect only while the controlled receive stream is parked.</summary>
         internal int ResumedScalarCount => owner._resumedScalarCountForTests;

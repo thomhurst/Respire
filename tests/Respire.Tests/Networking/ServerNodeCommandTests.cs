@@ -146,6 +146,35 @@ public class ServerNodeCommandTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task NodeCommandTimeoutOverrideScalesDefaultIdleReadWatchdog(bool explicitWatchdog)
+    {
+        await using var target = Server(1);
+        var options = new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", 6379)],
+            Protocol = RespireProtocol.Resp2,
+            MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled,
+        };
+
+        if (explicitWatchdog)
+        {
+            options = options with { ConnectionIdleReadTimeout = TimeSpan.FromSeconds(7) };
+        }
+
+#pragma warning disable RESP010 // This test owns an unconnected client to inspect a node pool's dedicated connection.
+        await using var client = RespireClient.Create(options);
+#pragma warning restore RESP010
+        var pool = client.Core.CreateServerPool(new("127.0.0.1", target.Port), commandTimeout: TimeSpan.FromMinutes(5));
+        await using var connection = await pool.RentAsync(CancellationToken.None);
+
+        // An unset watchdog follows the longer per-call budget; an explicit one is kept.
+        await Assert.That(connection.InspectForTests().ResponseTimeout)
+            .IsEqualTo(explicitWatchdog ? TimeSpan.FromSeconds(7) : TimeSpan.FromMinutes(15));
+    }
+
+    [Test]
     [Arguments(-1L)]
     [Arguments(0L)]
     [Arguments(9999L)]

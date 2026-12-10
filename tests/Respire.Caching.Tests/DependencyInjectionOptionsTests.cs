@@ -633,6 +633,25 @@ public class DependencyInjectionOptionsTests
     }
 
     [Test]
+    [Arguments(false, null, 60_000)]
+    [Arguments(true, null, null)]
+    [Arguments(true, "", null)]
+    [Arguments(true, "00:00:07", 7_000)]
+    public async Task Configuration_IdleReadWatchdogFollowsConfiguredCommandTimeoutUnlessSet(bool present, string? watchdog, int? expected)
+    {
+        var values = new Dictionary<string, string?> { ["CommandTimeout"] = "00:00:20" };
+
+        if (present)
+        {
+            values["ConnectionIdleReadTimeout"] = watchdog;
+        }
+
+        var options = RespireConfiguration.Apply(Section(values), new RespireOptions());
+        await Assert.That(options.ConnectionIdleReadTimeout)
+            .IsEqualTo(expected is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : (TimeSpan?)null);
+    }
+
+    [Test]
     public async Task InvalidAddressMappingIncludesConfigurationPath()
     {
         var error = Assert.Throws<InvalidOperationException>(() => RespireConfiguration.Apply(
