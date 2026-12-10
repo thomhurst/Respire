@@ -111,7 +111,7 @@ public class ClusterDatabaseTests
             "-NOAUTH Authentication required\r\n"u8.ToArray());
         var error = await Assert.That(async () => await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
             new RespireConnectionOptions { Database = 2, RequireClusterDatabaseSupport = true, Password = "secret" }))
-            .ThrowsExactly<RespireConnectionException>();
+            .ThrowsExactly<RespireAuthenticationException>();
         await Assert.That(error!.Message).Contains("AUTH failed");
         await Assert.That(server.ReceivedCommands).IsEquivalentTo(new[] { "AUTH secret", "INFO SERVER" });
     }

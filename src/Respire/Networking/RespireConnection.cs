@@ -955,10 +955,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             if (kind != HelloErrorKind.Unsupported)
             {
-                // Provider-backed HELLO includes a secret; server text may echo it.
-                if (options.CredentialProvider is not null)
+                if (IsAuthenticationFailure(in hello, "HELLO", options))
                 {
-                    throw new RespireAuthenticationException($"HELLO authentication failed for {Host}:{Port}.");
+                    throw CreateAuthenticationException(in hello, "HELLO", options);
                 }
 
                 var hint = kind == HelloErrorKind.Other && message.StartsWith("ERR ", StringComparison.OrdinalIgnoreCase)
@@ -1122,9 +1121,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         {
                             continue;
                         }
-                        // Provider credentials may be echoed by arbitrary proxy/server error codes.
-                        failure = options.CredentialProvider is not null && step is ("AUTH" or "HELLO")
-                            ? new RespireAuthenticationException($"Credential authentication failed for {Host}:{Port}.")
+
+                        failure = IsAuthenticationFailure(in reply, step, options)
+                            ? CreateAuthenticationException(in reply, step, options)
                             : CreateHandshakeException(in reply, step);
                     }
                     else if (failure is null && step == "HELLO")
@@ -1210,7 +1209,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (reply.IsError)
         {
-            throw CreateHandshakeException(in reply, step);
+            throw IsAuthenticationFailure(in reply, step, options: null)
+                ? CreateAuthenticationException(in reply, step, options: null)
+                : CreateHandshakeException(in reply, step);
         }
     }
 
@@ -1263,6 +1264,51 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private RespireConnectionException CreateHandshakeException(in RespValue reply, string step, string? hint = null)
         => new($"{step} failed for {Host}:{Port}: {reply.GetErrorMessage()}{hint}", ResponseReader.ServerError(in reply, step, new(Host, Port))) { Endpoint = new(Host, Port) };
+
+    /// <summary>
+    /// Classifies a handshake error as an authentication failure. Every AUTH error is one, and so is
+    /// NOAUTH or WRONGPASS from any step. A HELLO that carried a password fails authentication when
+    /// the error mentions credentials, and always with a credential provider, because the error
+    /// text may echo the provider's secret.
+    /// </summary>
+    private static bool IsAuthenticationFailure(in RespValue reply, string step, RespireConnectionOptions? options)
+    {
+        if (step == "AUTH" || (step == "HELLO" && options?.CredentialProvider is not null))
+        {
+            return true;
+        }
+
+        var message = reply.GetErrorMessage().AsSpan();
+
+        if (message.StartsWith("NOAUTH", StringComparison.OrdinalIgnoreCase)
+            || message.StartsWith("WRONGPASS", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return step == "HELLO" && options?.Password is not null
+            && ClassifyHelloError(message) == HelloErrorKind.Authentication;
+    }
+
+    private RespireAuthenticationException CreateAuthenticationException(in RespValue reply, string step,
+        RespireConnectionOptions? options)
+    {
+        // AUTH and HELLO carry the provider's secret, and a proxy or server error may echo it.
+        // Keep the server text only when no provider secret was sent with this step.
+        if (options?.CredentialProvider is not null && step is ("AUTH" or "HELLO"))
+        {
+            return new RespireAuthenticationException($"{step} authentication failed for {Host}:{Port}.")
+            {
+                Endpoint = new(Host, Port)
+            };
+        }
+
+        return new RespireAuthenticationException($"{step} failed for {Host}:{Port}: {reply.GetErrorMessage()}",
+            ResponseReader.ServerError(in reply, step, new(Host, Port)))
+        {
+            Endpoint = new(Host, Port)
+        };
+    }
 
     private enum HelloErrorKind
     {

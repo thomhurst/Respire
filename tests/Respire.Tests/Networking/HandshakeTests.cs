@@ -58,6 +58,28 @@ public class HandshakeTests
     }
 
     [Test]
+    [Arguments(RespireProtocol.Resp2, "secret", "-WRONGPASS invalid password", "AUTH", "WRONGPASS")]
+    [Arguments(RespireProtocol.Resp2, "secret", "-ERR invalid password", "AUTH", "ERR")]
+    [Arguments(RespireProtocol.Resp3, "secret", "-WRONGPASS invalid password", "HELLO", "WRONGPASS")]
+    [Arguments(RespireProtocol.Resp3, "secret", "-ERR invalid password", "HELLO", "ERR")]
+    [Arguments(RespireProtocol.Auto, "secret", "-WRONGPASS invalid password", "HELLO", "WRONGPASS")]
+    [Arguments(RespireProtocol.Auto, "secret", "-ERR invalid password", "HELLO", "ERR")]
+    [Arguments(RespireProtocol.Auto, null, "-NOAUTH Authentication required", "HELLO", "NOAUTH")]
+    [Arguments(RespireProtocol.Resp2, null, "-NOAUTH Authentication required", "CLIENT SETNAME", "NOAUTH")]
+    public async Task PlainPasswordRejectionRaisesAuthenticationException(
+        RespireProtocol protocol, string? password, string reply, string step, string code)
+    {
+        await using var server = new FakeRespServer(System.Text.Encoding.ASCII.GetBytes(reply + "\r\n"));
+        var error = await Assert.That(async () => await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions { Protocol = protocol, Password = password, ClientName = "app" }))
+            .ThrowsExactly<RespireAuthenticationException>();
+        await Assert.That(error!.Message).IsEqualTo($"{step} failed for 127.0.0.1:{server.Port}: {reply[1..]}");
+        await Assert.That(error.Endpoint).IsEqualTo(new RespireEndpoint("127.0.0.1", server.Port));
+        var serverError = await Assert.That(error.InnerException).IsTypeOf<RespireServerException>();
+        await Assert.That(serverError!.Code).IsEqualTo(code);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task LibraryInfo_CapacityFailureDoesNotReplaceAuthenticationError(bool advertiseRedirects)
