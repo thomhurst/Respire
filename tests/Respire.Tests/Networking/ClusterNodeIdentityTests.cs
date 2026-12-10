@@ -2531,6 +2531,34 @@ public class ClusterNodeIdentityTests
     }
 
     [Test]
+    public async Task CorrectionPoolsKeepDifferentCredentialContextsSeparate()
+    {
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply);
+        var options = Options(server.Port);
+        await using var primary = await RespireConnectionMultiplexer.CreateAsync(
+            "127.0.0.1", server.Port, options: options.ToConnectionOptions());
+        await using var router = new ClusterRouter(options, primary);
+        var oldContext = new RespireCredentialContext(new("node", 6379), RespireCredentialRole.Primary);
+        var newContext = new RespireCredentialContext(new("node", 6380), RespireCredentialRole.Primary);
+        await using var first = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            options.ToConnectionOptions().PinToPeer("127.0.0.1", oldContext));
+        await using var second = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            options.ToConnectionOptions().PinToPeer("127.0.0.1", oldContext));
+        await using var moved = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            options.ToConnectionOptions().PinToPeer("127.0.0.1", newContext));
+        // Model a handoff that keeps the multiplexer and physical peer but changes the logical endpoint.
+        first.Multiplexer = primary;
+        second.Multiplexer = primary;
+        moved.Multiplexer = primary;
+
+        await using var firstLease = router.GetCorrectionLease(first);
+        await using var secondLease = router.GetCorrectionLease(second);
+        await using var movedLease = router.GetCorrectionLease(moved);
+        await Assert.That(ReferenceEquals(firstLease.Pool, secondLease.Pool)).IsTrue();
+        await Assert.That(ReferenceEquals(firstLease.Pool, movedLease.Pool)).IsFalse();
+    }
+
+    [Test]
     public async Task CorrectionPoolsKeepDifferentNetworkPeersSeparate()
     {
         await using var oldPeer = new FakeRespServer();

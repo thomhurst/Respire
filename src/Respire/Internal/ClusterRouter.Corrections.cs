@@ -7,8 +7,11 @@ internal sealed partial class ClusterRouter
 {
     private readonly Dictionary<RespireConnectionMultiplexer, Action<int, RespireConnectionStateChange>> _correctionStateHandlers = [];
 
+    // CredentialContext is part of the key: two logical endpoints can share one physical peer
+    // (for example across a MOVING handoff), and each pool requests credentials for one context.
     private readonly record struct CorrectionPoolIdentity(
-        RespireConnectionMultiplexer? Multiplexer, string PeerAddress, int PeerPort, string TlsHost);
+        RespireConnectionMultiplexer? Multiplexer, string PeerAddress, int PeerPort, string TlsHost,
+        RespireCredentialContext CredentialContext);
 
     internal sealed class CorrectionPoolEntry(DedicatedConnectionPool pool)
     {
@@ -32,7 +35,7 @@ internal sealed partial class ClusterRouter
     internal CorrectionLease GetCorrectionLease(RespireConnection original)
     {
         var identity = new CorrectionPoolIdentity(original.Multiplexer,
-            original.PeerKey.Host, original.PeerKey.Port, original.TlsHost);
+            original.PeerKey.Host, original.PeerKey.Port, original.TlsHost, original.CredentialContext);
         List<DedicatedConnectionPool> unused;
         CorrectionPoolEntry entry;
 
@@ -49,7 +52,7 @@ internal sealed partial class ClusterRouter
                     SubscriptionConfirmationHandler = null,
                     MaintenanceNotifications = RespireMaintenanceNotificationMode.Disabled,
                 };
-                options = options.PinToPeer(original.TlsHost, original.CredentialContext);
+                options = options.PinToPeer(identity.TlsHost, identity.CredentialContext);
                 var pool = new DedicatedConnectionPool(identity.PeerAddress, identity.PeerPort, options,
                     _options.CreateLogger($"Respire.Cluster.Correction.{original.Host}:{original.Port}"));
                 entry = new(pool);
