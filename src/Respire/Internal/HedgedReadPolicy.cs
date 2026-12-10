@@ -13,7 +13,7 @@ internal static class HedgedReadPolicy
         or "HTTL" or "HPTTL" or "HEXPIRETIME" or "HPEXPIRETIME"
         or "LINDEX" or "LLEN" or "LPOS" or "LRANGE" or "LCS"
         or "SCARD" or "SISMEMBER" or "SMISMEMBER" or "SMEMBERS" or "SDIFF" or "SINTER" or "SUNION"
-        or "SINTERCARD" or "SDIFFCARD" or "SUNIONCARD"
+        or "SINTERCARD" or "SDIFFCARD" or "SUNIONCARD" or "SPTTL" or "SEXPIRETIME" or "SPEXPIRETIME"
         or "ZCARD" or "ZCOUNT" or "ZLEXCOUNT" or "ZSCORE" or "ZMSCORE" or "ZRANK" or "ZREVRANK"
         or "ZRANGE" or "ZREVRANGE" or "ZRANGEBYSCORE" or "ZREVRANGEBYSCORE" or "ZRANGEBYLEX" or "ZREVRANGEBYLEX"
         or "ZDIFF" or "ZINTER" or "ZUNION" or "ZINTERCARD"
