@@ -756,6 +756,8 @@ A seed endpoint can be a name that is not itself a node, such as a load balancer
 
 A primary that announces the unspecified address (`0.0.0.0` or `::`), usually because `cluster-announce-ip` is not set in a container, is reached through the host that answered `CLUSTER SLOTS`, and Respire logs the `ClusterUnspecifiedAddressReplaced` warning. A replica that announces it is reached through its announced `hostname` or `ip` when the node reports one, otherwise through the host that answered, without a warning. A `MOVED` or `ASK` redirect to an unspecified address is not followed: the command fails with the server's redirect error.
 
+Some proxies and load balancers answer `MOVED` or `ASK` with their own address and then close the connection. When a redirect points back at the endpoint that sent it, Respire stops using that connection and resends the command on another one. With one connection per node, the resend waits for the replacement to connect. Commands already sent on the old connection finish first. Each such redirect still counts toward the redirect limit.
+
 ## Cluster topology refresh
 
 `ClusterTopologyRefreshInterval` (default 60 s, minus up to 10% jitter) sends one `CLUSTER SLOTS` to one node, starting after the first connection. Lengthen it on large fleets. `null`, `TimeSpan.Zero`, or `Timeout.InfiniteTimeSpan` disables only the timer; these fixed triggers remain:

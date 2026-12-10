@@ -531,7 +531,9 @@ public class ClusterRetirementTests
     {
         var trace = new TerminalRoutingTrace($"path={path}, code={code}, unlimited={unlimited}");
         trace.Record("fixture starting");
-        await using var server = new FakeRespServer(2, FakeRespServer.OkReply);
+        // Each rejection redirects back to this server, so the client replaces the socket
+        // before every resend: one handshake socket plus one per redirect.
+        await using var server = new FakeRespServer(2 + ClusterRouter.RedirectLimit + 1, FakeRespServer.OkReply);
         trace.Record("server created");
         await using var client = CreateClient(reconnectPolicy: new()
         {

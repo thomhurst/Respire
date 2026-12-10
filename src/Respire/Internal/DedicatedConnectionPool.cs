@@ -133,6 +133,7 @@ internal sealed partial class DedicatedConnectionPool(
         internal TaskCompletionSource? Closed;
         internal long IdleSince;
         internal bool LifetimeExpired;
+        internal bool Evicted;
     }
 
     public async ValueTask<RespireConnection> RentAsync(
@@ -376,7 +377,7 @@ internal sealed partial class DedicatedConnectionPool(
                 return;
             }
 
-            if (!_stopping && connection.IsConnected && !MarkLifetimeExpired(entry))
+            if (!_stopping && connection.IsConnected && !entry.Evicted && !MarkLifetimeExpired(entry))
             {
                 if (_idle.Count == MaxIdle)
                 {
@@ -454,6 +455,38 @@ internal sealed partial class DedicatedConnectionPool(
         {
             StartClose(closing);
         }
+    }
+
+    /// <summary>
+    /// Stops reusing a socket whose server redirected a command back to this endpoint. An idle
+    /// socket closes now; a rented socket closes when its lease returns.
+    /// </summary>
+    internal void Evict(RespireConnection connection)
+    {
+        Entry? entry;
+
+        lock (_gate)
+        {
+            if (!_connections.TryGetValue(connection, out entry))
+            {
+                return;
+            }
+
+            if (entry.State == State.Rented)
+            {
+                entry.Evicted = true;
+                return;
+            }
+
+            if (entry.State != State.Idle || !_idle.Remove(entry))
+            {
+                return;
+            }
+
+            BeginCloseLocked(entry);
+        }
+
+        StartClose(entry);
     }
 
     /// <summary>Removes a failed or abandoned lease and waits for its cleanup.</summary>

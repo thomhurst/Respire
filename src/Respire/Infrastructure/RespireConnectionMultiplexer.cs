@@ -1127,6 +1127,23 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Stops selecting a socket whose server redirected a command back to this endpoint. A proxy
+    /// can do this before it closes the socket. Accepted commands drain before the socket closes,
+    /// and the next selection of its slot schedules a replacement.
+    /// </summary>
+    /// <returns>False when the connection is not one of this multiplexer's sockets.</returns>
+    internal bool RetireSelfRedirectedConnection(RespireConnection connection)
+    {
+        if (FindSlot(connection) < 0)
+        {
+            return false;
+        }
+
+        CleanupTasks.ObserveFault(connection.RetireAsync());
+        return true;
+    }
+
     internal async ValueTask RetireConnectionAsync(long serverClientId)
     {
         for (var slot = 0; slot < _connections.Length; slot++)
