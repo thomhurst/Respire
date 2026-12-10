@@ -24,6 +24,79 @@ public class ServerConnectionTests
     }
 
     [Test]
+    public async Task DiscoveryClosesServerClientsForNodesThatLeftTheTopology()
+    {
+        await using var live = new FakeRespServer(4, FakeRespServer.OkReply);
+        await using var departed = new FakeRespServer(2, FakeRespServer.OkReply);
+        await using var connection = RespireConnectionMultiplexer.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", live.Port)],
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            CommandTimeout = TimeSpan.FromSeconds(10),
+        });
+        var liveHandle = connection.GetServer("127.0.0.1", live.Port);
+        var departedHandle = connection.GetServer("127.0.0.1", departed.Port);
+        Assert.True(departedHandle.IsConnected);
+        Assert.Equal(2, connection.ServerClientCount);
+
+        var servers = connection.GetServers();
+
+        Assert.Same(liveHandle, Assert.Single(servers));
+        Assert.Equal(1, connection.ServerClientCount);
+        await departed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Repeated discovery must not reopen or retain the departed node's client.
+        connection.GetServers();
+        Assert.Equal(1, connection.ServerClientCount);
+
+        // A retained handle stays usable: it opens a new client for its node on the next call.
+        Assert.True(departedHandle.IsConnected);
+        Assert.Equal(2, connection.ServerClientCount);
+        Assert.NotSame(departedHandle, connection.GetServer("127.0.0.1", departed.Port));
+
+        await connection.CloseAsync();
+        Assert.Throws<ObjectDisposedException>(() =>
+        {
+            _ = departedHandle.IsConnected;
+        });
+    }
+
+    [Test]
+    public async Task EvictedServerClientsCloseWithoutTheCallersSynchronizationContext()
+    {
+        await using var live = new FakeRespServer(4, FakeRespServer.OkReply);
+        await using var departed = new FakeRespServer(2, FakeRespServer.OkReply);
+        await using var connection = RespireConnectionMultiplexer.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", live.Port)],
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            CommandTimeout = TimeSpan.FromSeconds(10),
+        });
+        Assert.True(connection.GetServer("127.0.0.1", live.Port).IsConnected);
+        // Warm discovery completes standalone discovery on the calling thread.
+        connection.GetServers();
+        Assert.True(connection.GetServer("127.0.0.1", departed.Port).IsConnected);
+
+        // A UI thread that blocks in Close never runs callbacks posted to its context.
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new NeverRunningSynchronizationContext());
+
+        try
+        {
+            connection.GetServers();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        await departed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(10));
+        await connection.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
     public async Task ServerConnectionProbeTimeoutReportsFalse()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
@@ -83,5 +156,12 @@ public class ServerConnectionTests
         {
             _ = handle.IsConnected;
         });
+    }
+
+    private sealed class NeverRunningSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+        }
     }
 }

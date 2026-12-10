@@ -321,7 +321,8 @@ Conditions work in trimmed applications.
 
 - `GetEndPoints(true)` returns configured endpoints. `GetEndPoints(false)` connects and returns the live primary and replicas (standalone or Sentinel) or all Cluster nodes.
 - `IdentifyEndpoint[Async]` returns the primary for a key's slot, or the connection for a keyless command. It supports `None`, `DemandMaster`, and `NoRedirect`; not replicas or `IBatch`.
-- `GetServer` and `GetServers` return cached handles. Each owns a native client with the adapter's authentication, TLS, protocol, and database settings, and never redirects or fails over.
+- `GetServer` and `GetServers` return cached handles. Each handle uses a native client for its node with the adapter's authentication, TLS, protocol, and database settings, and never redirects or fails over.
+- `GetServers` and `GetEndPoints(false)` close the clients of nodes that are no longer in the topology and were not configured, so changing node addresses (for example Cluster or Sentinel on Kubernetes) do not accumulate connections. A handle you kept for such a node opens a new client on its next call. A command already running on that node when its client closes fails.
 - Server members: `IsConnected` (connects and reports failures), `IsReplica` (queries `ROLE`), `InfoRaw[Async]` (`INFO` text, optional section), `Time[Async]` (`TIME` as UTC `DateTime`). Only `CommandFlags.None`.
 - Closing the adapter disposes server clients; retained handles then reject calls.
 

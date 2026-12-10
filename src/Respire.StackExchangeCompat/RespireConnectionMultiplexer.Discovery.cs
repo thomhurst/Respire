@@ -9,6 +9,7 @@ namespace Respire.StackExchangeCompat;
 public sealed partial class RespireConnectionMultiplexer
 {
     private readonly Dictionary<RespireEndpoint, CompatServer> _servers = new(RespireEndpointComparer.Instance);
+    private readonly Dictionary<RespireEndpoint, RespireClient> _serverClients = new(RespireEndpointComparer.Instance);
     private CompatSubscriber? _subscriber;
 
     internal CompatDatabase DefaultDatabase => (CompatDatabase)GetDatabase();
@@ -34,8 +35,90 @@ public sealed partial class RespireConnectionMultiplexer
             var replicas = client.Core.Sentinel is { } sentinel
                 ? await sentinel.DiscoverReplicaEndpointsAsync(token).ConfigureAwait(false)
                 : _configuration.ReplicaEndpoints.ToArray();
-            return discovered.Concat(replicas).Distinct().Select(ToEndPoint).ToArray();
+            var live = discovered.Concat(replicas).Distinct(RespireEndpointComparer.Instance).ToArray();
+            CloseServersOutside(live);
+            return live.Select(ToEndPoint).ToArray();
         }));
+    }
+
+    /// <summary>
+    /// Closes server clients for nodes that are no longer live or configured, so node address churn
+    /// cannot accumulate connections. A retained handle for such a node opens a new client on its next call.
+    /// </summary>
+    private void CloseServersOutside(RespireEndpoint[] live)
+    {
+        var keep = new HashSet<RespireEndpoint>(live, RespireEndpointComparer.Instance);
+        keep.UnionWith(_configuration.Endpoints);
+        keep.UnionWith(_configuration.ReplicaEndpoints);
+
+        lock (_gate)
+        {
+            if (_closeTask is not null)
+            {
+                return;
+            }
+
+            var stale = _serverClients.Keys.Where(node => !keep.Contains(node)).ToArray();
+
+            if (stale.Length == 0)
+            {
+                return;
+            }
+
+            var clients = new RespireClient[stale.Length];
+
+            for (var index = 0; index < stale.Length; index++)
+            {
+                _serverClients.Remove(stale[index], out clients[index]!);
+                _servers.Remove(stale[index]);
+            }
+            // Close waits for these disposals with the other tracked operations.
+            // Dispose on the thread pool, outside the lifetime gate. Posting to the caller's
+            // synchronization context would deadlock a UI thread that then blocks in Close.
+            var disposal = Task.Run(() => DisposeServerClientsAsync(clients));
+            _operations.Add(disposal);
+            _ = RemoveWhenCompleteAsync(disposal);
+        }
+    }
+
+    private static Task DisposeServerClientsAsync(RespireClient[] clients)
+        => Task.WhenAll(clients.Select(static client => client.DisposeAsync().AsTask()));
+
+    internal RespireClient GetServerClient(RespireEndpoint node)
+    {
+        lock (_gate)
+        {
+            ThrowIfClosed();
+
+            if (!_serverClients.TryGetValue(node, out var client))
+            {
+                // A physical server handle must never redirect to a different node or own the wrapped client.
+                client = RespireClient.Create(_configuration with
+                {
+                    Endpoints = [node],
+                    ReplicaEndpoints = [],
+                    SentinelPrimaryName = null,
+                    UseCluster = false,
+                    ReadFrom = RespireReadFrom.Primary,
+                    Connections = 1,
+                    ClientSideCache = null,
+                });
+                _serverClients.Add(node, client);
+            }
+
+            return client;
+        }
+    }
+
+    internal int ServerClientCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _serverClients.Count;
+            }
+        }
     }
 
     internal static EndPoint ToEndPoint(RespireEndpoint endpoint) => endpoint.Port == 0
@@ -67,20 +150,11 @@ public sealed partial class RespireConnectionMultiplexer
         {
             ThrowIfClosed();
 
+            _ = GetServerClient(native);
+
             if (!_servers.TryGetValue(native, out var server))
             {
-                // A physical server handle must never redirect to a different node or own the wrapped client.
-                var client = RespireClient.Create(_configuration with
-                {
-                    Endpoints = [native],
-                    ReplicaEndpoints = [],
-                    SentinelPrimaryName = null,
-                    UseCluster = false,
-                    ReadFrom = RespireReadFrom.Primary,
-                    Connections = 1,
-                    ClientSideCache = null,
-                });
-                server = new(this, client, ToEndPoint(native));
+                server = new(this, native, ToEndPoint(native));
                 _servers.Add(native, server);
             }
 

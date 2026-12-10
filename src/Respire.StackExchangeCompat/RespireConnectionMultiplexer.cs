@@ -272,7 +272,7 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
             }
             finally
             {
-                var owned = _servers.Values.Select(static server => (IRespireClient)server.Client);
+                var owned = _serverClients.Values.Select(static client => (IRespireClient)client);
 
                 if (_ownsClients)
                 {
