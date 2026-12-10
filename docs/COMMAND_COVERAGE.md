@@ -13,19 +13,19 @@ Respire exposes commands in two layers:
 
 ## Catalog sources
 
-The catalog has 667 unique descriptors. Counts overlap because many commands appear in several
+The catalog has 687 unique descriptors. Counts overlap because many commands appear in several
 references.
 
 | Reference | Version audited | Descriptors |
 | --- | --- | ---: |
-| Redis command metadata | 8.10.0 | 598 |
+| Redis command metadata | 8.12.0 | 619 |
 | Valkey command metadata | 9.2.0-rc1 plus [DELEX](https://github.com/valkey-io/valkey/blob/9.2.0/src/commands/delex.json) and four Path Hash commands from 9.2.0 | 494 |
 | Redis integrated modules | Redis 8.10 documentation | Included above |
 | Valkey optional Bloom, JSON, and Search modules | Valkey 9.1 documentation | Included above |
 | KeyDB extensions | 6.3.4 command table and command reference, audited 2026-09-30 | 9 |
 | Dragonfly extensions | Documentation snapshot and 2.0.0 Cluster guide, audited 2026-09-30 | 18 |
 
-Pinned inputs: [Redis 8.10.0](https://github.com/redis/redis/tree/8.10.0/src/commands),
+Pinned inputs: [Redis 8.12.0](https://github.com/redis/redis/tree/8.12.0/src/commands),
 [Valkey 9.2.0-rc1](https://github.com/valkey-io/valkey/tree/f01ed55e8c3d8a7d0c1d12661e9818edec758d42/src/commands),
 [KeyDB 6.3.4 command table](https://github.com/Snapchat/KeyDB/blob/v6.3.4/src/server.cpp),
 [KeyDB command reference](https://docs.keydb.dev/docs/commands/),
@@ -39,6 +39,14 @@ and [Dragonfly 2.0.0 Cluster guide](https://github.com/dragonflydb/dragonfly/blo
 - Private replication protocols (DFLYMIGRATE, RREPLAY, KEYDB.MVCCRESTORE) and the internal EXPDEL
   alias are out of scope. Shared names and server-specific argument forms reuse existing
   descriptors. See the [compatible-server guide](../website/docs/guides/server-extensions.md).
+- Redis 8.12 `SADDEX` shares Dragonfly's descriptor and stays in `RespireCommands.Dragonfly`, where
+  it shipped. The two servers use different argument forms.
+- Redis 8.12 audit: set-member expiry writes (`SADDEX`, `SEXPIRE`, `SPEXPIRE`, `SEXPIREAT`,
+  `SPEXPIREAT`, `SPERSIST`) and sorted-set moves (`ZMOVE`, `ZMOVEMEMBER`, `BZMOVE`) are
+  `WriteAccumulating`, like `SADD`, `EXPIRE` and `LMOVE`. `BLESS GET` and `BLESS SCAN` read only key
+  protection flags, so their cache effect is read-only; every `BLESS` command stays primary-only with
+  retry `Never`. `BITCONVERT` and `BITROAROP` are internal replication commands that clients cannot
+  call; they stay fail-closed.
 
 ## Metadata rules
 
@@ -136,7 +144,7 @@ Clone the tagged Redis and Valkey repositories, then run:
 .\tools\Generate-CommandCatalog.ps1 `
   -RedisCommandPath C:\src\redis\src\commands `
   -ValkeyCommandPath C:\src\valkey\src\commands `
-  -RedisVersion 8.10.0 `
+  -RedisVersion 8.12.0 `
   -ValkeyVersion 9.2.0-rc1
 ```
 

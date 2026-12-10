@@ -74,6 +74,20 @@ public class KeyNotificationTests
     }
 
     [Test]
+    [Arguments("bless", RespireKeyNotificationType.Bless)]
+    [Arguments("unbless", RespireKeyNotificationType.Unbless)]
+    [Arguments("sexpire", RespireKeyNotificationType.SExpire)]
+    [Arguments("sexpired", RespireKeyNotificationType.SExpired)]
+    [Arguments("spersist", RespireKeyNotificationType.SPersist)]
+    public async Task Redis812EventsParseFromKeyspaceChannels(string eventName, RespireKeyNotificationType expected)
+    {
+        var message = new RespireMessage("__keyspace@0__:tenant:key", null, Encoding.UTF8.GetBytes(eventName), Serializer);
+
+        await Assert.That(message.TryParseKeyNotification(out var notification)).IsTrue();
+        await Assert.That(notification.Type).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task KnownEventsRoundTripThroughFactories()
     {
         foreach (var type in Enum.GetValues<RespireKeyNotificationType>())

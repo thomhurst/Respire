@@ -175,11 +175,11 @@ public class CommandCatalogTests
     {
         var commands = RespireCommands.All.ToArray();
 
-        await Assert.That(commands.Length).IsEqualTo(667);
+        await Assert.That(commands.Length).IsEqualTo(687);
         await Assert.That(commands.Select(static command => command.Name).Distinct(StringComparer.Ordinal).Count())
             .IsEqualTo(commands.Length);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.Redis)))
-            .IsEqualTo(598);
+            .IsEqualTo(619);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.Valkey)))
             .IsEqualTo(494);
         await Assert.That(commands.Count(static command => command.Sources.HasFlag(RespireCommandSource.KeyDb)))
@@ -191,6 +191,37 @@ public class CommandCatalogTests
         await Assert.That(commands.Where(static command =>
                 command.IsCallerSupplied || command.Sources == RespireCommandSource.None))
             .IsEmpty();
+    }
+
+    [Test]
+    [Arguments("SADDEX", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SEXPIRE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPEXPIREAT", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPERSIST", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("SPTTL", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("SEXPIRETIME", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("ZMOVE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("ZMOVEMEMBER", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BZMOVE", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.WriteAccumulating)]
+    [Arguments("BITRANGEINTARRAY", RespireCacheMutation.ReadOnly, true, RespireCommandRetryCategory.ReadOnly)]
+    [Arguments("BLESS SET", RespireCacheMutation.Mutation, false, RespireCommandRetryCategory.Never)]
+    [Arguments("BLESS GET", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
+    [Arguments("BLESS SCAN", RespireCacheMutation.ReadOnly, false, RespireCommandRetryCategory.Never)]
+    public async Task Redis812CommandsCarryAuditedMetadata(
+        string name, RespireCacheMutation cacheMutation, bool isReadOnly, RespireCommandRetryCategory retryCategory)
+    {
+        var command = RespireCommands.All.ToArray().Single(command => command.Name == name);
+        await Assert.That(command.Sources.HasFlag(RespireCommandSource.Redis)).IsTrue();
+        await Assert.That(command.CacheMutation).IsEqualTo(cacheMutation);
+        await Assert.That(command.IsReadOnly).IsEqualTo(isReadOnly);
+        await Assert.That(command.RetryCategory).IsEqualTo(retryCategory);
+    }
+
+    [Test]
+    public async Task SaddexCatalogSources_IncludeRedisAndDragonfly()
+    {
+        await Assert.That(RespireCommands.Dragonfly.SADDEX.Sources)
+            .IsEqualTo(RespireCommandSource.Redis | RespireCommandSource.Dragonfly);
     }
 
     [Test]
@@ -329,7 +360,7 @@ public class CommandCatalogTests
     public async Task CompatibleServerExtensionsHaveExactNamesAndProvenance()
     {
         var commands = RespireCommands.All.ToArray();
-        await Assert.That(commands.Where(command => command.Sources == RespireCommandSource.Dragonfly)
+        await Assert.That(commands.Where(command => command.Sources.HasFlag(RespireCommandSource.Dragonfly))
             .Select(command => command.Name)).IsEquivalentTo(new[]
         {
             "STICK", "CL.THROTTLE", "SADDEX", "FIELDEXPIRE", "FIELDTTL", "RM",

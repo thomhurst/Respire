@@ -245,7 +245,9 @@ CachedJob? job = await redis.Strings.GetAndDeleteAsync<CachedJob>("jobs:next");
 - Generic get-and forms deserialize with the client serializer.
 - Hash fields use `GetAndRemoveAsync` and `GetAndExpireAsync`. Removing the last field deletes the hash.
 
-`TypeAsync` returns `RespireKeyType`. Rename and copy have conditional forms:
+`TypeAsync` returns `RespireKeyType`. A type this Respire version does not recognize returns `Unknown`. Redis 8.12 reports `Bitmap` for a bitmap stored natively, which happens when the `bitmap-default-roaring` configuration is on; other bitmaps are strings and report `String`. `ScanAsync` accepts the same types as its `type` filter, except `None` and `Unknown`.
+
+Rename and copy have conditional forms:
 
 ```csharp
 RespireKeyType type = await redis.Keys.TypeAsync("session:42");

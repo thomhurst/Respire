@@ -1438,3 +1438,29 @@ Respire.IRespireSentinelClient.ResetAsync(string! pattern, System.Threading.Canc
 Respire.IRespireSentinelClient.SentinelsAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelPeer![]!>
 Respire.IRespireSentinelClient.SetAsync(string! name, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, string!>>! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Respire.IRespireSentinelClient.SimulateFailureAsync(Respire.RespireSentinelFailure failure, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.RespireKeyNotificationType.Bless = 74 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.Unbless = 75 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.SExpire = 76 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.SExpired = 77 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.SPersist = 78 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyType.Bitmap = 10 -> Respire.RespireKeyType
+static readonly Respire.RespireCommands.Bitmap.BITCONVERT -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Bitmap.BITRANGEINTARRAY -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Bitmap.BITROAROP -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Key.BLESS -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Key.BLESS_CLEAR -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Key.BLESS_GET -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Key.BLESS_SCAN -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Key.BLESS_SET -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SEXPIRE -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SEXPIREAT -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SEXPIRETIME -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SPERSIST -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SPEXPIRE -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SPEXPIREAT -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SPEXPIRETIME -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.SPTTL -> Respire.RespireCommand
+static readonly Respire.RespireCommands.Set.STTL -> Respire.RespireCommand
+static readonly Respire.RespireCommands.SortedSet.BZMOVE -> Respire.RespireCommand
+static readonly Respire.RespireCommands.SortedSet.ZMOVE -> Respire.RespireCommand
+static readonly Respire.RespireCommands.SortedSet.ZMOVEMEMBER -> Respire.RespireCommand

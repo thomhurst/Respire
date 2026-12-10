@@ -43,6 +43,8 @@ await foreach (var message in subscription)
 
 `TryParseKeyNotification` exposes the database, event, key, and subkeys as slices of the message; parsing and struct enumeration do not copy. Unrecognized events have `Type == Unknown`, with the name in `RawType`.
 
+Redis 8.12 adds set-member expiry events (`SExpire`, `SExpired` and `SPersist`, in the `s` class) and key protection events (`Bless` and `Unbless`, in the `g` class). Older Respire versions report them as `Unknown`.
+
 Prefixes:
 
 - Factory prefixes and keys are physical. `WithKeyPrefix` and `WithPubSubPrefix` do not change notification descriptors.
