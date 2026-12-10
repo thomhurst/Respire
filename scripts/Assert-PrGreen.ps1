@@ -75,6 +75,38 @@ if ($checks.Count -eq 0) {
     Deny "statusCheckRollup is empty -- no checks registered yet; refusing to merge blind"
 }
 
+# The rollup lists check runs from every workflow run on the head, including runs that
+# a newer run of the same workflow superseded (for example runs cancelled when a ready
+# PR went back to draft). Per workflow, the newest run that is not wholly skipped
+# decides, as in scripts/workflows/PrWorkflowGate.py; a skipped draft run neither
+# passes nor hides an earlier result. Checks without an Actions run id stay as-is.
+function Get-CheckWorkflowRunId($check) {
+    if ($check.workflowName -and "$($check.detailsUrl)" -match '/actions/runs/(\d+)') {
+        return [long]$Matches[1]
+    }
+
+    return $null
+}
+
+$decidingRuns = @{}
+$workflowGroups = $checks | Where-Object { $null -ne (Get-CheckWorkflowRunId $_) } | Group-Object -Property workflowName
+foreach ($workflow in $workflowGroups) {
+    $runs = $workflow.Group | Group-Object -Property { Get-CheckWorkflowRunId $_ } | Sort-Object -Property { [long]$_.Name } -Descending
+    $deciding = $runs | Where-Object {
+        @($_.Group | Where-Object { -not ($_.status -eq 'COMPLETED' -and $_.conclusion -eq 'SKIPPED') }).Count -gt 0
+    } | Select-Object -First 1
+    if (-not $deciding) {
+        $deciding = $runs | Select-Object -First 1
+    }
+
+    $decidingRuns[$workflow.Name] = [long]$deciding.Name
+}
+
+$checks = @($checks | Where-Object {
+        $runId = Get-CheckWorkflowRunId $_
+        $null -eq $runId -or $decidingRuns[$_.workflowName] -eq $runId
+    })
+
 $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
 $reviewCheck = 'claude-review'
 $bad = @()

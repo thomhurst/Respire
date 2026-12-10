@@ -60,8 +60,21 @@ exit $LASTEXITCODE
     function New-Check([string]$Name, [string]$Status, [string]$Conclusion) {
         @{ name = $Name; status = $Status; conclusion = $Conclusion }
     }
+    function New-RunCheck([string]$Workflow, [long]$RunId, [string]$Name, [string]$Status, [string]$Conclusion) {
+        @{
+            name = $Name; status = $Status; conclusion = $Conclusion; workflowName = $Workflow
+            detailsUrl = "https://github.com/fixture/repo/actions/runs/$RunId/job/1"
+        }
+    }
     $reviewDone = New-Check 'claude-review' 'COMPLETED' 'SUCCESS'
     $ciPending = New-Check 'CI Passed' 'IN_PROGRESS' $null
+    # A ready PR sent back to draft and promoted again: the first CI run was cancelled,
+    # the draft run skipped, and the newest run is in progress on the same head.
+    $cancelledRun = @(
+        (New-RunCheck 'CI' 10 'build' 'COMPLETED' 'CANCELLED'),
+        (New-RunCheck 'CI' 10 'CI Passed' 'COMPLETED' 'FAILURE'),
+        (New-RunCheck 'CI' 11 'build' 'COMPLETED' 'SKIPPED')
+    )
     $base = @{ IsDraft = $false; Mergeable = 'MERGEABLE'; MergeState = 'BLOCKED'; Checks = @($reviewDone, $ciPending); Verdict = 'CLEAR' }
 
     $scenarios = [ordered]@{
@@ -72,6 +85,10 @@ exit $LASTEXITCODE
         'manual review only'    = @{ Checks = @($ciPending); Arms = $true }
         'review missing'        = @{ Checks = @($ciPending); Verdict = $null }
         'blocking review'       = @{ Verdict = 'BLOCKING' }
+        'superseded cancelled run arms' = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null); Arms = $true }
+        'newest run failed'     = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'COMPLETED' 'FAILURE') }
+        'skipped run keeps failure' = @{ Checks = @($reviewDone) + $cancelledRun }
+        'other workflow failed' = @{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
     }
     foreach ($name in $scenarios.Keys) {
