@@ -146,7 +146,8 @@ Requirements and behavior:
   pub/sub and dedicated connections.
 - With the option enabled, DNS addresses are tried one at a time and share one
   `ConnectTimeout`, so an unreachable first address can use up the budget before later
-  addresses are tried.
+  addresses are tried. Set `SplitConnectTimeoutAcrossAddresses` to avoid this; see
+  [Host names with several addresses](#host-names-with-several-addresses).
 - If MPTCP sockets are unavailable (libc cannot be loaded, or socket creation returns
   `EINVAL`, `EPROTONOSUPPORT` or `ENOPROTOOPT`), or the platform is not Linux, Respire uses
   ordinary TCP and logs the Information event `MultipathTcpFallback` (143). Other socket
@@ -155,6 +156,38 @@ Requirements and behavior:
   path without a Respire event.
 - A `ConnectionFactory` (including proxy helpers) owns the transport and must configure
   MPTCP itself. Unix sockets ignore the option.
+
+## Host names with several addresses
+
+When a host name resolves to several addresses, Respire tries them in the order DNS returns
+them, and all attempts share one `ConnectTimeout`. If the first address is unreachable and
+silently drops packets, that attempt can use the whole timeout before a healthy address is
+tried. Two options change this. Both default to `false`.
+
+```csharp
+await using var client = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = [new("redis.example.com", 6379)],
+    ConnectTimeout = TimeSpan.FromSeconds(6),
+    SplitConnectTimeoutAcrossAddresses = true,
+    ShuffleResolvedAddresses = true,
+});
+```
+
+- `SplitConnectTimeoutAcrossAddresses` gives each address an equal share of the time left.
+  With three addresses and a 6 second timeout, the first address gets 2 seconds. If it fails
+  quickly, the remaining two addresses share the time that is left. The last address always gets
+  all of the remaining time, so a connect that runs out of time still throws the usual
+  `RespireTimeoutException`. If every address fails, the last address's error is thrown. DNS
+  resolution counts against the timeout, and TLS uses whatever time remains after the TCP connect.
+- `ShuffleResolvedAddresses` tries the addresses in random order, so new connections spread
+  across the DNS records of one host name instead of always starting with the first record.
+  Each connection shuffles separately.
+
+Both options apply to built-in TCP connections, including Multipath TCP, for every connection
+Respire opens: reconnects, discovered Cluster nodes, replicas, Sentinel, pub/sub and dedicated
+connections. A `ConnectionFactory` owns DNS and ignores them, as do Unix sockets. They are also
+available on the dependency injection builder and through configuration.
 
 ## Full configuration
 

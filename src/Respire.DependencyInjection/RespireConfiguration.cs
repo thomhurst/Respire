@@ -30,6 +30,8 @@ internal static class RespireConfiguration
             ? Parse(section.GetSection("NodeAddressMap"), NodeAddressMapping.Parse) : options.NodeAddressMap,
         UseMappedHostForTls = section.GetValue("UseMappedHostForTls", options.UseMappedHostForTls),
         EnableMultipathTcp = section.GetValue("EnableMultipathTcp", options.EnableMultipathTcp),
+        SplitConnectTimeoutAcrossAddresses = section.GetValue("SplitConnectTimeoutAcrossAddresses", options.SplitConnectTimeoutAcrossAddresses),
+        ShuffleResolvedAddresses = section.GetValue("ShuffleResolvedAddresses", options.ShuffleResolvedAddresses),
         ReadFrom = section.GetValue("ReadFrom", options.ReadFrom),
         HedgedReads = HedgedReads(section.GetSection("HedgedReads"), options.HedgedReads),
         ClientAvailabilityZone = section.GetValue("ClientAvailabilityZone", options.ClientAvailabilityZone),

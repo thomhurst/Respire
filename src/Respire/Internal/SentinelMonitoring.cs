@@ -602,6 +602,8 @@ internal sealed class SentinelMonitoring(
             Endpoints = [endpoint],
             ConnectionFactory = options.ConnectionFactory,
             EnableMultipathTcp = options.EnableMultipathTcp,
+            SplitConnectTimeoutAcrossAddresses = options.SplitConnectTimeoutAcrossAddresses,
+            ShuffleResolvedAddresses = options.ShuffleResolvedAddresses,
             NodeAddressMap = options.NodeAddressMap,
             NodeAddressResolver = options.NodeAddressResolver,
             UseMappedHostForTls = options.UseMappedHostForTls,
