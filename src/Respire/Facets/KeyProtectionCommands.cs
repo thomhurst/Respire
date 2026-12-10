@@ -306,7 +306,7 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
     /// descriptor stays <see cref="RespireCommandRetryCategory.Never"/> and only this page command, which knows
     /// its cursor position, is a <see cref="RespireCommandRetryCategory.ReadOnly"/> retry.
     /// </summary>
-    internal readonly struct ScanProtectedPageCommand(RespireValue[] arguments) : IRespCommand
+    internal readonly struct ScanProtectedPageCommand(RespireValue[] arguments) : IRespCommandWrapper
     {
         private readonly CmdN _command = new(RespireCommands.Key.BLESS_SCAN.Verb, arguments);
 
@@ -315,6 +315,22 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
         public int CursorArgumentIndex => 0;
 
         public RespireCommandRetryCategory RetryCategory => RespireCommandRetryCategory.ReadOnly;
+
+        public bool IsConnectionProtocol => CommandDispatchAdmission<CmdN>.IsConnectionProtocol(in _command);
+
+        // CmdN keeps the IRespCommand defaults for these members; restate them so calls do not box it.
+        public void OnAccepted()
+        {
+        }
+
+        public void ValidateAdmission()
+        {
+        }
+
+        public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken) => admissionToken;
+
+        public ClientSideCacheCoordinator.MutationFence GetMutationFence()
+            => CommandDispatchAdmission<CmdN>.GetMutationFence(in _command);
 
         public int GetWriteSizeHint() => _command.GetWriteSizeHint();
 
