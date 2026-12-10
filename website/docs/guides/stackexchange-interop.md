@@ -210,7 +210,7 @@ Each member has sync and async variants.
 | `SortedSetLength` | Inclusive or exclusive score bounds; the default `-Infinity` to `+Infinity` range uses `ZCARD` and ignores endpoint exclusions, matching StackExchange.Redis |
 | `SortedSetRangeByRank`, `SortedSetRangeByRankWithScores` | Inclusive signed indexes and ascending/descending order, with original binary members and optional scores |
 | `SortedSetRangeByScore`, `SortedSetRangeByScoreWithScores` | Minimum/maximum score bounds, exclusion flags, order, skip/take, and optional scores; `take = -1` means unlimited |
-| `SortedSetRangeByValue`, `SortedSetRemoveRangeByValue` | Ascending/descending, inclusive/exclusive binary bounds, open bounds, `skip`/`take`. All members need the same score for defined order |
+| `SortedSetRangeByValue`, `SortedSetRemoveRangeByValue` | Ascending/descending, inclusive/exclusive binary bounds, open bounds, `skip`/`take`. All members need the same score for defined order. `SortedSetRangeByValue` puts reversed bounds in order by raw bytes, as Redis compares them, so `"10"` sorts before `"2"`. `SortedSetRemoveRangeByValue` does not reorder bounds, so reversed bounds remove nothing |
 | `SortedSetScan` | Lazy `ZSCAN` with binary patterns, page size, cursor, page offset, and asynchronous enumeration; see scan contracts below |
 | `ListRange` | Start/stop indexes, including Redis negative indexes |
 | `ListLeftPush`, `ListRightPush` | Scalar or array with `When.Always`/`When.Exists`; original list length, including an empty-array length query |

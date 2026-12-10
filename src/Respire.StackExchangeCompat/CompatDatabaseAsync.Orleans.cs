@@ -26,8 +26,9 @@ internal abstract partial class CompatDatabaseAsync
         {
             throw new ArgumentOutOfRangeException(nameof(order));
         }
-        // Preserve upstream's bound reversal, including null/open bounds and numeric RedisValues.
-        if ((order == Order.Ascending) == (max != default && min.CompareTo(max) > 0))
+        // Match upstream's bound reversal (StackExchange.Redis #3334): Redis orders lex bounds by raw bytes,
+        // so "10" sorts before "2" even though RedisValue.CompareTo reads both as numbers.
+        if ((order == Order.Ascending) == (max != default && LexCompare(min, max) > 0))
         {
             (min, max) = (max, min);
             exclude = exclude switch
@@ -53,6 +54,17 @@ internal abstract partial class CompatDatabaseAsync
         => Send(RespireCommands.SortedSet.ZREMRANGEBYLEX,
             [Key(key), LexBound(min, exclude, Exclude.Start, Order.Ascending), LexBound(max, exclude, Exclude.Stop, Order.Ascending)],
             flags, static result => (long)result);
+
+    private static int LexCompare(RedisValue left, RedisValue right)
+    {
+        // A null bound sorts first, like an empty one.
+        if (left.IsNull || right.IsNull)
+        {
+            return right.IsNull.CompareTo(left.IsNull);
+        }
+
+        return ((ReadOnlySpan<byte>)(byte[]?)left).SequenceCompareTo((byte[]?)right);
+    }
 
     private static RedisValue LexBound(RedisValue value, Exclude exclude, Exclude edge, Order order)
     {
