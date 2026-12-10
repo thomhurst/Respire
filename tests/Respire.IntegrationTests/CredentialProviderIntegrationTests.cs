@@ -75,7 +75,7 @@ public class CredentialProviderIntegrationTests
             using var messagesCancellation = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await using var messages = subscription.GetAsyncEnumerator(messagesCancellation.Token);
             var before = messages.MoveNextAsync().AsTask();
-            (await client.PublishAsync("credential-channel", "before")).Should().Be(1);
+            ShouldReachSubscriber(await client.PublishAsync("credential-channel", "before"), topology);
             (await before).Should().BeTrue();
             messages.Current.Text.Should().Be("before");
 
@@ -141,7 +141,7 @@ public class CredentialProviderIntegrationTests
             await UntilAsync(() => Task.FromResult(client.ClientSideCache.Count < 3));
             (await client.GetStringAsync("{c}:credential")).Should().Be("after");
             var after = messages.MoveNextAsync().AsTask();
-            (await client.PublishAsync("credential-channel", "after")).Should().Be(1);
+            ShouldReachSubscriber(await client.PublishAsync("credential-channel", "after"), topology);
             (await after).Should().BeTrue();
             messages.Current.Text.Should().Be("after");
             (await ConnectionsAsync(administrators)).Keys.Should().BeEquivalentTo(initial.Keys);
@@ -260,6 +260,21 @@ public class CredentialProviderIntegrationTests
         }
 
         return connections;
+    }
+
+    private static void ShouldReachSubscriber(long receivers, RespireContainerTopology topology)
+    {
+        // Cluster PUBLISH counts only subscribers on the node that received it. The subscription
+        // connection and the channel's slot owner can be different nodes, so a Cluster count of 0
+        // is valid; the awaited message proves delivery there.
+        if (topology == RespireContainerTopology.Cluster)
+        {
+            receivers.Should().BeInRange(0, 1);
+        }
+        else
+        {
+            receivers.Should().Be(1);
+        }
     }
 
     private static async Task UntilAsync(Func<Task<bool>> condition, TimeSpan? timeout = null)

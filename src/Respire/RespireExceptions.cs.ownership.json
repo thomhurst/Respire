@@ -1,0 +1,10 @@
+{
+  "Surfaces": [],
+  "Boundaries": [],
+  "NonRoutes": [
+    {
+      "Member": "Respire.RespireTimeoutException.ToString():string",
+      "Reason": "Diagnostic formatting of captured timeout counters; no command dispatch."
+    }
+  ]
+}

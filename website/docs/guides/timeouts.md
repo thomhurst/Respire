@@ -32,7 +32,7 @@ still occupies a worker. `ConfigureAwait(false)` does not make blocking safe.
 ## Read the timeout stage
 
 `Diagnostics` is an immutable, best-effort snapshot. Counters are sampled concurrently,
-not atomically. `null` (rendered as `unknown` in the message) means unavailable, not zero.
+not atomically. `null` (rendered as `unknown` by `ToString()`) means unavailable, not zero.
 The stage describes the client's view of the command, not what Redis executed.
 
 | `Diagnostics.Stage` | Meaning at capture | First checks |
@@ -55,6 +55,14 @@ earlier attempts. See [command retries](command-retries.md).
 Prefer structured properties over parsing the exception message. Message wording and
 `Diagnostics.Hint` can change; the hint suggests checks rather than declaring a cause.
 
+The message holds only the command name, timeout budget, stage, and hint, so the same
+failure produces the same message each time and error trackers such as Sentry,
+Application Insights, and Seq can group it. The hint depends on some counters, for
+example whether writes are pending or the thread pool looks starved, so expect a few
+message variants per command and stage, one for each hint. The endpoint and the
+counters below are not in the message. `ToString()`, which most loggers write, adds them on a
+`Timeout diagnostics:` line after the message.
+
 | Properties | Interpretation |
 | --- | --- |
 | `Endpoint`, `ConnectionId`, `ServerClientId` | Physical endpoint, process-local connection identity, and Redis `CLIENT ID` when already known. `ConnectionId` is not the server ID. Capture does not query Redis. |
@@ -67,9 +75,9 @@ Prefer structured properties over parsing the exception message. Message wording
 | `PendingWorkItems`, `PossibleThreadPoolStarvation` | Queued work and a heuristic: work is queued and busy workers have reached the minimum. This is evidence to investigate, not a diagnosis. |
 | `ThreadPoolProbe` | Latest process-wide scheduling sample: check `SchedulingDelay`, `CapturedAt`, and `IsPending`. A pending sample's delay is a lower bound; an old sample may not describe this incident. |
 
-The snapshot contains no keys, values, credentials, or command arguments. The message
-does include endpoint host/port when known. For example, capture the structured fields
-with your application's logger:
+The snapshot contains no keys, values, credentials, or command arguments. `ToString()`
+includes the endpoint host and port when known. To capture the structured fields as
+separate log properties, pass them to your application's logger:
 
 ```csharp
 try
@@ -141,8 +149,8 @@ pool does not apply to v3 or to Respire.
 | `in` (bytes available on the socket), `in-pipe` (bytes buffered in the read pipe) | No direct inbound-byte counter in the timeout snapshot. `InflightBytes` counts requests, not unread replies. Distinguish socket availability from bytes already buffered when checking payload sizes and read progress. |
 | `out-pipe` (outbound buffered bytes) | Closest: `PendingWriteBytes`; transport boundaries differ. |
 | `inst` (operations since heartbeat) | No direct timeout field. Correlate command throughput using [observability](../integrations/observability.md). |
-| `IOCP: Busy/Min`, `WORKER: Busy/Min` | `BusyIoThreads`/`MinIoThreads` and `BusyWorkerThreads`/`MinWorkerThreads`; message labels are `IO busy/min` and `workers busy/min`. |
-| `POOL: QueuedItems` | `PendingWorkItems` (`pending work` in the message), plus `ThreadPoolProbe` to measure scheduling delay. |
+| `IOCP: Busy/Min`, `WORKER: Busy/Min` | `BusyIoThreads`/`MinIoThreads` and `BusyWorkerThreads`/`MinWorkerThreads`; `ToString()` labels them `IO busy/min` and `workers busy/min`. |
+| `POOL: QueuedItems` | `PendingWorkItems` (`pending work` in `ToString()`), plus `ThreadPoolProbe` to measure scheduling delay. |
 | Historical v2 `mgr` availability | No equivalent. |
 
 ## Choose timeout settings after diagnosis

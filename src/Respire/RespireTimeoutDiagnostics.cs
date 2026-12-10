@@ -22,7 +22,9 @@ public enum RespireCommandStage
 /// <remarks>
 /// Counters can change concurrently and are not an atomic view of the connection. Null means
 /// the information was unavailable. No keys, values, credentials, or command arguments are captured.
-/// The exception message includes the observed endpoint host and port when available.
+/// The exception message contains only the command name, timeout, stage, and hint, so it stays stable
+/// across occurrences; <see cref="RespireTimeoutException.ToString"/> adds these counters and the
+/// observed endpoint host and port when available.
 /// Sending bytes does not prove that Redis received or executed them. Cause hints are diagnostic
 /// possibilities, not a determination of server or network health.
 /// Read and write ages use the monotonic TickCount64 clock with platform-dependent millisecond
@@ -252,10 +254,10 @@ public sealed class RespireTimeoutDiagnostics
         => value?.ToString() ?? "unknown";
 
     internal string Describe()
-        => $"Stage={Stage}; endpoint={Display(Endpoint)}; connection={Display(ConnectionId)}; " +
+        => $"endpoint={Display(Endpoint)}; connection={Display(ConnectionId)}; " +
            $"in-flight={Display(InflightCount)}; in-flight bytes={Display(InflightBytes)}; pending write bytes={Display(PendingWriteBytes)}; " +
            $"last read={Display(TimeSinceLastRead)}; last write={Display(TimeSinceLastWrite)}; reconnecting={Display(IsReconnecting)}; " +
            $"workers busy/min={Display(BusyWorkerThreads)}/{Display(MinWorkerThreads)}; IO busy/min={Display(BusyIoThreads)}/{Display(MinIoThreads)}; " +
            $"pending work={Display(PendingWorkItems)}; probe delay={Display(ThreadPoolProbe?.SchedulingDelay)}; " +
-           $"probe pending={Display(ThreadPoolProbe?.IsPending)}; probe sampled at={Display(ThreadPoolProbe?.CapturedAt)}. {Hint}";
+           $"probe pending={Display(ThreadPoolProbe?.IsPending)}; probe sampled at={Display(ThreadPoolProbe?.CapturedAt)}.";
 }

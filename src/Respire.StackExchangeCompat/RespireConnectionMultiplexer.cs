@@ -105,6 +105,17 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
     /// <inheritdoc />
     public override string ToString() => Configuration;
 
+    /// <summary>
+    /// Accepted for StackExchange.Redis compatibility and has no effect on exception text. Timeout
+    /// messages and diagnostics hold no keys, values, credentials, or command arguments. Server error
+    /// replies, such as an error raised by a Lua script, reach <c>RespireServerException.Message</c>
+    /// as the server sent them and can contain command data.
+    /// </summary>
+    public bool IncludeDetailInExceptions
+    {
+        get; set;
+    }
+
     /// <inheritdoc />
     public int TimeoutMilliseconds => _configuration.CommandTimeout is { } timeout
         ? (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue) : Timeout.Infinite;

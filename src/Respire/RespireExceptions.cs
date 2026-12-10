@@ -382,12 +382,34 @@ public sealed class RespireTimeoutException : RespireException
         get;
     }
 
+    /// <summary>
+    /// Returns the exception description, followed by the counters captured in <see cref="Diagnostics"/>.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Exception.Message"/> leaves out counters, timings, and the endpoint, so error trackers
+    /// can group the same failure. This text keeps them for logs.
+    /// </remarks>
+    public override string ToString()
+    {
+        var text = base.ToString();
+
+        if (ReferenceEquals(Diagnostics, RespireTimeoutDiagnostics.Unavailable))
+        {
+            return text;
+        }
+
+        var details = Environment.NewLine + "Timeout diagnostics: " + Diagnostics.Describe();
+        var messageStart = text.IndexOf(Message, StringComparison.Ordinal);
+        return messageStart < 0 ? text + details : text.Insert(messageStart + Message.Length, details);
+    }
+
+    // Keep the message stable for one command, budget, and stage: counters belong in Diagnostics and ToString.
     private static string CreateMessage(string commandName, TimeSpan timeout, RespireTimeoutDiagnostics diagnostics)
-        => $"{commandName} timed out after {timeout.TotalMilliseconds:0}ms. " +
+        => $"{commandName} timed out after {timeout.TotalMilliseconds:0}ms at stage {diagnostics.Stage}. " +
            (diagnostics.Stage is RespireCommandStage.Connecting or RespireCommandStage.WaitingForCapacity
                ? "The command had not been enqueued on the inspected connection. "
                : "The command may still execute on the server; only the wait was abandoned. ") +
-           diagnostics.Describe() + " Review RespireOptions.CommandTimeout if the observed latency is expected.";
+           diagnostics.Hint + " Review RespireOptions.CommandTimeout if the observed latency is expected.";
 }
 
 /// <summary>
