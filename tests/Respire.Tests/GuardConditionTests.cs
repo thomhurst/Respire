@@ -61,6 +61,18 @@ public class GuardConditionTests
             .IsEqualTo(matches);
 
     [Test]
+    public async Task JsonEqualityMatchesAnExpectedValueAtTheDepthLimit()
+    {
+        // 64 nested arrays: the deepest expected value the factory accepts. The JSON.GET reply wraps it in one more array.
+        var expected = new string('[', 64) + new string(']', 64);
+        var condition = RespireCondition.JsonPathEquals("key", "$.status", expected);
+
+        await Assert.That(condition.Matches(Encoding.UTF8.GetBytes("[" + expected + "]"))).IsTrue();
+        await Assert.That(() => RespireCondition.JsonPathEquals("key", "$.status", "[" + expected + "]")).ThrowsException()
+            .WithExceptionType(typeof(JsonException));
+    }
+
+    [Test]
     [Arguments("[3]", RespireComparison.LessThan, 4L, true)]
     [Arguments("[3]", RespireComparison.GreaterThan, 4L, false)]
     [Arguments("[3.5]", RespireComparison.GreaterThan, 3L, true)]

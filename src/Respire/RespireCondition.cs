@@ -168,7 +168,7 @@ public sealed class RespireCondition
     {
         ValidatePath(path);
         ArgumentNullException.ThrowIfNull(json);
-        using var document = JsonDocument.Parse(json);
+        using var document = JsonDocument.Parse(json, ExpectedDocumentOptions);
         return new(GuardKind.JsonEquals, key, RespireComparison.Equal, 0, 0, isInteger: false, path,
             document.RootElement.Clone());
     }
@@ -207,6 +207,14 @@ public sealed class RespireCondition
     // Bounds the digits and exponent of exactly compared text so a hostile value cannot force a huge power of ten.
     private const int MaxExactNumberLength = 4096;
 
+    // Depth limit for the expected value of JsonPathEquals (the System.Text.Json default).
+    private const int MaxExpectedJsonDepth = 64;
+
+    private static readonly JsonDocumentOptions ExpectedDocumentOptions = new() { MaxDepth = MaxExpectedJsonDepth };
+
+    // JSON.GET wraps the selected value in a match array, so the reply needs one more level than the expected value.
+    private static readonly JsonDocumentOptions ReplyDocumentOptions = new() { MaxDepth = MaxExpectedJsonDepth + 1 };
+
     // Evaluates a client-side condition against the reply of GET (Number) or JSON.GET (JSON kinds).
     internal bool Matches(ReadOnlySpan<byte> reply)
     {
@@ -225,7 +233,7 @@ public sealed class RespireCondition
 
         try
         {
-            document = JsonDocument.Parse(reply.ToArray());
+            document = JsonDocument.Parse(reply.ToArray(), ReplyDocumentOptions);
         }
         catch (JsonException)
         {
