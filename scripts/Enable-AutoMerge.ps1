@@ -11,8 +11,9 @@
 #
 # GitHub then merges once the `Main` ruleset's required `CI Passed` check passes. That
 # check aggregates ci.yml jobs and the other applicable pull request CI workflows.
-# A later push to the PR disarms auto-merge (the `disarm-auto-merge` job in
-# claude-code-review.yml), so each new head needs its own review and a new call here.
+# A later push to the PR disarms auto-merge (.github/workflows/disarm-auto-merge.yml), so
+# each new head needs its own review and a new call here. On a PR from a fork, GitHub disarms
+# it only when the pusher has no write access.
 #
 # The caller must read and address every review body, inline finding, and issue
 # comment BEFORE running this; the gate cannot judge review content on its own.

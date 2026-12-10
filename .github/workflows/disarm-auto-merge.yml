@@ -1,0 +1,53 @@
+name: Disarm Auto-Merge
+
+# Auto-merge is armed for one reviewed head (scripts/Enable-AutoMerge.ps1). A push to the
+# PR replaces that head, so turn auto-merge off until the new head is reviewed and re-armed.
+# `CI Passed` waits for this workflow and fails if it fails (scripts/workflows/PrWorkflowGate.py).
+#
+# pull_request, not pull_request_target: GitHub blocks pull_request_target by default in
+# public repositories. This job needs no secrets, checks out nothing and runs no PR code.
+on:
+  pull_request:
+    types: [synchronize]
+
+permissions: {}
+
+# No concurrency group: a cancelled run would fail `CI Passed`, and disarming twice is safe.
+jobs:
+  disarm-auto-merge:
+    # A fork's token is read-only, so this job cannot disarm there. GitHub turns auto-merge off
+    # itself when someone without write access pushes. It stays on when someone with write
+    # access pushes to a fork's branch, so disarm it by hand before such a push.
+    if: github.event.pull_request.auto_merge != null && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Disarm auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          EVENT_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # Runs can finish out of order. A run for an older push must not turn off auto-merge
+          # that was armed for a newer, reviewed head; the newer push has its own run. When the
+          # head cannot be read, disarm anyway.
+          head=$(gh pr view "$PR" --json headRefOid --jq .headRefOid) || head=
+          if [ -n "$head" ] && [ "$head" != "$EVENT_HEAD" ]; then
+            echo "::notice::Head moved to $head after this push; its own run handles auto-merge."
+            exit 0
+          fi
+
+          # The event is a snapshot: auto-merge may already be off, for example after a second
+          # push. Fail only when it is still on, or when its state cannot be read.
+          if ! gh pr merge "$PR" --disable-auto; then
+            armed=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')
+            if [ "$armed" != false ]; then
+              echo "::error::Auto-merge is still on for a head that was not reviewed. Turn it off with: gh pr merge $PR --disable-auto"
+              exit 1
+            fi
+          fi
+          echo "::notice::Auto-merge disarmed by a push; re-arm with scripts/Enable-AutoMerge.ps1 after this head's review."
