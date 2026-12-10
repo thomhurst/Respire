@@ -37,9 +37,23 @@ internal static class TlsFailureHints
         {
             // The server presented a certificate, so it speaks TLS. Only a name mismatch has
             // a configuration hint; other chain failures keep the platform message.
-            return error is AuthenticationException && (errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0
-                ? WithHint(error, CreateNameMismatchHint(targetHost))
-                : error;
+            if (error is not AuthenticationException || errors == SslPolicyErrors.None)
+            {
+                return error;
+            }
+
+            var nameMismatch = (errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0;
+
+            // The observer's callback makes SslStream report a rejection by a user callback.
+            // Without a configured callback, restore the message SslStream reports for its
+            // default validation.
+            if (observer.DefaultValidationMessage is { } defaultMessage)
+            {
+                var message = nameMismatch ? defaultMessage + " " + CreateNameMismatchHint(targetHost) : defaultMessage;
+                return new AuthenticationException(message, error);
+            }
+
+            return nameMismatch ? WithHint(error, CreateNameMismatchHint(targetHost)) : error;
         }
 
         // No certificate reached validation: the peer closed the connection, answered with
@@ -128,11 +142,43 @@ internal sealed class TlsValidationObserver
         get; private set;
     }
 
+    /// <summary>
+    /// The message SslStream reports when its default validation rejects the certificate, or
+    /// <see langword="null"/> when a callback is configured or no rejected certificate arrived.
+    /// </summary>
+    internal string? DefaultValidationMessage
+    {
+        get; private set;
+    }
+
     private bool Validate(object sender, X509Certificate? certificate, X509Chain? chain, SslPolicyErrors errors)
     {
         Errors = errors;
 
+        if (_configured is null && errors != SslPolicyErrors.None)
+        {
+            DefaultValidationMessage = CreateDefaultValidationMessage(chain, errors);
+        }
+
         // Without a callback, SslStream accepts only a certificate with no errors.
         return _configured is null ? errors == SslPolicyErrors.None : _configured(sender, certificate, chain, errors);
+    }
+
+    // Matches the wording SslStream uses for a certificate its default validation rejects.
+    private static string CreateDefaultValidationMessage(X509Chain? chain, SslPolicyErrors errors)
+    {
+        var chainStatus = X509ChainStatusFlags.NoError;
+
+        if (chain is not null)
+        {
+            foreach (var status in chain.ChainStatus)
+            {
+                chainStatus |= status.Status;
+            }
+        }
+
+        return errors == SslPolicyErrors.RemoteCertificateChainErrors && chainStatus != X509ChainStatusFlags.NoError
+            ? $"The remote certificate is invalid because of errors in the certificate chain: {chainStatus}"
+            : $"The remote certificate is invalid according to the validation procedure: {errors}";
     }
 }

@@ -137,19 +137,23 @@ public class TlsFailureHintTests
         var error = await CaptureConnectFailureAsync(server.Port, new RespireConnectionOptions { UseTls = true },
             deadline.Token, host: "localhost");
 
+        // No callback is configured, so the message matches SslStream's default validation
+        // rather than a rejection by the validation callback Respire installs.
         await Assert.That(error).IsTypeOf<AuthenticationException>();
+        await Assert.That(error.Message).StartsWith("The remote certificate is invalid");
+        await Assert.That(error.Message).DoesNotContain("RemoteCertificateValidationCallback");
         await Assert.That(error.Message).DoesNotContain(TlsFailureHints.ServerWithoutTlsHint);
         await Assert.That(error.Message).DoesNotContain("does not match the expected host name");
-        await Assert.That(error.InnerException is AuthenticationException).IsFalse();
     }
 
     [Test]
     public async Task RefusedConnection_KeepsItsMessage()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
+        // A bound socket that never listens refuses connections and keeps the port, so a
+        // listener started by a parallel test cannot take it.
+        using var bound = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+        bound.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+        var port = ((IPEndPoint)bound.LocalEndPoint!).Port;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
         foreach (var useTls in new[] { false, true })
