@@ -26,6 +26,22 @@ internal abstract partial class CompatDatabaseAsync
     public Task<RedisValue> StringGetAsync(RedisKey key, CommandFlags flags)
         => Send(RespireCommands.String.GET, [Key(key)], flags, Scalar);
 
+    // Reads the value and TTL in one script so an expiry between them cannot split the pair.
+    // Replica routing needs the read-only script command (Redis 7 or later).
+    public Task<RedisValueWithExpiry> StringGetWithExpiryAsync(RedisKey key, CommandFlags flags)
+        => Send(((int)flags & 12) is 8 or 12 ? RespireCommands.Scripting.EVAL_RO : RespireCommands.Scripting.EVAL,
+            [StringCommands.GetWithTimeToLiveScript.Source, 1, Key(key)], flags, static result =>
+            {
+                if (result is null || result.IsNull)
+                {
+                    return new RedisValueWithExpiry(RedisValue.Null, null);
+                }
+
+                var milliseconds = (long)result[1];
+                return new RedisValueWithExpiry((RedisValue)result[0],
+                    milliseconds < 0 ? null : TimeSpan.FromMilliseconds(milliseconds));
+            });
+
     public Task<RedisValue[]> StringGetAsync(RedisKey[] keys, CommandFlags flags)
     {
         ArgumentNullException.ThrowIfNull(keys);

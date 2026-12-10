@@ -245,6 +245,22 @@ CachedJob? job = await redis.Strings.GetAndDeleteAsync<CachedJob>("jobs:next");
 - Generic get-and forms deserialize with the client serializer.
 - Hash fields use `GetAndRemoveAsync` and `GetAndExpireAsync`. Removing the last field deletes the hash.
 
+To read a string and its remaining TTL together, use `GetWithTimeToLiveAsync`. Two separate reads can
+disagree: if the key expires between `GET` and `PTTL`, you get a value with a missing TTL, or the reverse.
+
+```csharp
+var (token, ttl) = await redis.Strings.GetWithTimeToLiveAsync("session:42");
+
+if (ttl.Exists && ttl.TimeToLive is { } remaining && remaining < TimeSpan.FromMinutes(5))
+{
+    await redis.Keys.ExpireAsync("session:42", TimeSpan.FromMinutes(30));
+}
+```
+
+- The result's `Ttl` is a `RespireTtlResult`: `Exists` is false for a missing key, and `HasExpiry` is false for a key without an expiry. `Found` is a shortcut for `Ttl.Exists`.
+- `GetWithTimeToLiveAsync<T>` deserializes the value with the client serializer. Batches and transactions queue `GetWithTimeToLive`.
+- The read runs as a small Lua script, so the server must allow scripts. It always runs on the primary, and it does not change the TTL. Use `GetAndExpireAsync` to change it.
+
 `TypeAsync` returns `RespireKeyType`. A type this Respire version does not recognize returns `Unknown`. Redis 8.12 reports `Bitmap` for a bitmap stored natively, which happens when the `bitmap-default-roaring` configuration is on; other bitmaps are strings and report `String`. `ScanAsync` accepts the same types as its `type` filter, except `None` and `Unknown`.
 
 Rename and copy have conditional forms:

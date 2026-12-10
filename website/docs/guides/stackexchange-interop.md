@@ -204,6 +204,7 @@ Each member has sync and async variants.
 | `KeyDelete` | One key or an array of keys; original deletion boolean/count |
 | `KeyExists`, `KeyPersist`, `KeyTimeToLive` | Existence boolean (or array count), original persistence outcome, and millisecond TTL; TTL is null for missing or persistent keys |
 | `StringGet` | One key or an array; binary values and nulls in original key order, including repeated keys |
+| `StringGetWithExpiry` | Binary value and TTL read atomically by one Lua script; a null value and null expiry for a missing key, and a null expiry for a persistent key. `PreferReplica` and `DemandReplica` send `EVAL_RO` (Redis 7 or later) |
 | `StringIncrement`, `StringDecrement` | Signed 64-bit integer overloads; Redis integer parsing, overflow errors, and original counter result |
 | `SetAdd`, `SetRemove` | One binary member or an array; original addition/removal boolean or count |
 | `SetMembers`, `SetLength` | Binary members and original cardinality; member order follows Redis and is not guaranteed |
