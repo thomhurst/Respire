@@ -445,6 +445,37 @@ public class ReplicaReconnectBacklogTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task FailFastViewDoesNotEnterQueueWhileTheClientQueues(bool hedged)
+    {
+        await using var fixture = await Fixture.CreateAsync(hedged: hedged);
+        var view = (RespireClient)fixture.View.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await Assert.That(async () => await view.GetStringAsync("unsent").AsTask().WaitAsync(Limit))
+            .Throws<RespireConnectionException>();
+        await Assert.That(fixture.Client.Core.ReadRouter.IsBacklogDraining).IsFalse();
+        await Assert.That(fixture.Replica.ReceivedCommands.Contains("GET unsent")).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task QueueViewWaitsForReplicaWhileTheClientFailsFast(bool hedged)
+    {
+        await using var fixture = await Fixture.CreateAsync(policy: RespireBacklogPolicy.FailFast, hedged: hedged);
+        var view = (RespireClient)fixture.View.WithBacklogPolicy(RespireBacklogPolicy.Queue);
+        var pending = view.GetStringAsync("queued").AsTask();
+
+        await fixture.Connecting.Task.WaitAsync(Limit);
+        await Assert.That(pending.IsCompleted).IsFalse();
+
+        fixture.Resume.TrySetResult();
+        await Assert.That(await pending.WaitAsync(Limit)).IsEqualTo("value");
+        await Assert.That(fixture.Primary.ReceivedCommands.Any(command => command.StartsWith("GET ", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task QueuedReadsOwnBorrowedArguments(bool fireAndForget)
     {
         await using var fixture = await Fixture.CreateAsync();
@@ -670,7 +701,7 @@ public class ReplicaReconnectBacklogTests
         // router boundary directly so its recovery gate cannot wait on a static empty set.
         var router = client.Core.ReadRouter;
         await router.GetConnectionAsync(RespireReadFrom.ReplicaPreferred, default, default);
-        var strict = router.SelectForDispatchAsync(RespireReadFrom.Replica, default, default).AsTask();
+        var strict = router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Replica, default, default).AsTask();
         await Assert.That(async () => await strict.WaitAsync(Limit)).ThrowsExactly<RespireConnectionException>();
         await Assert.That(client.Core.ReadRouter.IsBacklogDraining).IsFalse();
         await Assert.That(primary.ReceivedCommands.Contains("GET strict")).IsFalse();
@@ -693,8 +724,7 @@ public class ReplicaReconnectBacklogTests
         });
 #pragma warning restore RESP010
         await client.WithReadFrom(RespireReadFrom.ReplicaPreferred).GetStringAsync("fallback");
-        await Assert.That(async () => await client.Core.ReadRouter.SelectForDispatchAsync(
-            RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit))
+        await Assert.That(async () => await client.Core.ReadRouter.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit))
             .ThrowsExactly<RespireConnectionException>();
         await Assert.That(client.Core.ReadRouter.IsBacklogDraining).IsFalse();
     }
@@ -743,7 +773,7 @@ public class ReplicaReconnectBacklogTests
 
         cold.SuppressReply = command => command == "ROLE";
         rotation.SetValue(router, Array.FindIndex(endpoints, endpoint => endpoint.Port == cold.Port) - 1);
-        var selected = await router.SelectForDispatchAsync(RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit);
+        var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit);
         await Assert.That(selected?.Port).IsEqualTo(healthy.Port);
         await Assert.That(router.IsBacklogDraining).IsFalse();
     }
@@ -779,13 +809,13 @@ public class ReplicaReconnectBacklogTests
             validating.TrySetResult();
             return true;
         };
-        var selected = await router.SelectForDispatchAsync(policy, default, default).AsTask().WaitAsync(Limit);
+        var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, policy, default, default).AsTask().WaitAsync(Limit);
         await Assert.That(selected?.Port).IsEqualTo(primary.Port);
         await validating.Task.WaitAsync(Limit);
         await Assert.That(router.IsBacklogDraining).IsFalse();
         await cold.SendRawAsync(ReplicaRole);
         await router.GetConnectionAsync(RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit);
-        var recovered = await router.SelectForDispatchAsync(policy, default, default);
+        var recovered = await router.SelectForDispatchAsync(client.BacklogPolicy, policy, default, default);
         await Assert.That(recovered?.Port).IsEqualTo(cold.Port);
         await Assert.That(cold.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(1);
     }
@@ -838,7 +868,7 @@ public class ReplicaReconnectBacklogTests
         // rather than rotating back to the already validated socket.
         try
         {
-            await router.SelectForDispatchAsync(policy, default, default).AsTask().WaitAsync(Limit);
+            await router.SelectForDispatchAsync(client.BacklogPolicy, policy, default, default).AsTask().WaitAsync(Limit);
         }
         finally { resumeValidation.TrySetResult(); }
 
@@ -849,7 +879,7 @@ public class ReplicaReconnectBacklogTests
 
         for (var index = 0; index < 4; index++)
         {
-            await Assert.That((await router.SelectForDispatchAsync(policy, default, default))?.Port).IsEqualTo(replica.Port);
+            await Assert.That((await router.SelectForDispatchAsync(client.BacklogPolicy, policy, default, default))?.Port).IsEqualTo(replica.Port);
         }
 
         await Assert.That(replica.ReceivedCommands.Count(command => command == "ROLE")).IsEqualTo(2);
@@ -872,7 +902,7 @@ public class ReplicaReconnectBacklogTests
 #pragma warning restore RESP010
         var router = client.Core.ReadRouter;
         await router.GetConnectionAsync(RespireReadFrom.Replica, default, default);
-        var selected = await router.SelectForDispatchAsync(RespireReadFrom.PrimaryPreferred, default, default).AsTask().WaitAsync(Limit);
+        var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.PrimaryPreferred, default, default).AsTask().WaitAsync(Limit);
         await Assert.That(selected?.Port).IsEqualTo(replica.Port);
         await Assert.That(primary.ReceivedCommands).IsEmpty();
         await Assert.That(router.IsBacklogDraining).IsFalse();
@@ -902,7 +932,7 @@ public class ReplicaReconnectBacklogTests
 
         try
         {
-            var selected = await router.SelectForDispatchAsync(RespireReadFrom.Nearest, default, default);
+            var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Nearest, default, default);
             await Assert.That(selected?.Port).IsEqualTo(replica.Port);
             await Assert.That(router.IsBacklogDraining).IsFalse();
         }
@@ -961,8 +991,7 @@ public class ReplicaReconnectBacklogTests
 
         try
         {
-            var selected = await router.SelectForDispatchAsync(
-                required ? RespireReadFrom.Nearest : RespireReadFrom.Replica, default, default);
+            var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, required ? RespireReadFrom.Nearest : RespireReadFrom.Replica, default, default);
             await Assert.That(selected?.Port).IsEqualTo(required ? primary.Port : replica.Port);
             await validating.Task.WaitAsync(Limit);
             await Assert.That(router.IsBacklogDraining).IsFalse();
@@ -973,7 +1002,7 @@ public class ReplicaReconnectBacklogTests
 
         if (required)
         {
-            var recovered = await router.SelectForDispatchAsync(RespireReadFrom.Nearest, default, default);
+            var recovered = await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Nearest, default, default);
             await Assert.That(recovered?.Port).IsEqualTo(replica.Port);
         }
 
@@ -1077,7 +1106,7 @@ public class ReplicaReconnectBacklogTests
         var continuation = new ReadAffinity();
         // Model the interleaving at selection/admission: the fresh scan has selected and
         // pinned its first server, then another read starts draining before it can dispatch.
-        await router.SelectForDispatchAsync(RespireReadFrom.Replica, default, default, cursorRead: true, fresh);
+        await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Replica, default, default, cursorRead: true, fresh);
         await router.GetCursorConnectionAsync(RespireReadFrom.Replica, continuation, false, default, default);
         var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -100,6 +100,42 @@ failure when no usable command connection is available. Connection recovery itse
 `ReconnectPolicy` controls replacement backoff and attempt limits; `BacklogPolicy` controls
 whether eligible unsent work waits for that replacement.
 
+#### Choose the policy per command {#per-command-backlog-policy}
+
+`WithBacklogPolicy` returns a view of the client that applies another policy. Use it when most
+commands should wait but some should fail at once, for example a cache read that falls back to
+the database while Redis is unavailable:
+
+```csharp
+IRespireClient failFast = redis.WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+string? cached = null;
+
+try
+{
+    cached = await failFast.Strings.GetStringAsync("product:42");
+}
+catch (RespireConnectionException)
+{
+    // Redis is reconnecting; read the database instead of waiting.
+}
+```
+
+The view shares the client's connections and `BacklogCapacity`, and keeps its key prefix, read
+routing and client-side cache settings. It applies to typed, raw and fire-and-forget commands,
+and to batches and transactions created from it. Create the view once and reuse it; disposing a
+new view does not close the client. The reverse also works: on a client configured with `FailFast`,
+`WithBacklogPolicy(RespireBacklogPolicy.Queue)` lets selected commands wait.
+
+- A fail-fast command does not wait behind commands that other views have queued. When a
+  connection is already usable, it can be sent before those queued commands.
+- The client's [command retry policy](command-retries.md) still applies. If it retries connection
+  failures, a fail-fast command fails only after those retries.
+- `WithBacklogPolicy` is an extension method backed by the `IRespireBacklogPolicyClient`
+  interface. `RespireClient` and its views implement it. A custom `IRespireClient` or decorator
+  that does not implement `IRespireBacklogPolicyClient` throws `NotSupportedException`; to
+  support views, implement the interface and forward to the wrapped client.
+
 With Sentinel, the queue survives a primary failover. Before each queued operation is sent,
 Respire rediscovers the current primary and validates it with `ROLE`; queued commands never
 go to a retired primary. A finite reconnect policy limits repeated discovery rounds, and

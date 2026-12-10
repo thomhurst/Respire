@@ -560,7 +560,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
                 var clusterSlot = _hasClusterSlot ? _clusterSlot : (int?)null;
                 result = connection is null && !_hasCursorContinuation && core.Cluster is { } backlogCluster
-                    && backlogCluster.ShouldBacklog(clusterSlot)
+                    && backlogCluster.ShouldBacklog(_client.BacklogPolicy, clusterSlot)
                     ? await _client.RunClusterBacklogAsync("MULTI/EXEC", clusterSlot, RespireReadFrom.Primary,
                         cancellationToken, deadline, observation, (ready, originalDeadline) =>
                         {
@@ -880,7 +880,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                     }
                     catch (RespireConnectionException error) when (!sendAttempted && !clusterBacklogDispatch
                         && _watchConnection is null && !ConnectionPolicy.IsImportSession && !_hasCursorContinuation
-                        && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(slot) == true)
+                        && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(_client.BacklogPolicy, slot) == true)
                     {
                         // Only initial acquisition is definitely unsent. Routing and command retries retain ownership later.
                         acquisition.Dispose();

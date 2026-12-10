@@ -40,6 +40,7 @@
         "SubscribePatternAsync(RespireChannel,RespireSubscriptionOptions,CancellationToken):ValueTask<RespireSubscription>",
         "SubscribeShardedAsync(ReadOnlySpan<RespireChannel>,RespireSubscriptionOptions,CancellationToken):ValueTask<RespireSubscription>",
         "SubscribeShardedAsync(RespireChannel,RespireSubscriptionOptions,CancellationToken):ValueTask<RespireSubscription>",
+        "WithBacklogPolicy(RespireBacklogPolicy):IRespireClient",
         "WithKeyPrefix(RespireKey):IRespireClient",
         "WithKeyPrefix(string):IRespireClient",
         "WithPubSubPrefix(RespireKey):IRespireClient",

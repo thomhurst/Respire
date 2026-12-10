@@ -95,7 +95,7 @@ public sealed partial class RespireClient
         // Share only the missing wire fields. Each waiter keeps its own cached values,
         // result ordering, and ownership, even when different full requests join this producer.
         using var response = await (cache.CoalesceConcurrentMisses
-            ? cache.CoalesceReadAsync(new ClientCacheCommandKey("HMGET", key.AsValue(), fields),
+            ? cache.CoalesceReadAsync(new ClientCacheCommandKey("HMGET", key.AsValue(), fields), _backlogPolicy,
                 (Client: this, Key: key, Fields: fields, Cache: cache),
                 static (state, token, producerObservation) => state.Client.FetchHashFieldsAsync(state.Key, state.Fields, state.Cache, token, producerObservation),
                 cancellationToken, observation)

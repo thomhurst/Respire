@@ -123,6 +123,7 @@ public sealed partial class RespireClient
             ? await cache.CoalesceReadAsync(
                 new ClientCacheCommandKey("GETORSET", key.AsValue(), CacheAsideType<T>.Identity,
                     absolute ? "PXAT" : "PX", milliseconds),
+                _backlogPolicy,
                 (Client: this, Key: key, Factory: factory, Expiry: expiry),
                 static (state, token, producerObservation) => state.Client.ProduceCacheAsideAsync(
                     state.Key, state.Factory, state.Expiry, token, producerObservation),

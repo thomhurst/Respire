@@ -131,7 +131,7 @@ public class ReplicaDispatchReviewTests
         var router = client.Core.ReadRouter;
         // Prepare the physical sockets without recording successful dispatch selection.
         var selected = await router.GetReplicaFromEndpointsAsync(options.ReplicaEndpoints.ToArray(), default, default);
-        await Assert.That(router.CanQueue(RespireReadFrom.ReplicaPreferred)).IsFalse();
+        await Assert.That(router.CanQueue(client.BacklogPolicy, RespireReadFrom.ReplicaPreferred)).IsFalse();
 
         if (previouslySelected)
         {

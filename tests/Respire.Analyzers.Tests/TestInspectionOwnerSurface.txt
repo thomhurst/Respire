@@ -23,9 +23,9 @@ Respire.ClientSideCacheCoordinator | method BeginKeysMutation(RespireKey[]) : Mu
 Respire.ClientSideCacheCoordinator | method CanCacheOperation(string) : bool
 Respire.ClientSideCacheCoordinator | method CanTrack(in RespireKey) : bool
 Respire.ClientSideCacheCoordinator | method Clear() : void
-Respire.ClientSideCacheCoordinator | method CoalesceGetReadAsync`3(ClientCacheCommandKey, TReadState, Func<TReadState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<GetReadResult>>, TState, GetReadConverter<TState, TResult>, CancellationToken, RespireTelemetry.ErrorObservation) : ValueTask<TResult>
+Respire.ClientSideCacheCoordinator | method CoalesceGetReadAsync`3(ClientCacheCommandKey, RespireBacklogPolicy, TReadState, Func<TReadState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<GetReadResult>>, TState, GetReadConverter<TState, TResult>, CancellationToken, RespireTelemetry.ErrorObservation) : ValueTask<TResult>
 Respire.ClientSideCacheCoordinator | method CoalesceReadAsync`1(ClientCacheCommandKey, TState, Func<TState, CancellationToken, ValueTask<RespValue>>, CancellationToken) : ValueTask<RespValue>
-Respire.ClientSideCacheCoordinator | method CoalesceReadAsync`1(ClientCacheCommandKey, TState, Func<TState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<RespValue>>, CancellationToken, RespireTelemetry.ErrorObservation) : ValueTask<RespValue>
+Respire.ClientSideCacheCoordinator | method CoalesceReadAsync`1(ClientCacheCommandKey, RespireBacklogPolicy, TState, Func<TState, CancellationToken, RespireTelemetry.ErrorObservation, ValueTask<RespValue>>, CancellationToken, RespireTelemetry.ErrorObservation) : ValueTask<RespValue>
 Respire.ClientSideCacheCoordinator | method CompleteRead(in ReadToken, in RespValue, bool, string?) : CacheEntry?
 Respire.ClientSideCacheCoordinator | method FlushForContinuityLoss() : void
 Respire.ClientSideCacheCoordinator | method FlushForContinuityLossWithoutMetrics() : int

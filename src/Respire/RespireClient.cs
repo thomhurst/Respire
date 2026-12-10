@@ -18,7 +18,7 @@ namespace Respire;
 /// intentionally block (BLPOP-style waits) transparently run on dedicated pooled connections
 /// instead, so they are fully supported.
 /// </summary>
-public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+public sealed partial class RespireClient : IRespireClient, IRespireNameResolver, IRespireBacklogPolicyClient
 {
     private readonly ClientCore _core;
     private readonly KeyPrefix? _keyPrefix;
@@ -48,13 +48,15 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     private readonly bool _bypassClientCache;
     private readonly bool _snapshotPrefixedBinaryKeys;
     private readonly RespireReadFrom _readFrom;
+    private readonly RespireBacklogPolicy _backlogPolicy;
     private static readonly bool s_getIsReadOnly = RespireCommands.String.GET.IsReadOnly;
     [ThreadStatic]
     private static PooledByteBufferWriter? s_serializationBuffer;
 
     private RespireClient(
         ClientCore core, KeyPrefix? keyPrefix, bool ownsCore, RespireReadFrom? readFrom = null, bool bypassClientCache = false,
-        bool snapshotPrefixedBinaryKeys = false, KeyPrefix? pubSubPrefix = null, CommandRetryPolicy? commandRetries = null)
+        bool snapshotPrefixedBinaryKeys = false, KeyPrefix? pubSubPrefix = null, CommandRetryPolicy? commandRetries = null,
+        RespireBacklogPolicy? backlogPolicy = null)
     {
         _core = core;
         CommandRetries = commandRetries ?? core.CommandRetries;
@@ -65,6 +67,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         _pubSubPatternPrefix = pubSubPrefix is null ? null : RespireChannel.EscapePattern(pubSubPrefix.Bytes);
         _ownsCore = ownsCore;
         _readFrom = readFrom ?? core.Options.ReadFrom;
+        _backlogPolicy = backlogPolicy ?? core.Options.BacklogPolicy;
         _broadcastTracking = core.Options.ClientSideCache?.TrackingMode == RespireClientTrackingMode.Broadcast;
         _optOutTracking = core.Options.ClientSideCache?.TrackingMode == RespireClientTrackingMode.OptOut;
     }
@@ -341,7 +344,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         ArgumentException.ThrowIfNullOrEmpty(prefix);
         return new RespireClient(_core, _keyPrefix is null ? new KeyPrefix(prefix) : _keyPrefix.Append(prefix),
             ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <inheritdoc/>
@@ -359,7 +363,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         return new RespireClient(_core, _keyPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _keyPrefix.Append(prefix),
             ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <inheritdoc/>
@@ -370,7 +375,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
             bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys,
             pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix) : _pubSubPrefix.Append(prefix),
-            commandRetries: CommandRetries);
+            commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <inheritdoc/>
@@ -389,7 +395,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
             bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys,
             pubSubPrefix: _pubSubPrefix is null ? new KeyPrefix(prefix.ToBytes()) : _pubSubPrefix.Append(prefix),
-            commandRetries: CommandRetries);
+            commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <inheritdoc/>
@@ -426,7 +433,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: readFrom,
             bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <inheritdoc/>
@@ -434,7 +442,26 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         => ReadCache is null
             ? this
             : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: true,
-                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+                backlogPolicy: _backlogPolicy);
+
+    /// <inheritdoc/>
+    public IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy)
+    {
+        if (!Enum.IsDefined(policy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy));
+        }
+
+        return policy == _backlogPolicy
+            ? this
+            : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
+                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+                backlogPolicy: policy);
+    }
+
+    /// <summary>The backlog policy that this client or view applies during recovery.</summary>
+    internal RespireBacklogPolicy BacklogPolicy => _backlogPolicy;
 
     // The compatibility view shares connections with the native client and limits only its own retries.
     internal RespireClient WithoutAmbiguousWriteRetries()
@@ -447,7 +474,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         }
 
         return new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom, bypassClientCache: _bypassClientCache,
-            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: policy);
+            snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: policy,
+            backlogPolicy: _backlogPolicy);
     }
 
     /// <summary>The cache consulted for reads; null when caching is disabled or bypassed by this view.</summary>
@@ -2003,7 +2031,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         }
 
         var created = new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: _readFrom,
-            bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: true, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+            bypassClientCache: _bypassClientCache, snapshotPrefixedBinaryKeys: true, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+            backlogPolicy: _backlogPolicy);
         return Interlocked.CompareExchange(ref _deferredBatchClient, created, null) ?? created;
     }
 
@@ -2578,7 +2607,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     {
         var identity = new ClientCacheCommandKey("GET", resolvedKey.AsValue());
         return cache.CoalesceGetReadAsync(
-            identity, (Client: this, Key: resolvedKey, Cache: cache, DecodeString: decodeString),
+            identity, _backlogPolicy, (Client: this, Key: resolvedKey, Cache: cache, DecodeString: decodeString),
             static (state, token, producerObservation) => state.Client.FetchGetCacheReadAsync(state.Key, state.Cache, token, 0,
                 static (int _, in ClientSideCacheCoordinator.GetReadResult value) => value,
                 transferResponse: true, decodeString: state.DecodeString, observation: producerObservation),
@@ -2791,7 +2820,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         var identity = new ClientCacheCommandKey("MGET", identityArguments);
         using var response = await cache.CoalesceReadAsync(
-            identity, (Client: this, Keys: missingKeys, Count: missingCount, Cache: cache, Slot: clusterSlot),
+            identity, _backlogPolicy, (Client: this, Keys: missingKeys, Count: missingCount, Cache: cache, Slot: clusterSlot),
             static (state, token, producerObservation) => state.Client.FetchManyAndCacheAsync(
                 state.Keys, state.Count, state.Cache, token, state.Client,
                 static (RespireClient _, in RespValue value) => value, transferResponse: true, clusterSlot: state.Slot,
@@ -3039,7 +3068,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         // Keep the budget across sends; successful selection does not imply the final route accepts the command.
         var discoveryPending = false;
 
-        if (_core.Options.BacklogPolicy == RespireBacklogPolicy.Queue)
+        if (_backlogPolicy == RespireBacklogPolicy.Queue)
         {
             retryDeadline = CreateCircuitDeadline(retryDeadline);
         }
@@ -3048,7 +3077,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         try
         {
-            if (initialConnection is null && cluster.ShouldBacklog(slot, readFrom))
+            if (initialConnection is null && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedTrackedClusterAsync(operation, cluster, command, cancellationToken,
                     slot, readFrom, onRedirect, track, observation, retryDeadline).ConfigureAwait(false);
@@ -3062,7 +3091,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                     ?? await cluster.GetReadConnectionAsync(slot, readFrom, backlogAcquisition.Token, observation).ConfigureAwait(false);
             }
             catch (RespireConnectionException error) when (initialConnection is null
-                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(slot, readFrom))
+                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedTrackedClusterAsync(operation, cluster, command, cancellationToken,
                     slot, readFrom, onRedirect, track, observation, retryDeadline).ConfigureAwait(false);
@@ -3576,7 +3605,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             ? this
             : new RespireClient(_core, _keyPrefix, ownsCore: false, readFrom: RespireReadFrom.Primary,
                 bypassClientCache: _bypassClientCache,
-                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries);
+                snapshotPrefixedBinaryKeys: _snapshotPrefixedBinaryKeys, pubSubPrefix: _pubSubPrefix, commandRetries: CommandRetries,
+                backlogPolicy: _backlogPolicy);
 
 #if NET
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -3612,7 +3642,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         => !cache.CoalesceConcurrentMisses
             ? FetchQueryAndCacheAsync(operation, command, cache, request, cancellationToken, observation)
             : cache.CoalesceReadAsync(
-                request.Query, (Client: this, Operation: operation, Command: command, Cache: cache, Request: request),
+                request.Query, _backlogPolicy, (Client: this, Operation: operation, Command: command, Cache: cache, Request: request),
                 static (state, token, producerObservation) => state.Client.FetchQueryAndCacheAsync(
                     state.Operation, state.Command, state.Cache, state.Request, token, producerObservation), cancellationToken, observation);
 
@@ -3969,7 +3999,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             observation = RespireTelemetry.ErrorObservation.Rent(force: true);
         }
 
-        if (_core.Options.BacklogPolicy == RespireBacklogPolicy.Queue && command is not IStreamingRespCommand)
+        if (_backlogPolicy == RespireBacklogPolicy.Queue && command is not IStreamingRespCommand)
         {
             retryDeadline = CreateCircuitDeadline(retryDeadline);
         }
@@ -3982,7 +4012,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             if (connection is null && !cursorContinuation && command is not IStreamingRespCommand
                 && !CommandDispatchAdmission<TCommand>.IsConnectionProtocol(in command)
-                && cluster.ShouldBacklog(slot, readFrom))
+                && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedClusterAsync(operation, cluster, command, cancellationToken, slot, readFrom,
                     storedProcedureName, noRedirect, firstAttempt, initialRetirement, initialRejection,
@@ -3992,7 +4022,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             }
 
             if (initialRetirement is not null && !cursorContinuation && connection is not null
-                && cluster.ShouldBacklog(slot, readFrom) && !cluster.IsBacklogDraining(slot))
+                && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom) && !cluster.IsBacklogDraining(slot))
             {
                 // The ready path proved this command unwritten before handing it back.
                 // Join the bounded queue if its replacement is still unavailable.
@@ -4026,7 +4056,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             }
             catch (RespireConnectionException error) when (initialConnection is null && !cursorContinuation
                 && command is not IStreamingRespCommand && !CommandDispatchAdmission<TCommand>.IsConnectionProtocol(in command)
-                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(slot, readFrom))
+                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedClusterAsync(operation, cluster, command, cancellationToken, slot, readFrom,
                     storedProcedureName, noRedirect, firstAttempt, initialRetirement, initialRejection,
@@ -4699,7 +4729,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         var delegatedErrors = false;
         var mayCloseWithoutReply = RespireCommand.MayCloseWithoutReply(operation);
 
-        if (mayCloseWithoutReply && _core.Options.BacklogPolicy == RespireBacklogPolicy.Queue)
+        if (mayCloseWithoutReply && _backlogPolicy == RespireBacklogPolicy.Queue)
         {
             deadline = CreateCircuitDeadline(deadline);
         }
@@ -4712,7 +4742,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             {
                 var slot = command.TryGetClusterSlot(out var commandSlot) ? commandSlot : (int?)null;
 
-                if (initialConnection is null && cluster.ShouldBacklog(slot))
+                if (initialConnection is null && cluster.ShouldBacklog(_backlogPolicy, slot))
                 {
                     await SendBackloggedClosingClusterAsync(operation, cluster, command, cancellationToken,
                         slot, storedProcedureName, allowReadFrom, observation, deadline).ConfigureAwait(false);
@@ -4727,7 +4757,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                         discovery: null, observation: observation).ConfigureAwait(false);
                 }
                 catch (RespireConnectionException error) when (initialConnection is null
-                    && error is not RespireReconnectLimitException && cluster.ShouldBacklog(slot))
+                    && error is not RespireReconnectLimitException && cluster.ShouldBacklog(_backlogPolicy, slot))
                 {
                     await SendBackloggedClosingClusterAsync(operation, cluster, command, cancellationToken,
                         slot, storedProcedureName, allowReadFrom, observation, deadline).ConfigureAwait(false);
@@ -5052,7 +5082,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         ClusterRouter.DiscoveryRound? discovery = null;
         var discoveryPending = false;
 
-        if (_core.Options.BacklogPolicy == RespireBacklogPolicy.Queue)
+        if (_backlogPolicy == RespireBacklogPolicy.Queue)
         {
             deadline = CreateCircuitDeadline(deadline);
         }
@@ -5061,7 +5091,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         try
         {
-            if (initialConnection is null && cluster.ShouldBacklog(slot, readFrom))
+            if (initialConnection is null && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedClusterBulkStreamAsync(operation, cluster, command, cancellationToken,
                     slot, readFrom, observation, deadline).ConfigureAwait(false);
@@ -5075,7 +5105,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                     backlogAcquisition.Token, observation).ConfigureAwait(false);
             }
             catch (RespireConnectionException error) when (initialConnection is null
-                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(slot, readFrom))
+                && error is not RespireReconnectLimitException && cluster.ShouldBacklog(_backlogPolicy, slot, readFrom))
             {
                 return await SendBackloggedClusterBulkStreamAsync(operation, cluster, command, cancellationToken,
                     slot, readFrom, observation, deadline).ConfigureAwait(false);
