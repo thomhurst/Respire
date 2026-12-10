@@ -848,7 +848,8 @@ internal sealed class BackplaneHost(WebApplication application, string connectio
         bool sharded, TimeSpan? ackTimeout = null, bool cluster = false, TimeSpan? remoteResultTimeout = null,
         RespireCommandHook? commandHook = null, BroadcastTrace? trace = null, RespireKey pubSubPrefix = default,
         RespireClient? sharedClient = null, Action<RespireSignalROptions>? configure = null, ILoggerProvider? logs = null,
-        Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connectMicrosoft = null)
+        Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connectMicrosoft = null,
+        Func<RespireOptions>? createOptions = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -884,11 +885,16 @@ internal sealed class BackplaneHost(WebApplication application, string connectio
             }
             else
             {
-                builder.Services.AddRespire(_ => RespireOptions.Parse(connectionString) with
+                builder.Services.AddRespire(_ =>
                 {
-                    UseCluster = cluster,
-                    CommandHook = commandHook,
-                    PubSubPrefix = pubSubPrefix,
+                    // A fake server supplies its own options; the connection string then only labels diagnostics.
+                    var options = createOptions?.Invoke() ?? RespireOptions.Parse(connectionString);
+                    return options with
+                    {
+                        UseCluster = cluster,
+                        CommandHook = commandHook,
+                        PubSubPrefix = pubSubPrefix.IsEmpty ? options.PubSubPrefix : pubSubPrefix,
+                    };
                 });
             }
 

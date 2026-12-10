@@ -13,7 +13,8 @@ public sealed partial class RespireFakeServer
     // These commands affect connection state, recurse into scripts, or can wait for another command.
     private static readonly HashSet<string> ScriptForbiddenCommands = new(StringComparer.Ordinal)
     {
-        "HELLO", "CLIENT", "SELECT", "SUBSCRIBE", "UNSUBSCRIBE", "MULTI", "EXEC", "DISCARD",
+        "HELLO", "CLIENT", "SELECT", "SUBSCRIBE", "UNSUBSCRIBE", "PSUBSCRIBE", "PUNSUBSCRIBE", "SSUBSCRIBE",
+        "SUNSUBSCRIBE", "MULTI", "EXEC", "DISCARD",
         "WATCH", "UNWATCH", "EVAL", "EVALSHA", "EVAL_RO", "EVALSHA_RO", "SCRIPT", "BLMOVEM", "BZMOVE",
         "XREAD", "XREADGROUP", "HIMPORT"
     };

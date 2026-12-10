@@ -26,7 +26,7 @@ public sealed partial class RespireFakeServer
         // this bounded transaction subset deliberately rejects instead of inventing replies.
         var command = Token(args[0]);
 
-        if (command is "SUBSCRIBE" or "UNSUBSCRIBE" or "HELLO")
+        if (IsSubscriptionCommand(command) || command == "HELLO")
         {
             return RejectCommand(connection, command, FakeReply.Error($"ERR Respire.Testing does not support {command} inside MULTI"));
         }

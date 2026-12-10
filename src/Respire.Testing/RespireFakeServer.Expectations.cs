@@ -65,8 +65,8 @@ public sealed partial class RespireFakeServer
 
         command = command.ToUpperInvariant();
 
-        if (response is not null && command is "HELLO" or "CLIENT" or "MULTI" or "EXEC" or "DISCARD"
-            or "WATCH" or "UNWATCH" or "SUBSCRIBE" or "UNSUBSCRIBE")
+        if (response is not null && (command is "HELLO" or "CLIENT" or "MULTI" or "EXEC" or "DISCARD"
+            or "WATCH" or "UNWATCH" || IsSubscriptionCommand(command)))
         {
             throw new ArgumentException("Control commands can be observed but their replies cannot be overridden.", nameof(command));
         }
