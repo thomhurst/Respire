@@ -285,7 +285,7 @@ public interface IRespireScriptCommands
         return result.ReadRequiredInteger();
     }
 
-    /// <summary>Executes a script and reads its string result, or null. Redis: EVALSHA / EVAL, or EVALSHA_RO / EVAL_RO for read-only scripts.</summary>
+    /// <summary>Executes a script and reads its string result, or null. A table reply throws <see cref="InvalidCastException"/>. Redis: EVALSHA / EVAL, or EVALSHA_RO / EVAL_RO for read-only scripts.</summary>
     async ValueTask<string?> ExecuteStringAsync(
         RespireScript script,
         RespireKey[]? keys = null,

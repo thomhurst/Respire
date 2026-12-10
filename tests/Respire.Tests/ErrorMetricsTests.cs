@@ -4108,11 +4108,18 @@ public partial class ErrorMetricsTests
 
         await Assert.That(async () => await client.Functions.ExecuteIntegerAsync(function))
             .ThrowsExactly<RespireProtocolException>();
-        await Assert.That(await client.Functions.ExecuteStringAsync(function)).IsEqualTo(string.Empty);
 
         var failure = capture.Items.Single();
         await Assert.That(failure.Tags["error.type"]).IsEqualTo(typeof(RespireProtocolException).FullName);
         await Assert.That((bool)failure.Tags["redis.client.errors.internal"]!).IsFalse();
+
+        await Assert.That(async () => await client.Functions.ExecuteStringAsync(function))
+            .ThrowsExactly<InvalidCastException>();
+
+        var failures = capture.Items.ToArray();
+        await Assert.That(failures.Length).IsEqualTo(2);
+        await Assert.That(failures[1].Tags["error.type"]).IsEqualTo(typeof(InvalidCastException).FullName);
+        await Assert.That((bool)failures[1].Tags["redis.client.errors.internal"]!).IsFalse();
     }
 
     [Test]
