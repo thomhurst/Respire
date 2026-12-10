@@ -80,8 +80,23 @@ if ($checks.Count -eq 0) {
 # PR went back to draft). Per workflow, the newest run that is not wholly skipped
 # decides, as in scripts/workflows/PrWorkflowGate.py; a skipped draft run neither
 # passes nor hides an earlier result. Checks without an Actions run id stay as-is.
+# Opt-in workflows started by a label (benchmarks, server compatibility) are not
+# superseded: different labels start independently scoped runs of one workflow, so a
+# newer run does not replace an older run's verdict. PrWorkflowGate.py excludes them too.
+$optInWorkflows = @{}
+$workflowDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) '.github/workflows'
+foreach ($pattern in @('benchmark-*.yml', 'benchmark-*.yaml', 'server-compatibility.yml', 'server-compatibility.yaml')) {
+    foreach ($file in @(Get-ChildItem -LiteralPath $workflowDirectory -Filter $pattern -File -ErrorAction SilentlyContinue)) {
+        $optInWorkflows[".github/workflows/$($file.Name)"] = $true
+        $nameLine = Select-String -LiteralPath $file.FullName -Pattern '^name:\s*(.+?)\s*$' | Select-Object -First 1
+        if ($nameLine) {
+            $optInWorkflows[$nameLine.Matches[0].Groups[1].Value.Trim('"', "'")] = $true
+        }
+    }
+}
+
 function Get-CheckWorkflowRunId($check) {
-    if ($check.workflowName -and "$($check.detailsUrl)" -match '/actions/runs/(\d+)') {
+    if ($check.workflowName -and -not $optInWorkflows.ContainsKey([string]$check.workflowName) -and "$($check.detailsUrl)" -match '/actions/runs/(\d+)') {
         return [long]$Matches[1]
     }
 

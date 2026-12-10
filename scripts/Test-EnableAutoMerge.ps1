@@ -88,7 +88,8 @@ exit $LASTEXITCODE
         'superseded cancelled run arms' = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null); Arms = $true }
         'newest run failed'     = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'COMPLETED' 'FAILURE') }
         'skipped run keeps failure' = @{ Checks = @($reviewDone) + $cancelledRun }
-        'other workflow failed' = @{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
+        'benchmark run kept'    = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Connection contention benchmarks' 20 'compare' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Connection contention benchmarks' 21 'compare' 'COMPLETED' 'SUCCESS')) }
+        'other workflow failed' =@{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
     }
     foreach ($name in $scenarios.Keys) {
