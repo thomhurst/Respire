@@ -156,10 +156,7 @@ public partial class JobQueueIntegrationTests
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
         var version = Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]);
 
-        if (version < new Version(8, 2))
-        {
-            return; // XACKDEL is exercised by the Redis 8.2+ matrix.
-        }
+        Skip.When(version < new Version(8, 2), "XACKDEL requires Redis 8.2 or later.");
 
         var queue = Queue(admin);
         var delivery = await PendingJobAsync(admin, queue);

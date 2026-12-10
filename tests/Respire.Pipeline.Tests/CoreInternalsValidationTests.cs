@@ -27,10 +27,7 @@ public class CoreInternalsValidationTests
     [Arguments(23)]
     public async Task ConcurrentValidatorsUsePrivateUnixStartupCachesAndCleanUp(int exitCode)
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return; // PowerShell uses XDG_CACHE_HOME only on Unix.
-        }
+        Skip.When(OperatingSystem.IsWindows(), "PowerShell uses XDG_CACHE_HOME only on Unix.");
 
         var inheritedCache = Environment.GetEnvironmentVariable("XDG_CACHE_HOME");
         var root = Directory.CreateTempSubdirectory("Respire validation cache test ");
@@ -89,10 +86,7 @@ public class CoreInternalsValidationTests
     [Test]
     public async Task CancellationStopsValidatorBeforeDeletingItsUnixCache()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+        Skip.When(OperatingSystem.IsWindows(), "PowerShell uses XDG_CACHE_HOME only on Unix.");
 
         var root = Directory.CreateTempSubdirectory("Respire validation cancellation ");
         using var cancellation = new CancellationTokenSource();

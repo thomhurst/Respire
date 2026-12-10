@@ -19,10 +19,7 @@ public class StreamWorkerCapabilityIntegrationTests(RedisTestContainer redis)
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
         var version = Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]);
 
-        if (version < new Version(8, 4))
-        {
-            return;
-        }
+        Skip.When(version < new Version(8, 4), "Native stream cleanup requires Redis 8.4 or later.");
 
         var user = "worker_" + Guid.NewGuid().ToString("N");
         var key = "restricted-claim:" + user;
@@ -69,10 +66,7 @@ public class StreamWorkerCapabilityIntegrationTests(RedisTestContainer redis)
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
         var version = Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]);
 
-        if (version < new Version(8, minimumMinor))
-        {
-            return;
-        }
+        Skip.When(version < new Version(8, minimumMinor), $"The native command requires Redis 8.{minimumMinor} or later.");
 
         var nack = completion == "nack";
         var image = Environment.GetEnvironmentVariable("RESPIRE_TEST_REDIS_IMAGE") ?? "redis:7.0.15";
@@ -104,10 +98,7 @@ public class StreamWorkerCapabilityIntegrationTests(RedisTestContainer redis)
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
         var version = Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]);
 
-        if (version < new Version(8, 2))
-        {
-            return;
-        }
+        Skip.When(version < new Version(8, 2), "XACKDEL requires Redis 8.2 or later.");
 
         var user = "worker_" + Guid.NewGuid().ToString("N");
 
@@ -181,10 +172,7 @@ public class StreamWorkerCapabilityIntegrationTests(RedisTestContainer redis)
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
         var version = Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]);
 
-        if (version < new Version(8, minimumMinor))
-        {
-            return; // This version has no native command to deny.
-        }
+        Skip.When(version < new Version(8, minimumMinor), $"The native command requires Redis 8.{minimumMinor} or later.");
 
         var nack = completion == "nack";
         var user = "worker_" + Guid.NewGuid().ToString("N");
