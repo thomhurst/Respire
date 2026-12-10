@@ -60,6 +60,10 @@ public partial class SentinelRoutingTests
         original.GateCommand("SCAN 0", releaseFirstPage.Task, () => firstPageArrived.TrySetResult());
         var primaryPort = original.Port;
         await using var sentinel = Sentinel(() => Volatile.Read(ref primaryPort));
+        // The original primary's only connection stays blocked behind the gated first page. The
+        // monitor's initial subscription-gap rediscovery would send ROLE on that connection while
+        // it holds discovery, so the forced discovery below would wait for the command timeout.
+        sentinel.SuppressReply = command => command.StartsWith("SUBSCRIBE ", StringComparison.Ordinal);
 #pragma warning disable RESP010 // Each scenario owns isolated Sentinel routing and generation state; sharing a client would cross test boundaries.
         await using var client = RespireClient.Create(Options(sentinel.Port));
 #pragma warning restore RESP010
@@ -67,10 +71,11 @@ public partial class SentinelRoutingTests
         // No generation is published yet, so the first page resolves the primary itself.
         await Assert.That(router.Current).IsNull();
         var enumerator = client.Keys.ScanAsync().GetAsyncEnumerator();
+        Task<bool>? firstPage = null;
 
         try
         {
-            var firstPage = enumerator.MoveNextAsync().AsTask();
+            firstPage = enumerator.MoveNextAsync().AsTask();
             await firstPageArrived.Task.WaitAsync(Limit);
 
             // Sentinel promotes another primary while the original still owes the first page.
@@ -90,7 +95,17 @@ public partial class SentinelRoutingTests
         finally
         {
             releaseFirstPage.TrySetResult();
-            await enumerator.DisposeAsync();
+            // Disposing an async iterator while MoveNextAsync is pending throws NotSupportedException,
+            // which would replace the failure that left the first page pending.
+            if (firstPage is not null)
+            {
+                await Task.WhenAny(firstPage, Task.Delay(Limit));
+            }
+
+            if (firstPage is null || firstPage.IsCompleted)
+            {
+                await enumerator.DisposeAsync();
+            }
         }
     }
 
