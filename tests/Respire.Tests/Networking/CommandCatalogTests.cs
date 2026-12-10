@@ -547,6 +547,32 @@ public class CommandCatalogTests
     }
 
     [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task Bzmove_RunsOnDedicatedConnectionInsteadOfMultiplexedConnection(bool catalog)
+    {
+        await using var server = new FakeRespServer(2, FakeRespServer.PongReply);
+        server.ReplyOverride = static (_, command) => command.StartsWith("BZMOVE", StringComparison.Ordinal)
+            ? "*-1\r\n"u8.ToArray()
+            : null;
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        using var ping = await client.ExecuteAsync("PING");
+        RespireCommand descriptor = catalog ? RespireCommands.SortedSet.BZMOVE : "BZMOVE";
+
+        using var response = await client.ExecuteAsync(descriptor, ["source", "destination", "MIN", 0]);
+
+        await Assert.That(response.IsNull).IsTrue();
+        var commands = server.ReceivedCommands;
+        var connections = server.ReceivedConnectionIds;
+        var pingIndex = Array.LastIndexOf(commands.ToArray(), "PING");
+        var moveIndex = Array.FindLastIndex(commands.ToArray(),
+            static command => command.StartsWith("BZMOVE", StringComparison.Ordinal));
+        await Assert.That(pingIndex).IsGreaterThanOrEqualTo(0);
+        await Assert.That(moveIndex).IsGreaterThanOrEqualTo(0);
+        await Assert.That(connections[moveIndex]).IsNotEqualTo(connections[pingIndex]);
+    }
+
+    [Test]
     public async Task Catalog_ClassifiesCommandsThatCannotUseTheMultiplexedPath()
     {
         var commands = RespireCommands.All.ToArray();
@@ -561,8 +587,16 @@ public class CommandCatalogTests
 
         await Assert.That(blocking).IsEquivalentTo(new[]
         {
-            "BLMOVE", "BLMOVEM", "BLMPOP", "BLPOP", "BRPOP", "BRPOPLPUSH", "BZMPOP", "BZPOPMAX", "BZPOPMIN",
+            "BLMOVE", "BLMOVEM", "BLMPOP", "BLPOP", "BRPOP", "BRPOPLPUSH", "BZMOVE", "BZMPOP", "BZPOPMAX", "BZPOPMIN",
         });
+
+        // Redis names each always-blocking command after its immediate form with a "B" prefix.
+        // A regenerated catalog that adds such a pair must classify the blocking form too.
+        var names = commands.Select(static command => command.Name).ToHashSet(StringComparer.Ordinal);
+        var blockingVariants = names
+            .Where(name => name.Length > 1 && name[0] == 'B' && names.Contains(name[1..]))
+            .ToArray();
+        await Assert.That(blocking).IsEquivalentTo(blockingVariants);
         await Assert.That(connectionScoped).IsEquivalentTo(new[]
         {
             "ASKING", "AUTH", "CLIENT", "CLIENT CACHING", "CLIENT CAPA", "CLIENT GETNAME", "CLIENT GETREDIR",

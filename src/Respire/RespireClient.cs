@@ -1511,6 +1511,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     internal static string? KnownRawOperation(string command, RespireValue candidate) => command switch
     {
+        "BLESS" when candidate.EqualsAsciiIgnoreCase("CLEAR") => "BLESS CLEAR",
+        "BLESS" when candidate.EqualsAsciiIgnoreCase("GET") => "BLESS GET",
+        "BLESS" when candidate.EqualsAsciiIgnoreCase("SCAN") => "BLESS SCAN",
+        "BLESS" when candidate.EqualsAsciiIgnoreCase("SET") => "BLESS SET",
         "CONFIG" when candidate.EqualsAsciiIgnoreCase("GET") => "CONFIG GET",
         "CONFIG" when candidate.EqualsAsciiIgnoreCase("SET") => "CONFIG SET",
         "FT.CONFIG" when candidate.EqualsAsciiIgnoreCase("GET") => "FT.CONFIG GET",

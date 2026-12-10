@@ -3634,6 +3634,9 @@ public class ClusterTests
             ("XGROUP", "CREATECONSUMER", "stream-key"),
             ("XGROUP", "DELCONSUMER", "stream-key"),
             ("XINFO", "CONSUMERS", "stream-key"),
+            ("BLESS", "SET", "bless-key"),
+            ("BLESS", "CLEAR", "bless-key"),
+            ("BLESS", "get", "bless-key"),
         })
         {
             var operation = RespireClient.KnownRawOperation(parent, subcommand);
@@ -3641,6 +3644,21 @@ public class ClusterTests
             await Assert.That(RawSlot(operation!, [parent, subcommand, key], 2))
                 .IsEqualTo(ClusterHash.GetSlot(key));
         }
+
+        // Cluster execution validates normalized subcommands against their raw key layouts.
+        foreach (var subcommand in new[] { "SET", "CLEAR", "GET" })
+        {
+            var layout = RawCommandKeyLayouts.ValidateClusterKeys(
+                RespireClient.KnownRawOperation("BLESS", subcommand)!, ["bless-key"]);
+            await Assert.That(layout.Known).IsTrue();
+            await Assert.That(layout.Index).IsEqualTo(0);
+        }
+
+        var blessScan = RespireClient.KnownRawOperation("BLESS", "SCAN");
+        await Assert.That(blessScan).IsEqualTo("BLESS SCAN");
+        var scanLayout = RawCommandKeyLayouts.ValidateClusterKeys(blessScan!, [0]);
+        await Assert.That(scanLayout.Known).IsTrue();
+        await Assert.That(scanLayout.Index).IsEqualTo(RawCommandKeyLayouts.KeyRouting.NoKeyIndex);
     }
 
     [Test]
