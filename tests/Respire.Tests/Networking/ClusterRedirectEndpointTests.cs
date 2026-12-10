@@ -22,6 +22,18 @@ public class ClusterRedirectEndpointTests
     }
 
     [Test]
+    [Arguments("MOVED", "0.0.0.0:6379")]
+    [Arguments("ASK", "0.0.0.0:6379")]
+    [Arguments("MOVED", "[::]:6379")]
+    [Arguments("MOVED", ":::6379")]
+    [Arguments("ASK", "[0:0:0:0:0:0:0:0]:6379")]
+    public async Task Parser_RejectsUnspecifiedAddress(string code, string address)
+    {
+        var error = new RespireServerException($"{code} 123 {address}");
+        await Assert.That(ClusterRouter.TryParseRedirect(error, "source", out _, out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("redis.example:6379", "redis.example")]
     [Arguments("127.0.0.1:6379", "127.0.0.1")]
     [Arguments("[::1]:6379", "::1")]

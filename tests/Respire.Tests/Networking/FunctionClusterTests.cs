@@ -19,7 +19,9 @@ public class FunctionClusterTests
         await using var second = new FakeRespServer(responses);
         await using var seed = new FakeRespServer(Topology(first.Port, second.Port));
 #pragma warning disable RESP010 // This function scenario owns its client, scripted cluster topology, and library propagation state.
-        await using var client = await RespireClient.ConnectAsync(Options(seed.Port));
+        // The nodes answer data commands only; the seed answers CLUSTER SLOTS.
+        await using var client = await RespireClient.ConnectAsync(
+            Options(seed.Port) with { RetainClusterSeedTransports = true });
 #pragma warning restore RESP010
         await Assert.That(await client.Functions.LoadAsync("source", true)).IsEqualTo("sample");
         await client.Functions.DeleteAsync("sample");

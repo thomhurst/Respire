@@ -2679,6 +2679,95 @@ public class ClusterNodeIdentityTests
     }
 
     [Test]
+    public async Task SeedThatIsNotANodeClosesAfterDiscovery()
+    {
+        // The seed listener stands in for a load balancer or service name that is not itself a node.
+        await using var target = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(
+            Topology("127.0.0.1", target.Port, "node-1"), Topology("127.0.0.1", target.Port, "node-1"));
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
+        await using var client = await RespireClient.ConnectAsync(
+            Options(seed.Port));
+#pragma warning restore RESP010
+        var router = client.Core.Cluster!;
+
+        // Until a discovered primary connects, the seed is the only live connection and stays open.
+        await Assert.That(seed.PeerClosed.IsCompleted).IsFalse();
+        await Assert.That(client.IsConnected).IsTrue();
+        await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+
+        await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+        await seed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(client.IsConnected).IsTrue();
+        await Assert.That(router.SeedEndpoint.Port).IsEqualTo(target.Port);
+        await Assert.That(router.GetKnownSlotOwner(0)?.Port).IsEqualTo(target.Port);
+        var keyless = await router.GetConnectionAsync(null, default, discovery: null, observation: default);
+        await Assert.That(keyless.Port).IsEqualTo(target.Port);
+    }
+
+    [Test]
+    public async Task RetiredSeedIsRedialledWhenNoKnownPrimaryAnswers()
+    {
+        // The seed stands in for a load balancer: its first connection publishes the original
+        // primary, and a later connection publishes the primary that replaced it.
+        await using var replacement = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(2);
+        var target = new FakeRespServer(FakeRespServer.PongReply);
+        var original = Topology("127.0.0.1", target.Port, "node-1");
+        var replaced = Topology("127.0.0.1", replacement.Port, "node-2");
+        seed.ReplyOverride = (connectionId, _) => connectionId == 0 ? original : replaced;
+
+        try
+        {
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
+            await using var client = await RespireClient.ConnectAsync(Options(seed.Port));
+#pragma warning restore RESP010
+            var router = client.Core.Cluster!;
+            await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+            await seed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // Every known primary is now gone, so the only way back in is the configured seed address.
+            await target.DisposeAsync();
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+
+            await Assert.That(seed.ReceivedConnectionIds).Contains(1);
+            await Assert.That(router.GetKnownSlotOwner(0)?.Port).IsEqualTo(replacement.Port);
+
+            // The redialled seed stays until the replacement primary has connected, then the next
+            // discovery retires it again.
+            await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
+            var keyless = await router.GetConnectionAsync(null, default, discovery: null, observation: default);
+            await Assert.That(keyless.Port).IsEqualTo(replacement.Port);
+        }
+        finally
+        {
+            await target.DisposeAsync();
+        }
+    }
+
+    [Test]
+    [Arguments("0.0.0.0")]
+    [Arguments("::")]
+    public async Task UnspecifiedAnnouncedAddressUsesTheAnsweringHost(string announced)
+    {
+        await using var target = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(Encoding.UTF8.GetBytes("*1\r\n" + Range(
+            0, 16383, announced, target.Port, "node-1", "", includeAliases: false)));
+        var options = Options(seed.Port);
+        await using var primary = RespireConnectionMultiplexer.Create(
+            "127.0.0.1", seed.Port, options: options.ToConnectionOptions());
+        await using var router = new ClusterRouter(options, primary);
+        await router.EnsureConnectedAsync(default, discovery: null, observation: default);
+
+        var owner = router.GetKnownSlotOwner(0);
+        await Assert.That(owner?.Host).IsEqualTo("127.0.0.1");
+        await Assert.That(owner?.Port).IsEqualTo(target.Port);
+    }
+
+    [Test]
     public async Task MissingNodeIdPrefersExistingPreferredTransportOverAlias()
     {
         await using var target = new FakeRespServer(FakeRespServer.PongReply);
