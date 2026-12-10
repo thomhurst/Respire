@@ -1351,3 +1351,54 @@ Respire.RespireTransactionBase.Set(Respire.RespireKey key, System.Memory<byte> v
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, System.ReadOnlyMemory<byte> value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, byte[]? value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, string? value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
+Respire.IRespireKeyScanPageCommands.ScanPageAsync(string! cursor = "0", string? match = null, Respire.RespireKeyType? type = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireKeyScanPage!>
+Respire.IRespireSetScanPageCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSetScanPage>
+Respire.IRespireSortedSetScanPageCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSortedSetScanPage>
+Respire.RespireKeyScanPage
+Respire.RespireKeyScanPage.<Clone>$() -> Respire.RespireKeyScanPage!
+Respire.RespireKeyScanPage.Cursor.get -> string!
+Respire.RespireKeyScanPage.Cursor.init -> void
+Respire.RespireKeyScanPage.Deconstruct(out string! Cursor, out string![]! Keys) -> void
+Respire.RespireKeyScanPage.Equals(Respire.RespireKeyScanPage? other) -> bool
+Respire.RespireKeyScanPage.IsComplete.get -> bool
+Respire.RespireKeyScanPage.Keys.get -> string![]!
+Respire.RespireKeyScanPage.Keys.init -> void
+Respire.RespireKeyScanPage.RespireKeyScanPage(string! Cursor, string![]! Keys) -> void
+Respire.RespireSetScanPage
+Respire.RespireSetScanPage.Cursor.get -> ulong
+Respire.RespireSetScanPage.Cursor.init -> void
+Respire.RespireSetScanPage.Deconstruct(out ulong Cursor, out string![]! Members) -> void
+Respire.RespireSetScanPage.Equals(Respire.RespireSetScanPage other) -> bool
+Respire.RespireSetScanPage.IsComplete.get -> bool
+Respire.RespireSetScanPage.Members.get -> string![]!
+Respire.RespireSetScanPage.Members.init -> void
+Respire.RespireSetScanPage.RespireSetScanPage() -> void
+Respire.RespireSetScanPage.RespireSetScanPage(ulong Cursor, string![]! Members) -> void
+Respire.RespireSortedSetScanPage
+Respire.RespireSortedSetScanPage.Cursor.get -> ulong
+Respire.RespireSortedSetScanPage.Cursor.init -> void
+Respire.RespireSortedSetScanPage.Deconstruct(out ulong Cursor, out Respire.RespireSortedSetEntry[]! Entries) -> void
+Respire.RespireSortedSetScanPage.Entries.get -> Respire.RespireSortedSetEntry[]!
+Respire.RespireSortedSetScanPage.Entries.init -> void
+Respire.RespireSortedSetScanPage.Equals(Respire.RespireSortedSetScanPage other) -> bool
+Respire.RespireSortedSetScanPage.IsComplete.get -> bool
+Respire.RespireSortedSetScanPage.RespireSortedSetScanPage() -> void
+Respire.RespireSortedSetScanPage.RespireSortedSetScanPage(ulong Cursor, Respire.RespireSortedSetEntry[]! Entries) -> void
+override Respire.RespireKeyScanPage.Equals(object? obj) -> bool
+override Respire.RespireKeyScanPage.GetHashCode() -> int
+override Respire.RespireKeyScanPage.ToString() -> string!
+override Respire.RespireSetScanPage.GetHashCode() -> int
+override Respire.RespireSortedSetScanPage.GetHashCode() -> int
+static Respire.RespireKeyScanPage.operator !=(Respire.RespireKeyScanPage? left, Respire.RespireKeyScanPage? right) -> bool
+static Respire.RespireKeyScanPage.operator ==(Respire.RespireKeyScanPage? left, Respire.RespireKeyScanPage? right) -> bool
+static Respire.RespireSetScanPage.operator !=(Respire.RespireSetScanPage left, Respire.RespireSetScanPage right) -> bool
+static Respire.RespireSetScanPage.operator ==(Respire.RespireSetScanPage left, Respire.RespireSetScanPage right) -> bool
+static Respire.RespireSortedSetScanPage.operator !=(Respire.RespireSortedSetScanPage left, Respire.RespireSortedSetScanPage right) -> bool
+static Respire.RespireSortedSetScanPage.operator ==(Respire.RespireSortedSetScanPage left, Respire.RespireSortedSetScanPage right) -> bool
+~override Respire.RespireSetScanPage.Equals(object obj) -> bool
+~override Respire.RespireSetScanPage.ToString() -> string
+~override Respire.RespireSortedSetScanPage.Equals(object obj) -> bool
+~override Respire.RespireSortedSetScanPage.ToString() -> string
+Respire.IRespireKeyScanPageCommands
+Respire.IRespireSetScanPageCommands
+Respire.IRespireSortedSetScanPageCommands

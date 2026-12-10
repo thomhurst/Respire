@@ -741,44 +741,10 @@ internal sealed partial class KeyCommands(RespireClient client, TimeProvider? sc
                     CollectionScan.CheckCancellation(token);
                 }
 
-                var args = (effectiveMatch, typeToken) switch
-                {
-                    (null, null) => new RespireValue[] { cursor, "COUNT", countHint },
-                    (not null, null) => [cursor, "MATCH", effectiveMatch.Value, "COUNT", countHint],
-                    (null, not null) => [cursor, "COUNT", countHint, "TYPE", typeToken],
-                    _ => [cursor, "MATCH", effectiveMatch!.Value, "COUNT", countHint, "TYPE", typeToken],
-                };
-                var command = new CmdN(Verbs.Scan, args);
+                var command = new CmdN(Verbs.Scan, StandaloneScanArguments(cursor, effectiveMatch, typeToken, countHint));
                 (string Cursor, string[] Page, int Count) result = await client.ConvertCursorPageAsync(
                     "SCAN", command, affinity, token, (Prefix: prefix, Pattern: localPattern),
-                    static ((KeyPrefix? Prefix, byte[]? Pattern) state, in RespValue reply) =>
-                    {
-                        var elements = CollectionScan.ParsePage(in reply, "SCAN", out _);
-                        string[] page;
-                        int pageCount;
-
-                        if (state.Prefix is null)
-                        {
-                            page = ResponseReader.StringArray(in elements[1]);
-                            pageCount = page.Length;
-                        }
-                        else
-                        {
-                            var values = elements[1].AsArray();
-                            page = new string[values.Length];
-                            pageCount = 0;
-
-                            foreach (ref readonly var value in values)
-                            {
-                                if (ScanKey(in value, state.Prefix, state.Pattern) is { } key)
-                                {
-                                    page[pageCount++] = key;
-                                }
-                            }
-                        }
-
-                        return (Cursor: elements[0].AsString(), Page: page, Count: pageCount);
-                    }).ConfigureAwait(false);
+                    static ((KeyPrefix? Prefix, byte[]? Pattern) state, in RespValue reply) => ParseStandaloneScanPage(in reply, state.Prefix, state.Pattern)).ConfigureAwait(false);
                 cursor = result.Cursor;
 
                 for (var index = 0; index < result.Count; index++)
