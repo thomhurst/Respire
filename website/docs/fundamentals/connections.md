@@ -435,10 +435,13 @@ Never use a `RemoteCertificateValidationCallback` that accepts every certificate
 When a connection fails in a way that points to a TLS setting, Respire adds a hint to the
 exception message and keeps the original failure as `InnerException`:
 
-- TLS is on, but the server does not answer the TLS handshake (it closes the connection or sends
-  plaintext). The message says the server may not have TLS enabled.
-- TLS is off, but the server closes the connection or answers with TLS data during the Redis
-  handshake. The message says the server may require TLS. The hint needs a Redis handshake command. With
+- TLS is on, but the TLS handshake fails before the server sends a certificate (it closes the
+  connection, sends plaintext, or rejects the offered TLS versions or cipher suites). The message
+  says the server may not have TLS enabled, and points to `TlsOptions.EnabledSslProtocols` and
+  `TlsOptions.CipherSuitesPolicy` for a server that does use TLS.
+- TLS is off, but the server closes the connection without a Redis reply, or answers with TLS
+  data, during the Redis handshake. The message says the server may require TLS. A server that
+  sends an error reply first, such as a protected-mode or client-limit rejection, gets no hint. The hint needs a Redis handshake command. With
   settings that send none during connect (for example RESP2 with no password, client name or
   library name), the failure surfaces on the first command without the hint.
 - The server certificate does not match the expected host name. The message names that host and

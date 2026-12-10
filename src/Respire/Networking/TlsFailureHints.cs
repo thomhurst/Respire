@@ -12,7 +12,7 @@ namespace Respire.Networking;
 internal static class TlsFailureHints
 {
     internal const string ServerWithoutTlsHint =
-        "The server may not have TLS enabled. If it accepts plaintext connections, turn TLS off (UseTls = false, or ssl=false in a connection string).";
+        "The server may not have TLS enabled, or it may not support the TLS versions or cipher suites the client offered. If the server accepts plaintext connections, turn TLS off (UseTls = false, or ssl=false in a connection string). Otherwise check TlsOptions.EnabledSslProtocols and TlsOptions.CipherSuitesPolicy.";
 
     internal const string ServerRequiresTlsHint =
         "The server may require TLS. If it does, turn TLS on (UseTls = true, or ssl=true in a connection string).";
@@ -42,8 +42,9 @@ internal static class TlsFailureHints
                 : error;
         }
 
-        // No certificate reached validation: the peer closed the connection or answered with
-        // bytes that are not a TLS handshake, which is what a plaintext server does.
+        // No certificate reached validation: the peer closed the connection, answered with
+        // bytes that are not a TLS handshake (a plaintext server), or rejected the offered TLS
+        // versions or cipher suites before sending a certificate. The hint names both causes.
         return error is AuthenticationException or IOException
             ? WithHint(error, ServerWithoutTlsHint)
             : error;
@@ -60,7 +61,11 @@ internal static class TlsFailureHints
             return WithHint(error, ServerRequiresTlsHint, endpoint);
         }
 
-        if (peerClosed && error.GetType() == typeof(RespireConnectionException))
+        // A server error reply (for example -DENIED in protected mode, or maxclients) means the
+        // server speaks RESP, even when it closes the connection right after replying.
+        if (peerClosed
+            && error.GetType() == typeof(RespireConnectionException)
+            && error.InnerException is not RespireServerException)
         {
             return WithHint(error, ServerRequiresTlsHint, endpoint);
         }

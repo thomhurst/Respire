@@ -176,6 +176,35 @@ public class TlsFailureHintTests
         await Assert.That(error.Message).DoesNotContain(TlsFailureHints.ServerRequiresTlsHint);
     }
 
+    [Test]
+    public async Task ServerErrorReplyBeforePeerClose_KeepsOriginalFailure()
+    {
+        // The receive loop can record the close before the handshake surfaces the error reply.
+        var endpoint = new RespireEndpoint("127.0.0.1", 6379);
+        var reply = new RespireServerException("ERR max number of clients reached", "HELLO");
+        var error = new RespireConnectionException("HELLO failed for 127.0.0.1:6379: ERR max number of clients reached", reply)
+        {
+            Endpoint = endpoint,
+        };
+
+        var result = TlsFailureHints.ForPlaintextHandshake(error, peerClosed: true, endpoint);
+
+        await Assert.That(result).IsSameReferenceAs(error);
+    }
+
+    [Test]
+    public async Task PeerCloseWithoutReply_HintsThatTlsMayBeRequired()
+    {
+        var endpoint = new RespireEndpoint("127.0.0.1", 6379);
+        var error = new RespireConnectionException("Connection to 127.0.0.1:6379 closed by remote peer.");
+
+        var result = TlsFailureHints.ForPlaintextHandshake(error, peerClosed: true, endpoint);
+
+        await Assert.That(result.GetType()).IsEqualTo(typeof(RespireConnectionException));
+        await Assert.That(result.Message).Contains(TlsFailureHints.ServerRequiresTlsHint);
+        await Assert.That(result.InnerException).IsSameReferenceAs(error);
+    }
+
     private static async Task<Exception> CaptureConnectFailureAsync(
         int port, RespireConnectionOptions options, CancellationToken cancellationToken, string host = "127.0.0.1")
     {
