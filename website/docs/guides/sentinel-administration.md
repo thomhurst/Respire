@@ -86,3 +86,26 @@ Wire-name and reply-shape references:
 [Redis Sentinel API](https://redis.io/docs/latest/operate/oss_and_stack/management/sentinel/#sentinel-api),
 [Redis 8.10 source](https://github.com/redis/redis/blob/8.10/src/sentinel.c),
 [Valkey 8.0 source](https://github.com/valkey-io/valkey/blob/8.0/src/sentinel.c).
+
+## Testing code that uses Sentinel
+
+`RespireSentinelClient` implements `IRespireSentinelClient`. Accept the interface in your own code, pass the connected client in production, and pass a mock or hand-written fake in unit tests:
+
+<!-- doc-test-tail-declaration: split-before=public sealed class FailoverMonitor -->
+```csharp
+await using var sentinel = await RespireSentinelClient.ConnectAsync(
+    new RespireEndpoint("sentinel.example", 26379));
+var monitor = new FailoverMonitor(sentinel);
+var hasReplicas = await monitor.HasReplicasAsync("orders");
+
+public sealed class FailoverMonitor(IRespireSentinelClient sentinel)
+{
+    public async Task<bool> HasReplicasAsync(string name)
+    {
+        var replicas = await sentinel.ReplicasAsync(name);
+        return replicas.Length > 0;
+    }
+}
+```
+
+`RespireFakeServer` does not emulate Sentinel commands, so a mock of the interface is the way to unit-test this code. Use a real Sentinel deployment, for example in a container, to test the commands themselves.

@@ -1416,3 +1416,23 @@ Respire.IRespireKeyScanPageCommands
 Respire.IRespireSetScanPageCommands
 Respire.IRespireSortedSetScanPageCommands
 override Respire.RespireTimeoutException.ToString() -> string!
+Respire.IRespireSentinelClient
+Respire.IRespireSentinelClient.CheckQuorumAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Respire.IRespireSentinelClient.ConfigGetAsync(string! pattern, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<System.Collections.Generic.IReadOnlyDictionary<string!, string!>!>
+Respire.IRespireSentinelClient.ConfigSetAsync(System.Collections.Generic.IReadOnlyDictionary<string!, string!>! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.Endpoint.get -> Respire.RespireEndpoint
+Respire.IRespireSentinelClient.FailoverAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.FlushConfigAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.InfoCacheAsync(string![]? names = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelInfo![]!>
+Respire.IRespireSentinelClient.IsPrimaryDownByAddressAsync(Respire.RespireEndpoint endpoint, long currentEpoch = 0, string! runId = "*", System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelDownState>
+Respire.IRespireSentinelClient.MonitorAsync(string! name, Respire.RespireEndpoint endpoint, int quorum, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.MyIdAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<string!>
+Respire.IRespireSentinelClient.PendingScriptsAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelScript![]!>
+Respire.IRespireSentinelClient.PrimariesAsync(System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelPrimary![]!>
+Respire.IRespireSentinelClient.PrimaryAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelPrimary!>
+Respire.IRespireSentinelClient.RemoveAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.ReplicasAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelReplica![]!>
+Respire.IRespireSentinelClient.ResetAsync(string! pattern, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<long>
+Respire.IRespireSentinelClient.SentinelsAsync(string! name, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSentinelPeer![]!>
+Respire.IRespireSentinelClient.SetAsync(string! name, System.Collections.Generic.IEnumerable<System.Collections.Generic.KeyValuePair<string!, string!>>! options, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireSentinelClient.SimulateFailureAsync(Respire.RespireSentinelFailure failure, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
