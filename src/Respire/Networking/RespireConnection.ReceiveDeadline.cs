@@ -4,6 +4,30 @@ namespace Respire.Networking;
 
 internal sealed partial class RespireConnection
 {
+    /// <summary>
+    /// Samples reply progress so a later sample can tell whether the oldest in-flight reply is overdue. Only a
+    /// completed reply advances the sample; pub/sub messages and other reads do not.
+    /// </summary>
+    internal ReceiveSample SampleReceive()
+    {
+        // Read the tail first: a slot below it was published before the head read, so it was waiting then.
+        var tail = _inflight.ProducerPosition;
+        var head = _inflight.ConsumerPosition;
+        return new(head, tail > head);
+    }
+
+    /// <summary>
+    /// True when a command was waiting for a reply at both samples and no reply completed in between. Replies are
+    /// FIFO, so the reply that was oldest at <paramref name="earlier"/> has then been overdue for the whole interval.
+    /// </summary>
+    internal bool IsStalledSince(ReceiveSample earlier)
+    {
+        var current = SampleReceive();
+        return earlier.Waiting && current.Waiting && current.CompletedReplies == earlier.CompletedReplies;
+    }
+
+    internal readonly record struct ReceiveSample(long CompletedReplies, bool Waiting);
+
     private sealed partial class ReceiveProgress
     {
         private const long TimeoutClaimed = -1;

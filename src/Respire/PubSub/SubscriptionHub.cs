@@ -16,6 +16,12 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     private readonly TimeProvider _recoveryClock;
     private static readonly TimeSpan DisposeConnectionPollInterval = TimeSpan.FromMilliseconds(10);
 
+    // Bounds internal control commands, such as unsubscribes, even when command timeouts are disabled.
+    private TimeSpan ControlTimeout => core.Options.CommandTimeout ?? core.Options.ConnectTimeout;
+
+    // Task.WaitAsync rejects timeouts above the timer limit, which CommandTimeout may exceed.
+    private static readonly TimeSpan MaximumWaitSlice = TimeSpan.FromMilliseconds(uint.MaxValue - 1L);
+
     private readonly ClusterNotificationCoordinator _clusterNotifications = new();
     private readonly Lock _gate;
     private readonly Lock _reconnectStateGate = new();
@@ -404,7 +410,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
 
         using var timeout = CommandTimeoutCancellation.CreateForTimeout(
-            CancellationToken.None, core.Options.CommandTimeout ?? core.Options.ConnectTimeout);
+            CancellationToken.None, ControlTimeout);
 
         await Task.WhenAll(released.Select(entry => ReleaseAsync(entry.Item1, entry.Item2, entry.Item3))).ConfigureAwait(false);
 
@@ -450,7 +456,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             return;
         }
 
-        var unsubscribes = await _unsubscribes.EnterAsync(CancellationToken.None).ConfigureAwait(false);
+        var unsubscribes = await EnterUnsubscribesAsync().ConfigureAwait(false);
 
         try
         {
@@ -459,6 +465,37 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         finally
         {
             await unsubscribes.LeaveAsync(waitForCleanup: true).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Waits for the unsubscribe turn at the control gate. A command ahead of it can hold the gate with no deadline
+    /// when command timeouts are disabled; if no reply completes on the connection for a whole control timeout while
+    /// a command waits, the connection is closed. Pub/sub messages do not count as replies. Closing fails the
+    /// command, releases the gate, and clears the connection's server-side routes; recovery replays only the routes
+    /// still in use. A queue that keeps receiving replies is never interrupted.
+    /// </summary>
+    private async ValueTask<SubscriptionControlQueue<RespireConnection>.Group> EnterUnsubscribesAsync()
+    {
+        var entering = _unsubscribes.EnterAsync(CancellationToken.None).AsTask();
+        var slice = ControlTimeout <= MaximumWaitSlice ? ControlTimeout : MaximumWaitSlice;
+
+        while (true)
+        {
+            var connection = _connection;
+            var sample = connection?.SampleReceive() ?? default;
+
+            try
+            {
+                return await entering.WaitAsync(slice).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                if (connection is not null && ReferenceEquals(connection, _connection) && connection.IsStalledSince(sample))
+                {
+                    AbandonConnection(connection);
+                }
+            }
         }
     }
 
@@ -530,14 +567,17 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
         foreach (var (kind, name) in releasedRoutes)
         {
+            using var timeout = CommandTimeoutCancellation.CreateForTimeout(CancellationToken.None, ControlTimeout);
+
             try
             {
                 await SendControlAsync(
                         connection, UnsubscribeVerb(kind), UnsubscribeOperation(kind), name,
-                        CancellationToken.None, instrument: true)
+                        timeout.Token, instrument: true, observeDeadlineCancellation: true)
                     .ConfigureAwait(false);
             }
-            catch (RespireException)
+            catch (Exception error) when (error is RespireException
+                || (error is OperationCanceledException && timeout.Token.IsCancellationRequested))
             {
                 // A failed unsubscribe can leave this socket subscribed to routes we removed.
                 // Closing it releases those routes; recovery replays only the routes still in use.
