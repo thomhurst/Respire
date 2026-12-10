@@ -27,6 +27,10 @@ function ConvertTo-PowerShellLiteral([string]$Value) {
 }
 
 function Get-SavedProcessIdentity([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Fixture did not record its descendant process in $Path."
+    }
+
     return Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
 }
 
@@ -80,6 +84,39 @@ function Invoke-Guard(
 
     & $pwshPath -NoProfile -OutputFormat Text -EncodedCommand $encodedCommand
     return $LASTEXITCODE
+}
+
+# Each timeout scenario needs its fixture to start a descendant and record it
+# before the guard's deadline. Fresh PowerShell startup on a busy hosted runner
+# can take longer than a short deadline, so a timeout that kills the fixture
+# before it records the descendant retries with a longer deadline instead of
+# failing. Every attempt still proves the timeout exit code, and the caller
+# checks cleanup of the recorded descendant.
+function Invoke-GuardUntilFixtureRecordsDescendant(
+    [string]$Scenario,
+    [int[]]$TimeoutSeconds,
+    [int]$PollIntervalMilliseconds,
+    [string]$PidPath,
+    [string[]]$Arguments) {
+    foreach ($timeout in $TimeoutSeconds) {
+        $guardExitCode = Invoke-Guard `
+            -TimeoutSeconds $timeout `
+            -MemoryLimitMb 512 `
+            -PollIntervalMilliseconds $PollIntervalMilliseconds `
+            -Arguments $Arguments
+
+        if ($guardExitCode -ne 124) {
+            throw "$Scenario returned $guardExitCode instead of 124."
+        }
+
+        if (Test-Path -LiteralPath $PidPath) {
+            return
+        }
+
+        Write-Warning "$Scenario fixture did not record its descendant before the ${timeout}s deadline; retrying with a longer deadline."
+    }
+
+    throw "$Scenario fixture did not start before any deadline ($($TimeoutSeconds -join 's, ')s)."
 }
 
 New-Item -ItemType Directory -Path $testRoot | Out-Null
@@ -154,10 +191,13 @@ else {
 }
 
 $child = Start-Process @startProcessParameters
+# Publish the record with a rename so a deadline cannot expose a partial file.
+$pendingPidPath = "$ChildPidPath.pending"
 [pscustomobject]@{
     ProcessId = $child.Id
     StartTimeUtcTicks = $child.StartTime.ToUniversalTime().Ticks
-} | ConvertTo-Json | Set-Content -LiteralPath $ChildPidPath
+} | ConvertTo-Json | Set-Content -LiteralPath $pendingPidPath
+Move-Item -LiteralPath $pendingPidPath -Destination $ChildPidPath -Force
 Start-Sleep -Milliseconds $ParentDelayMilliseconds
 '@ | Set-Content -LiteralPath $timeoutScript
 
@@ -176,15 +216,14 @@ Start-Sleep -Milliseconds $ParentDelayMilliseconds
         throw "Normal-exit descendant process $($normalExitChild.ProcessId) is still running."
     }
 
-    $guardExitCode = Invoke-Guard `
-        -TimeoutSeconds 2 `
-        -MemoryLimitMb 512 `
+    # The fixture's descendant sleeps 60 seconds, longer than the last deadline,
+    # so every attempt still needs the timeout to stop it.
+    Invoke-GuardUntilFixtureRecordsDescendant `
+        -Scenario 'Timeout' `
+        -TimeoutSeconds @(2, 10, 30) `
         -PollIntervalMilliseconds 100 `
+        -PidPath $childPidPath `
         -Arguments @('-NoProfile', '-File', $timeoutScript, $childPidPath)
-
-    if ($guardExitCode -ne 124) {
-        throw "Timeout returned $guardExitCode instead of 124."
-    }
 
     $timedOutChild = Get-SavedProcessIdentity $childPidPath
     if (Test-SavedProcessIsRunning $timedOutChild) {
@@ -196,10 +235,12 @@ Start-Sleep -Milliseconds $ParentDelayMilliseconds
 param([string]$PidPath)
 
 $child = Start-Process -FilePath '/bin/sleep' -ArgumentList @('60') -PassThru
+$pendingPidPath = "$PidPath.pending"
 [pscustomobject]@{
     ProcessId = $child.Id
     StartTimeUtcTicks = $child.StartTime.ToUniversalTime().Ticks
-} | ConvertTo-Json | Set-Content -LiteralPath $PidPath
+} | ConvertTo-Json | Set-Content -LiteralPath $pendingPidPath
+Move-Item -LiteralPath $pendingPidPath -Destination $PidPath -Force
 '@ | Set-Content -LiteralPath $orphanIntermediateScript
 
         @'
@@ -220,20 +261,18 @@ $intermediate.WaitForExit()
 Start-Sleep -Seconds 60
 '@ | Set-Content -LiteralPath $orphanParentScript
 
-        $guardExitCode = Invoke-Guard `
-            -TimeoutSeconds 4 `
-            -MemoryLimitMb 512 `
+        # This fixture starts two PowerShell hosts before it records the orphan.
+        Invoke-GuardUntilFixtureRecordsDescendant `
+            -Scenario 'Unix orphan timeout' `
+            -TimeoutSeconds @(4, 12, 30) `
             -PollIntervalMilliseconds 10000 `
+            -PidPath $orphanPidPath `
             -Arguments @(
                 '-NoProfile',
                 '-File',
                 $orphanParentScript,
                 $orphanIntermediateScript,
                 $orphanPidPath)
-
-        if ($guardExitCode -ne 124) {
-            throw "Unix orphan timeout returned $guardExitCode instead of 124."
-        }
 
         $orphan = Get-SavedProcessIdentity $orphanPidPath
         if (Test-SavedProcessIsRunning $orphan) {
