@@ -5828,6 +5828,12 @@ internal sealed record RespireConnectionOptions
         get; init;
     }
 
+    // Tells a credential provider which kind of server this connection authenticates to.
+    internal RespireCredentialRole CredentialRole
+    {
+        get; init;
+    }
+
     internal TimeSpan CredentialRefreshBeforeExpiry
     {
         get; init;

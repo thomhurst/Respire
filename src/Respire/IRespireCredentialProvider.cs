@@ -15,7 +15,37 @@ public interface IRespireCredentialProvider
 {
     /// <summary>Gets current credentials. An expiry enables proactive connection re-authentication.</summary>
     ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Gets current credentials for the endpoint and role in <paramref name="context"/>.
+    /// Override this to return different credentials per node, replica or Sentinel.
+    /// The default implementation ignores the context and calls <see cref="GetCredentialsAsync(CancellationToken)"/>.
+    /// </summary>
+    /// <remarks>
+    /// Respire calls this overload for every connection attempt and every renewal. Renewal on an
+    /// existing connection must still return the same ACL user that authenticated it.
+    /// </remarks>
+    ValueTask<RespireCredentials> GetCredentialsAsync(RespireCredentialContext context, CancellationToken cancellationToken = default)
+        => GetCredentialsAsync(cancellationToken);
 }
+
+/// <summary>The role of the server a connection authenticates to.</summary>
+public enum RespireCredentialRole
+{
+    /// <summary>A primary data node, or a standalone server.</summary>
+    Primary,
+
+    /// <summary>A read replica: a configured or Sentinel-discovered standalone replica, or a Cluster replica.</summary>
+    Replica,
+
+    /// <summary>A Sentinel server.</summary>
+    Sentinel,
+}
+
+/// <summary>Identifies the connection that needs credentials.</summary>
+/// <param name="Endpoint">The configured or discovered endpoint, before any node address mapping.</param>
+/// <param name="Role">The role of the server at <paramref name="Endpoint"/>.</param>
+public readonly record struct RespireCredentialContext(RespireEndpoint Endpoint, RespireCredentialRole Role);
 
 /// <summary>Immutable authentication credentials with an optional absolute UTC expiry.</summary>
 public sealed class RespireCredentials

@@ -672,6 +672,12 @@ public sealed record RespireOptions
         get; init;
     }
 
+    // Sentinel monitor clients authenticate to Sentinel, not to a data node.
+    internal RespireCredentialRole CredentialRole
+    {
+        get; init;
+    }
+
     // Invoked synchronously under SubscriptionHub's recovery state lock. The callback must
     // be non-blocking and non-reentrant; capture state only, without acquiring other locks.
     internal Action? ReconnectEpisodeStarted
@@ -1381,6 +1387,7 @@ public sealed record RespireOptions
             Username = Username,
             Password = Password,
             CredentialProvider = CredentialProvider,
+            CredentialRole = CredentialRole,
             CredentialRefreshBeforeExpiry = CredentialRefreshBeforeExpiry,
             CredentialRefreshRetryDelay = CredentialRefreshRetryDelay,
             CredentialTimeProvider = CredentialTimeProvider,

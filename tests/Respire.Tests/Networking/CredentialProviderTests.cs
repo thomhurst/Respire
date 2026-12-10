@@ -750,6 +750,63 @@ public class CredentialProviderTests
     }
 
     [Test]
+    public async Task ContextProviderReturnsPerEndpointCredentialsForPrimaryAndReplica()
+    {
+        await using var primary = Server();
+        await using var replica = new FakeRespServer(3, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command == "ROLE" ? ReplicaRole
+                : command == "PING" ? FakeRespServer.PongReply : FakeRespServer.OkReply,
+        };
+        var provider = new ContextProvider();
+#pragma warning disable RESP010 // This scenario owns its client and scripted transports.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = { new("127.0.0.1", primary.Port) },
+            ReplicaEndpoints = [new("127.0.0.1", replica.Port)],
+            Connections = 1,
+            CredentialProvider = provider,
+            Protocol = RespireProtocol.Resp2,
+            ConnectTimeout = Limit,
+        });
+#pragma warning restore RESP010
+        using var deadline = new CancellationTokenSource(Limit);
+        var replicaConnection = await client.Core.ReadRouter.GetConnectionAsync(
+            RespireReadFrom.Replica, deadline.Token, observation: default);
+
+        await Assert.That(replicaConnection.Port).IsEqualTo(replica.Port);
+        await Assert.That(provider.LegacyCalls).IsEqualTo(0);
+        await Assert.That(primary.ReceivedCommands).Contains($"AUTH user Primary-{primary.Port}");
+        await Assert.That(primary.ReceivedCommands.Any(command => command.Contains("Replica-", StringComparison.Ordinal))).IsFalse();
+        await Assert.That(replica.ReceivedCommands).Contains($"AUTH user Replica-{replica.Port}");
+        await Assert.That(replica.ReceivedCommands.Any(command => command.Contains("Primary-", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
+    public async Task ContextOverloadDefaultsToCredentialsWithoutContext()
+    {
+        IRespireCredentialProvider provider = new Provider();
+
+        var credentials = await provider.GetCredentialsAsync(
+            new RespireCredentialContext(new("node", 6380), RespireCredentialRole.Replica));
+
+        await Assert.That(credentials.Password).IsEqualTo("first");
+        await Assert.That(((Provider)provider).Calls).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task SentinelConnectionsUseSentinelCredentialRole()
+    {
+        var options = new RespireOptions { CredentialProvider = new Provider() };
+
+        await Assert.That(options.ToConnectionOptions().CredentialRole).IsEqualTo(RespireCredentialRole.Primary);
+        await Assert.That(SentinelResolver.CreateSentinelConnectionOptions(options).CredentialRole)
+            .IsEqualTo(RespireCredentialRole.Sentinel);
+        await Assert.That(SentinelMonitoring.CreateOptions(options, new("sentinel", 26379)).ToConnectionOptions().CredentialRole)
+            .IsEqualTo(RespireCredentialRole.Sentinel);
+    }
+
+    [Test]
     public async Task SentinelProviderAndStaticOverridesStaySeparate()
     {
         var data = new Provider();
@@ -1363,6 +1420,24 @@ public class CredentialProviderTests
 
             return ValueTask.FromResult(Current);
         }
+    }
+
+    private static readonly byte[] ReplicaRole =
+        "*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:6379\r\n$9\r\nconnected\r\n:0\r\n"u8.ToArray();
+
+    private sealed class ContextProvider : IRespireCredentialProvider
+    {
+        public int LegacyCalls;
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default)
+        {
+            Interlocked.Increment(ref LegacyCalls);
+            return ValueTask.FromResult(new RespireCredentials("user", "legacy"));
+        }
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(
+            RespireCredentialContext context, CancellationToken cancellationToken = default)
+            => ValueTask.FromResult(new RespireCredentials("user", $"{context.Role}-{context.Endpoint.Port}"));
     }
 
     private sealed class FailingLogger : Microsoft.Extensions.Logging.ILogger

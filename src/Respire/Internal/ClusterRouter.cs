@@ -2591,6 +2591,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             ? _commandConnectionOptions with
             {
                 ReadOnly = true,
+                CredentialRole = RespireCredentialRole.Replica,
                 EnableClientTracking = false,
                 PushHandler = null,
                 CredentialCacheInvalidation = null,
@@ -3086,7 +3087,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             created = new DedicatedConnectionPool(
                 endpoint.Host,
                 endpoint.Port,
-                CreateConnectionOptions(enableMaintenanceNotifications: true) with { ReadOnly = node.Options.ReadOnly },
+                CreateConnectionOptions(enableMaintenanceNotifications: true) with { ReadOnly = node.Options.ReadOnly, CredentialRole = node.Options.CredentialRole },
                 _options.CreateLogger($"Respire.Cluster.Blocking.{node.Host}:{node.Port}"),
                 change => DedicatedStateChanged?.Invoke(change),
                 connection =>
