@@ -110,7 +110,7 @@ jobs:
           echo "REDIS_URL=redis://127.0.0.1:$REDIS_PORT" >> "$GITHUB_ENV"
           echo "REDIS_CONTAINER=$REDIS_ID" >> "$GITHUB_ENV"
       - name: Install NativeAOT prerequisites
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        run: bash scripts/workflows/install-apt-packages.sh --command clang --header zlib.h clang zlib1g-dev
       - name: Run hash, JSON and hybrid collection contracts on RESP2 and RESP3
         shell: bash
         run: |
