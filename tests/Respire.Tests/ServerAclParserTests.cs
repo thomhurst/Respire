@@ -26,6 +26,9 @@ public class ServerAclParserTests
         await Assert.That(user.Flags).IsEquivalentTo(["on"]);
         await Assert.That(user.PasswordHashes).IsEquivalentTo(["hash"]);
         await Assert.That(user.Commands).IsEqualTo("-@all +get");
+        await Assert.That(user.Channels).IsNotNull();
+        await Assert.That(user.Selectors[0].Commands).IsEqualTo("+get");
+        await Assert.That(user.Selectors[0].Channels!.RuleExpression!).IsEquivalentTo("&*"u8.ToArray());
         var actual = legacy ? user.Keys.LegacyPatterns![0] : user.Keys.RuleExpression!;
         await Assert.That(actual).IsEquivalentTo((byte[])[126, 255, 0, 32]);
         await Assert.That(user.Selectors[0].Keys.RuleExpression!).IsEquivalentTo((byte[])[126, 255, 0, 32]);
@@ -71,6 +74,9 @@ public class ServerAclParserTests
         await Assert.That(entry.Count).IsEqualTo(2);
         await Assert.That(entry.AgeSeconds).IsEqualTo(1.25);
         await Assert.That(entry.Reason).IsEqualTo("future-reason");
+        await Assert.That(entry.Context).IsEqualTo("module");
+        await Assert.That(entry.Username).IsEquivalentTo("user"u8.ToArray());
+        await Assert.That(entry.ClientInfo).IsEquivalentTo("id=1"u8.ToArray());
         await Assert.That(entry.Object).IsEquivalentTo((byte[])[255, 0]);
         await Assert.That(entry.AdditionalFields["future"].AsBytes()).IsEquivalentTo((byte[])[255, 0]);
         await Assert.That(entry.EntryId).IsEqualTo(modern ? (long?)7 : null);
@@ -87,6 +93,7 @@ public class ServerAclParserTests
         await Assert.That(() => AclParser.User(Text("user"))).ThrowsExactly<RespireProtocolException>();
         await Assert.That(() => AclParser.ByteStrings(RespValue.Array(RespValue.Integer(1)))).ThrowsExactly<RespireProtocolException>();
         await Assert.That(() => AclParser.NonnegativeInteger(RespValue.Integer(-1))).ThrowsExactly<RespireProtocolException>();
+        await Assert.That(AclParser.NonnegativeInteger(RespValue.Integer(0))).IsEqualTo(0);
         await Assert.That(() => AclParser.DryRun(RespValue.SimpleString("denied"))).ThrowsExactly<RespireProtocolException>();
         await Assert.That(() => AclParser.Ok(Text("OK"))).ThrowsExactly<RespireProtocolException>();
     }

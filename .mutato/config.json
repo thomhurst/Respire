@@ -1,0 +1,15 @@
+{
+  "$schema": "https://mutato.dev/schema/v1/config.json",
+  "projects": ["src/Respire/Respire.csproj"],
+  "test-projects": ["tests/Respire.Tests/Respire.Tests.csproj"],
+  "target-framework": "net11.0",
+  // Mutato 0.9.3 crashes its coverage pass when a test argument holds an unpaired
+  // surrogate (StuDevLabs/mutato#932). These classes pass one in [Arguments].
+  "exclude-test-classes": [
+    "Respire.Tests.Protocol.CommandWriterTests",
+    "Respire.Tests.Protocol.RespWriterTests",
+    "Respire.Tests.Protocol.Utf8SuffixWriterTests",
+    "Respire.Tests.Networking.ClusterScanTests",
+    "Respire.Tests.PubSubPrefixTests"
+  ]
+}

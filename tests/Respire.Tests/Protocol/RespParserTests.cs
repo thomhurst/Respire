@@ -282,6 +282,43 @@ public class RespParserTests
     }
 
     [Test]
+    public async Task VerbatimString_WithEmptyBody_DecodesToEmpty()
+    {
+        var (status, value, consumed) = Parse("=4\r\ntxt:\r\n"u8);
+
+        await Assert.That(status).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(consumed).IsEqualTo(10);
+        await Assert.That(value.Type).IsEqualTo(RespireDataType.VerbatimString);
+        await Assert.That(value.AsString()).IsEqualTo(string.Empty);
+        await Assert.That(value.AsSpan().Length).IsEqualTo(0);
+        value.Dispose();
+    }
+
+    [Test]
+    [Arguments("#x\r\n")]
+    [Arguments("#tt\r\n")]
+    [Arguments("#\r\n")]
+    public async Task Boolean_WithMalformedPayload_ReturnsInvalidData(string frame)
+    {
+        var (status, _, consumed) = Parse(Encoding.ASCII.GetBytes(frame));
+
+        await Assert.That(status).IsEqualTo(RespParseStatus.InvalidData);
+        await Assert.That(consumed).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("$-2\r\n")]
+    [Arguments("=-2\r\n")]
+    [Arguments("!-9223372036854775808\r\n")]
+    public async Task BulkFamily_WithNegativeLengthOtherThanNull_ReturnsInvalidData(string frame)
+    {
+        var (status, _, consumed) = Parse(Encoding.ASCII.GetBytes(frame));
+
+        await Assert.That(status).IsEqualTo(RespParseStatus.InvalidData);
+        await Assert.That(consumed).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task Attribute_IsSkippedBeforeActualReply()
     {
         var (status, value, _) = Parse("|1\r\n+key\r\n:1\r\n:99\r\n"u8);

@@ -79,6 +79,26 @@ public class RespParseStateTests
     }
 
     [Test]
+    [Arguments("$-2\r\n", false)]
+    [Arguments("=-2\r\n", false)]
+    [Arguments("!-9223372036854775808\r\n", false)]
+    [Arguments("$-2\r\n", true)]
+    public async Task BulkWithNegativeLengthOtherThanNullIsInvalid(string frame, bool nested)
+    {
+        using var parser = new RespParseState(4096);
+        var pos = 0;
+
+        if (nested)
+        {
+            await Assert.That(parser.TryParse("*1\r\n"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+            pos = 0;
+        }
+
+        var bytes = System.Text.Encoding.ASCII.GetBytes(frame);
+        await Assert.That(parser.TryParse(bytes, ref pos, out _, out _)).IsEqualTo(RespParseStatus.InvalidData);
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task FragmentedAttribute_YieldsOnlyWhenEnabled(bool stopAfterAttributes)

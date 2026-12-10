@@ -25,9 +25,18 @@ public class RespireOptionsTests
     [Arguments("Respiré")]
     [Arguments("library\u007fname")]
     [Arguments("library\u0085name")]
-    [Arguments("library\ud800name")]
     public async Task LibraryName_RejectsInvalidTokens(string name)
     {
+        await Assert.That(() => (ValidOptions() with { LibraryName = name }).ValidateAndSnapshot())
+            .ThrowsExactly<RespireConfigurationException>();
+    }
+
+    [Test]
+    public async Task LibraryName_RejectsUnpairedSurrogate()
+    {
+        // Built in the body: an unpaired surrogate in [Arguments] lands in the test name, which Mutato cannot run.
+        var name = "library" + (char)0xD800 + "name";
+
         await Assert.That(() => (ValidOptions() with { LibraryName = name }).ValidateAndSnapshot())
             .ThrowsExactly<RespireConfigurationException>();
     }
@@ -792,6 +801,21 @@ public class RespireOptionsTests
     [Test]
     public async Task Endpoint_TrimsWhitespaceForTcp()
         => await Assert.That(RespireEndpoint.Parse(" localhost:6380 ")).IsEqualTo(new RespireEndpoint("localhost", 6380));
+
+    [Test]
+    [Arguments("unix:///tmp/redis.sock")]
+    [Arguments("redis+unix:///tmp/redis.sock")]
+    [Arguments("UNIX:///tmp/redis.sock")]
+    [Arguments("unix:///tmp/redis.sock \t")]
+    public async Task Endpoint_ParsesUnixSocketUris(string endpoint)
+        => await Assert.That(RespireEndpoint.Parse(endpoint)).IsEqualTo(RespireEndpoint.UnixSocket("/tmp/redis.sock"));
+
+    [Test]
+    public async Task Endpoint_RejectsUnixSocketUrisWithOptionsOrAuthority()
+    {
+        await Assert.That(() => RespireEndpoint.Parse("unix:///tmp/redis.sock?db=1")).Throws<ArgumentException>();
+        await Assert.That(() => RespireEndpoint.Parse("unix://host/tmp/redis.sock")).Throws<ArgumentException>();
+    }
 
     [Test]
     public async Task Endpoint_ParsesBareAndBracketedIpv6()

@@ -32,6 +32,40 @@ public class ServerMetadataParserTests
     }
 
     [Test]
+    public async Task InfoAndDocumentationMapEachFieldToItsProperty()
+    {
+        var info = RespValue.Array(RespValue.Array(Text("mset"), RespValue.Integer(-3), RespValue.Array(Text("write")),
+            RespValue.Integer(1), RespValue.Integer(-1), RespValue.Integer(2), RespValue.Array(Text("@write")),
+            RespValue.Array(Text("request_policy:multi_shard"))));
+        var command = CommandMetadataParser.Info(in info).Single()!;
+        info.Dispose();
+        await Assert.That(command.Name).IsEqualTo("mset");
+        await Assert.That(command.Arity).IsEqualTo(-3);
+        await Assert.That(command.Flags).IsEquivalentTo(["write"]);
+        await Assert.That(command.FirstKey).IsEqualTo(1);
+        await Assert.That(command.LastKey).IsEqualTo(-1);
+        await Assert.That(command.KeyStep).IsEqualTo(2);
+        await Assert.That(command.AclCategories).IsEquivalentTo(["@write"]);
+        await Assert.That(command.Tips).IsEquivalentTo(["request_policy:multi_shard"]);
+        await Assert.That(command.Subcommands).IsEmpty();
+
+        var body = RespValue.Array(Text("summary"), Text("Sets keys"), Text("since"), Text("1.0.1"), Text("group"), Text("string"),
+            Text("complexity"), Text("O(N)"), Text("module"), Text("core"), Text("deprecated_since"), Text("9.0"),
+            Text("replaced_by"), Text("`MSETEX`"));
+        var docs = RespValue.Array(Text("mset"), body);
+        var documentation = CommandMetadataParser.Docs(in docs).Single();
+        docs.Dispose();
+        await Assert.That(documentation.Summary).IsEqualTo("Sets keys");
+        await Assert.That(documentation.Since).IsEqualTo("1.0.1");
+        await Assert.That(documentation.Group).IsEqualTo("string");
+        await Assert.That(documentation.Complexity).IsEqualTo("O(N)");
+        await Assert.That(documentation.Module).IsEqualTo("core");
+        await Assert.That(documentation.DeprecatedSince).IsEqualTo("9.0");
+        await Assert.That(documentation.ReplacedBy).IsEqualTo("`MSETEX`");
+        await Assert.That(documentation.AdditionalFields).IsEmpty();
+    }
+
+    [Test]
     public async Task DocumentationPreservesRecursiveArgumentsHistorySubcommandsAndUnknownFields()
     {
         byte[] bytes = [255, 0];
