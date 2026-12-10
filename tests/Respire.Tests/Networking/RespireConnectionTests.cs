@@ -214,6 +214,75 @@ public class RespireConnectionTests
         response.Dispose();
     }
 
+#if DEBUG
+    [Test]
+    public async Task LargeBulkString_TailReadIncludesTrailingCrlfAndPipelinedReply()
+    {
+        // The header and a payload prefix arrive first, so the reply needs direct fill.
+        // The remaining payload, its CRLF and the next reply then arrive in one segment.
+        var payload = new string('t', 5000);
+        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}\r\n:7\r\n");
+        var prefixLength = 100;
+        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+
+        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
+        var integer = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
+        await server.SendRawAsync(frame[..prefixLength]);
+        await Task.Delay(200);
+        await server.SendRawAsync(frame[prefixLength..]);
+
+        using var bulkResponse = await bulk.WaitAsync(TimeSpan.FromSeconds(10));
+        using var integerResponse = await integer.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
+        await Assert.That(integerResponse.AsInteger()).IsEqualTo(7);
+        // The read that completes the payload also takes its CRLF, so no read is spent on it alone.
+        await Assert.That(connection.TrailingCrlfReceiveCountForTests).IsEqualTo(0);
+    }
+#endif
+
+    [Test]
+    public async Task LargeBulkString_TailReadSplitAcrossCrlf_RoundTrips()
+    {
+        var payload = new string('s', 5000);
+        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}\r\n:9\r\n");
+        var crIndex = frame.Length - ":9\r\n".Length - 2;
+        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+
+        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
+        var integer = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
+        await server.SendRawAsync(frame[..100]);
+        await Task.Delay(100);
+        await server.SendRawAsync(frame[100..(crIndex + 1)]);
+        await Task.Delay(100);
+        await server.SendRawAsync(frame[(crIndex + 1)..]);
+
+        using var bulkResponse = await bulk.WaitAsync(TimeSpan.FromSeconds(10));
+        using var integerResponse = await integer.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
+        await Assert.That(integerResponse.AsInteger()).IsEqualTo(9);
+    }
+
+    [Test]
+    public async Task LargeBulkString_TailReadWithMalformedTerminator_FaultsConnection()
+    {
+        var payload = new string('m', 5000);
+        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}XY");
+        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+
+        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
+        await server.SendRawAsync(frame[..100]);
+        await Task.Delay(100);
+        await server.SendRawAsync(frame[100..]);
+
+        await Assert.That(async () => await bulk.WaitAsync(TimeSpan.FromSeconds(10)))
+            .Throws<RespireException>();
+    }
+
     [Test]
     public async Task LargeBulkStringNestedInArray_DirectFillRoundTrips()
     {

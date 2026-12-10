@@ -75,6 +75,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 #if DEBUG
     // Primitive progress evidence for friend tests; no field or writes in Release.
     private int _resumedScalarCountForTests;
+    private int _trailingCrlfReceiveCountForTests;
 #endif
     private readonly PendingResponsePool _sourcePool;
     private readonly bool _runContinuationsAsynchronously;
@@ -4236,8 +4237,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     /// <summary>
     /// Receives a large bulk payload straight into its pooled or caller-owned array — one user-space copy for
-    /// the part already buffered, zero for the remainder. Returns the new cursors and value;
-    /// the resumable parser decides whether it completes a top-level or nested aggregate.
+    /// the part already buffered and for a tail that fits the receive buffer, zero for the rest. Returns the
+    /// new cursors and value; the resumable parser decides whether it completes a top-level or nested aggregate.
     /// </summary>
 #if NET
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -4277,19 +4278,45 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 // Cancellation cannot reclaim a buffer still owned by an active read. Check
                 // between reads, then drain through existing receive storage without a new rent.
                 ReleaseAbandonedBulkPayload(ref payload, responseSource, bytesSource is null);
-                var destination = payload is not null
-                    ? payload.AsMemory(filled, payloadLength - filled)
-                    : receiveBuffer.Memory[..Math.Min(buffer.Length, payloadLength - filled)];
-                var read = await ReceiveAsync(destination).ConfigureAwait(false);
+                var remaining = payloadLength - filled;
 
-                if (read == 0)
+                if (payload is not null && remaining > buffer.Length - 2)
+                {
+                    var read = await ReceiveAsync(payload.AsMemory(filled, remaining)).ConfigureAwait(false);
+
+                    if (read == 0)
+                    {
+                        Volatile.Write(ref _peerClosed, true);
+                        throw new RespireConnectionException($"Connection to {Host}:{Port} closed mid-frame.");
+                    }
+
+                    ResetReceiveDeadline();
+                    filled += read;
+                    continue;
+                }
+
+                // Read the tail through the empty receive buffer, so the trailing CRLF and any
+                // pipelined reply arrive in the same read instead of needing another one.
+                // Abandoned payloads drain the same way.
+                var tailRead = await ReceiveAsync(receiveBuffer.Memory).ConfigureAwait(false);
+
+                if (tailRead == 0)
                 {
                     Volatile.Write(ref _peerClosed, true);
                     throw new RespireConnectionException($"Connection to {Host}:{Port} closed mid-frame.");
                 }
 
                 ResetReceiveDeadline();
-                filled += read;
+                var consumed = Math.Min(tailRead, remaining);
+
+                if (payload is not null)
+                {
+                    buffer.AsSpan(0, consumed).CopyTo(payload.AsSpan(filled));
+                }
+
+                filled += consumed;
+                start = consumed;
+                end = tailRead;
             }
 
             ReleaseAbandonedBulkPayload(ref payload, responseSource, bytesSource is null);
@@ -4317,6 +4344,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 }
 
                 ResetReceiveDeadline();
+#if DEBUG
+                _trailingCrlfReceiveCountForTests++;
+#endif
                 end += read;
             }
 
@@ -4350,6 +4380,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             }
         }
     }
+
+#if DEBUG
+    /// <summary>Reads issued after a complete large bulk payload only to fetch its CRLF.</summary>
+    internal int TrailingCrlfReceiveCountForTests => Volatile.Read(ref _trailingCrlfReceiveCountForTests);
+#endif
 
     // Observe current state at allocation and between reads; cancellation can win after either check.
     private static bool IsBulkPayloadAbandoned(PendingResponse? source)
