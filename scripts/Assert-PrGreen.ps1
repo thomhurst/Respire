@@ -83,6 +83,31 @@ if ($checks.Count -eq 0) {
 # Opt-in workflows started by a label (benchmarks, server compatibility) are not
 # superseded: different labels start independently scoped runs of one workflow, so a
 # newer run does not replace an older run's verdict. PrWorkflowGate.py excludes them too.
+# Only runs that a pull request event started are superseded, as in PrWorkflowGate.py:
+# manual (workflow_dispatch) runs take their own inputs, such as the stress-test
+# framework or scenario, so a newer manual run does not replace an older one either.
+if ($Repo) {
+    $owner, $name = $Repo -split '/', 2
+}
+else {
+    $nwo = gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $nwo) { Deny "could not resolve repo for the workflow-run and review-thread checks" }
+    $owner, $name = $nwo.Trim() -split '/', 2
+}
+
+$prEventRuns = @{}
+if (@($checks | Where-Object { $_.workflowName -and "$($_.detailsUrl)" -match '/actions/runs/\d+' }).Count -gt 0) {
+    $runLines = gh api "repos/$owner/$name/actions/runs?head_sha=$($view.headRefOid)&per_page=100" --paginate --jq '.workflow_runs[] | select(.event == "pull_request" or .event == "pull_request_target") | .id' 2>$null
+    # On failure nothing is superseded: every check run counts, which can only deny more.
+    if ($LASTEXITCODE -eq 0) {
+        foreach ($line in @($runLines)) {
+            if ("$line" -match '^\s*(\d+)\s*$') {
+                $prEventRuns[[long]$Matches[1]] = $true
+            }
+        }
+    }
+}
+
 $optInWorkflows = @{}
 $workflowDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) '.github/workflows'
 foreach ($pattern in @('benchmark-*.yml', 'benchmark-*.yaml', 'server-compatibility.yml', 'server-compatibility.yaml')) {
@@ -97,7 +122,10 @@ foreach ($pattern in @('benchmark-*.yml', 'benchmark-*.yaml', 'server-compatibil
 
 function Get-CheckWorkflowRunId($check) {
     if ($check.workflowName -and -not $optInWorkflows.ContainsKey([string]$check.workflowName) -and "$($check.detailsUrl)" -match '/actions/runs/(\d+)') {
-        return [long]$Matches[1]
+        $runId = [long]$Matches[1]
+        if ($prEventRuns.ContainsKey($runId)) {
+            return $runId
+        }
     }
 
     return $null
@@ -186,15 +214,6 @@ if ($actionableReviews.Count -gt 0) {
 }
 
 # Unresolved review threads block merge even when a review's state is COMMENTED.
-if ($Repo) {
-    $owner, $name = $Repo -split '/', 2
-}
-else {
-    $nwo = gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $nwo) { Deny "could not resolve repo for review-thread check" }
-    $owner, $name = $nwo.Trim() -split '/', 2
-}
-
 $query = 'query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}'
 $unresolved = 0
 $after = $null
