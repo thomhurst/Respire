@@ -1194,16 +1194,22 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
     // The self-redirected socket is retired. Return another healthy socket, or wait for the
     // replacement that selection schedules once the retired socket has drained and closed.
-    private static async ValueTask<RespireConnection> GetSelfRedirectReplacementAsync(
+    // FailFast commands without a retry policy carry no deadline, and an unlimited reconnect
+    // policy never exhausts, so the wait is also bounded by one command timeout.
+    private async ValueTask<RespireConnection> GetSelfRedirectReplacementAsync(
         RespireConnectionMultiplexer node, int slot, string? preferredZone, CancellationToken cancellationToken)
     {
+        var started = Stopwatch.GetTimestamp();
+        var limit = _options.CommandTimeout ?? _options.ConnectTimeout;
+
         while (true)
         {
             try
             {
                 return preferredZone is null ? node.GetConnection(slot) : node.GetConnectionForZone(preferredZone, slot);
             }
-            catch (RespireConnectionException error) when (error is not RespireReconnectLimitException && !node.IsRetired)
+            catch (RespireConnectionException error) when (error is not RespireReconnectLimitException && !node.IsRetired
+                && Stopwatch.GetElapsedTime(started) < limit)
             {
                 // The replacement socket is still connecting.
             }

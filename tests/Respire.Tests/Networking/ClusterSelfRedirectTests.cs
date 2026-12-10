@@ -72,6 +72,52 @@ public class ClusterSelfRedirectTests
     }
 
     [Test]
+    public async Task SelfRedirect_FailFastWithoutReplacement_FailsWithinCommandTimeout()
+    {
+        const string key = "{self-redirect}:key";
+        var slot = ClusterHash.GetSlot(key);
+        // The server accepts only the sockets the client opens before the redirect. The
+        // replacement socket never completes its handshake.
+        await using var server = new FakeRespServer(1, FakeRespServer.OkReply);
+        var topology = Encoding.ASCII.GetBytes(
+            $"*1\r\n*3\r\n:0\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{server.Port}\r\n");
+        var redirect = Encoding.ASCII.GetBytes($"-MOVED {slot} 127.0.0.1:{server.Port}\r\n");
+        server.ReplyOverride = (connectionId, command) =>
+        {
+            if (command == "CLUSTER SLOTS")
+            {
+                return topology;
+            }
+
+            if (!command.StartsWith("GET ", StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            _ = CloseAfterReplyAsync(server, connectionId);
+            return redirect;
+        };
+#pragma warning disable RESP010 // Test-owned client pins one socket per node, so the redirect must replace it.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            UseCluster = true,
+            Connections = 1,
+            BacklogPolicy = RespireBacklogPolicy.FailFast,
+            CommandTimeout = TimeSpan.FromMilliseconds(500),
+            ConnectTimeout = TimeSpan.FromMilliseconds(200),
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+        });
+#pragma warning restore RESP010
+
+        var get = client.Strings.GetStringAsync(key).AsTask();
+        var completed = await Task.WhenAny(get, Task.Delay(TimeSpan.FromSeconds(10)));
+
+        await Assert.That(completed).IsSameReferenceAs(get);
+        await Assert.That(async () => await get).Throws<RespireConnectionException>();
+    }
+
+    [Test]
     public async Task EvictedIdleSocketIsNotReused()
     {
         await using var server = new FakeRespServer(2, FakeRespServer.PongReply);
