@@ -57,8 +57,10 @@ Prefer structured properties over parsing the exception message. Message wording
 
 The message holds only the command name, timeout budget, stage, and hint, so the same
 failure produces the same message each time and error trackers such as Sentry,
-Application Insights, and Seq can group it. The endpoint and the counters below are not
-in the message. `ToString()`, which most loggers write, adds them on a
+Application Insights, and Seq can group it. The hint depends on some counters, for
+example whether writes are pending or the thread pool looks starved, so expect a few
+message variants per command and stage, one for each hint. The endpoint and the
+counters below are not in the message. `ToString()`, which most loggers write, adds them on a
 `Timeout diagnostics:` line after the message.
 
 | Properties | Interpretation |
