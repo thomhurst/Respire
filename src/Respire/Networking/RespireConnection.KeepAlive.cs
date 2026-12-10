@@ -87,12 +87,15 @@ internal sealed partial class RespireConnection
                 catch (Exception) when (!IsConnected)
                 {
                     // The connection failed for another reason; its owner already recovers.
+                    _ = ObserveAbandonedAdmissionAsync(admission);
                     return;
                 }
                 catch (Exception ex)
                 {
                     // A rejected PING (for example on a retiring connection) proves nothing
-                    // either way; check again at the next interval.
+                    // either way; check again at the next interval. Admission can also complete
+                    // just after the admission bound fires, so release a reply it may still own.
+                    _ = ObserveAbandonedAdmissionAsync(admission);
                     _logger.TryLog((Host, Port, ex), static (logger, state) => logger.SubscriptionPingFailed(state.Host, state.Port, state.ex));
                     continue;
                 }
@@ -118,6 +121,7 @@ internal sealed partial class RespireConnection
                 catch (Exception) when (!IsConnected)
                 {
                     // The connection failed for another reason; its owner already recovers.
+                    _ = ObserveAbandonedPingAsync(ping);
                     return;
                 }
                 catch (Exception ex)
