@@ -197,7 +197,7 @@ public class HashMultiReadCacheTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task ClusterRedirectsPreserveTrackingAndCacheTrackedReplies(bool moved)
+    public async Task ClusterRedirectsCacheOnlyTrackedReplies(bool moved)
     {
         await using var target = Server(command => command.StartsWith("HMGET ")
             ? "*2\r\n$1\r\nA\r\n$1\r\nB\r\n"u8.ToArray() : FakeRespServer.OkReply);
@@ -220,10 +220,21 @@ public class HashMultiReadCacheTests
                 .IsEquivalentTo(new string?[] { "A", "B" });
         }
 
-        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(2);
-        await Assert.That(target.ReceivedCommands.Count(command => command == "HMGET hash a b")).IsEqualTo(1);
-        await Assert.That(target.ReceivedCommands.Count(command => command == "ASKING")).IsEqualTo(moved ? 0 : 1);
-        await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(1);
+        if (moved)
+        {
+            await Assert.That(client.ClientSideCache!.Count).IsEqualTo(2);
+            await Assert.That(target.ReceivedCommands.Count(command => command == "HMGET hash a b")).IsEqualTo(1);
+            await Assert.That(target.ReceivedCommands.Count(command => command == "ASKING")).IsEqualTo(0);
+            await Assert.That(target.ReceivedCommands.Count(command => command == "CLIENT CACHING YES")).IsEqualTo(1);
+        }
+        else
+        {
+            // CLIENT CACHING would clear ASKING, so an OPTIN read sent after ASK is untracked and stays uncached.
+            await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
+            await Assert.That(target.ReceivedCommands.Count(command => command == "HMGET hash a b")).IsEqualTo(2);
+            await Assert.That(target.ReceivedCommands.Count(command => command == "ASKING")).IsEqualTo(2);
+            await Assert.That(target.ReceivedCommands.Contains("CLIENT CACHING YES")).IsFalse();
+        }
     }
 
     [Test]

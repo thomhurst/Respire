@@ -1509,10 +1509,8 @@ public class ClusterRetirementTests
         }
 
         await Assert.That(oldTarget.IsRetired).IsTrue();
-        string[] expectedCommands = tracked
-            ? ["ASKING", "CLIENT CACHING YES", "SET key value"]
-            : ["ASKING", "SET key value"];
-        await Assert.That(target.ReceivedCommands.Skip(4)).IsEquivalentTo(expectedCommands);
+        // CLIENT CACHING would clear ASKING, so even a tracked ASK resend sends ASKING alone.
+        await Assert.That(target.ReceivedCommands.Skip(4)).IsEquivalentTo(["ASKING", "SET key value"]);
         await Assert.That(source.ReceivedCommands.Count(value => value == "SET key value")).IsEqualTo(1);
         await Assert.That((await router.GetConnectionAsync(slot, timeout.Token, discovery: null, observation: default)).Port).IsEqualTo(source.Port);
 
