@@ -25,7 +25,8 @@ internal static class CursorCommandMetadata
             return !cursor.Equals((RespireValue)"0");
         }
 
-        return !(cursor.TryGetInt64(out var value) && value == 0);
+        // Redis reads numeric cursors with strtoul, so "00" and "+0" also start a scan.
+        return !cursor.IsZeroScanCursor();
     }
 
     /// <summary>

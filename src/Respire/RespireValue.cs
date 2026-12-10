@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Buffers.Text;
 using System.Globalization;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Respire.Internal;
@@ -328,14 +329,9 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
                 return true;
             case Kind.String:
             case Kind.PreEncoded:
-                return long.TryParse(
-                    _string.AsSpan(),
-                    NumberStyles.Integer,
-                    CultureInfo.InvariantCulture,
-                    out value);
+                return TryParseRedisInt64(_string.AsSpan(), out value);
             case Kind.Bytes:
-                return Utf8Parser.TryParse(_bytes.Span, out value, out var consumed)
-                    && consumed == _bytes.Length;
+                return TryParseRedisInt64(_bytes.Span, out value);
             case Kind.Boolean:
                 value = _number;
                 return true;
@@ -345,6 +341,123 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
                 value = 0;
                 return false;
         }
+    }
+
+    /// <summary>
+    /// True when this value is a numeric scan cursor of zero as Redis reads it (<c>strtoul</c>): an
+    /// optional sign followed by one or more <c>0</c> digits, so <c>00</c> and <c>+0</c> start a scan.
+    /// Whitespace and any other text are not zero, matching the server's rejection of them.
+    /// </summary>
+    internal bool IsZeroScanCursor()
+    {
+        switch (_kind)
+        {
+            case Kind.Integer:
+            case Kind.UnsignedInteger:
+            case Kind.Boolean:
+                return _number == 0;
+            case Kind.String:
+            case Kind.PreEncoded:
+                return IsZeroScanCursorText(_string.AsSpan());
+            case Kind.Bytes:
+                return IsZeroScanCursorText(_bytes.Span);
+            case Kind.Prefixed:
+                return IsPrefixedZeroScanCursor();
+            default:
+                return false;
+        }
+    }
+
+    private bool IsPrefixedZeroScanCursor()
+    {
+        ReadOnlySpan<byte> prefix = _prefix!.Bytes;
+
+        if (prefix.IsEmpty)
+        {
+            return _string is not null ? IsZeroScanCursorText(_string.AsSpan()) : IsZeroScanCursorText(_bytes.Span);
+        }
+
+        prefix = SkipSign(prefix);
+        var valueLength = _string?.Length ?? _bytes.Length;
+
+        return prefix.Length + valueLength > 0
+            && HasOnlyZeroDigits(prefix)
+            && (_string is not null ? HasOnlyZeroDigits(_string.AsSpan()) : HasOnlyZeroDigits(_bytes.Span));
+    }
+
+    private static bool IsZeroScanCursorText<TChar>(ReadOnlySpan<TChar> text)
+        where TChar : unmanaged, IBinaryInteger<TChar>
+    {
+        text = SkipSign(text);
+        return !text.IsEmpty && HasOnlyZeroDigits(text);
+    }
+
+    private static ReadOnlySpan<TChar> SkipSign<TChar>(ReadOnlySpan<TChar> text)
+        where TChar : unmanaged, IBinaryInteger<TChar>
+        => !text.IsEmpty && int.CreateTruncating(text[0]) is '+' or '-' ? text[1..] : text;
+
+    private static bool HasOnlyZeroDigits<TChar>(ReadOnlySpan<TChar> text)
+        where TChar : unmanaged, IBinaryInteger<TChar>
+    {
+        foreach (var character in text)
+        {
+            if (int.CreateTruncating(character) != '0')
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Parses <paramref name="text"/> with the integer grammar Redis applies to command arguments
+    /// (<c>string2ll</c>): an optional leading <c>-</c>, then <c>0</c> or digits without a leading zero,
+    /// and nothing else. Whitespace, <c>+</c>, <c>-0</c>, separators and overflow are rejected, so text
+    /// and its UTF-8 bytes always give the same answer.
+    /// </summary>
+    private static bool TryParseRedisInt64<TChar>(ReadOnlySpan<TChar> text, out long value)
+        where TChar : unmanaged, IBinaryInteger<TChar>
+    {
+        value = 0;
+
+        if (text.Length == 1 && int.CreateTruncating(text[0]) == '0')
+        {
+            return true;
+        }
+
+        var negative = !text.IsEmpty && int.CreateTruncating(text[0]) == '-';
+        var digits = negative ? text[1..] : text;
+
+        // 19 digits hold long.MaxValue; anything longer overflows.
+        if (digits.IsEmpty || digits.Length > 19 || int.CreateTruncating(digits[0]) is < '1' or > '9')
+        {
+            return false;
+        }
+
+        ulong magnitude = 0;
+
+        foreach (var character in digits)
+        {
+            var digit = (uint)(int.CreateTruncating(character) - '0');
+
+            if (digit > 9)
+            {
+                return false;
+            }
+
+            magnitude = (magnitude * 10) + digit;
+        }
+
+        var limit = negative ? (ulong)long.MaxValue + 1 : (ulong)long.MaxValue;
+
+        if (magnitude > limit)
+        {
+            return false;
+        }
+
+        value = unchecked(negative ? (long)(0 - magnitude) : (long)magnitude);
+        return true;
     }
 
     internal bool EqualsAsciiIgnoreCase(string value)
@@ -541,7 +654,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
     {
         var length = GetWireLength();
         byte[]? rented = null;
-        // stackalloc-audit[b4dd2905adbb2a1f]: init: WriteWirePayload writes GetWireLength() bytes, the length used to size the buffer;
+        // stackalloc-audit[7d70de9a062253ba]: init: WriteWirePayload writes GetWireLength() bytes, the length used to size the buffer;
         // read: only payload[..length] is read; failure: a writer throw exits through finally before any read,
         // and the rented array is cleared on return.
         Span<byte> payload = length <= StackallocThreshold ? stackalloc byte[length]
@@ -550,13 +663,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         try
         {
             WriteWirePayload(payload);
-
-            if (_string is not null)
-            {
-                return long.TryParse(payload[..length], NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
-            }
-
-            return Utf8Parser.TryParse(payload[..length], out value, out var consumed) && consumed == length;
+            return TryParseRedisInt64((ReadOnlySpan<byte>)payload[..length], out value);
         }
         finally
         {
