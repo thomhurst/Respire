@@ -134,6 +134,29 @@ public class FailoverGroupClientTests
         await Assert.That(() => group.Client.WithReadFrom((RespireReadFrom)99)).ThrowsExactly<ArgumentOutOfRangeException>();
     }
 
+    [Test]
+    public async Task ClientResolvesPhysicalNamesAndSnapshotsBinaryPrefixes()
+    {
+        await using var server = Server();
+        await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)], FastOptions());
+        var keyPrefix = "app:"u8.ToArray();
+        var channelPrefix = "events:"u8.ToArray();
+        var view = group.Client.WithKeyPrefix(new RespireKey(keyPrefix)).WithPubSubPrefix(new RespireKey(channelPrefix));
+
+        // The caller reuses its buffers after creating the view; the view keeps the original prefixes.
+        keyPrefix[0] = (byte)'x';
+        channelPrefix[0] = (byte)'x';
+
+        await Assert.That(group.Client).IsAssignableTo<IRespireNameResolver>();
+        await Assert.That(group.Client.ResolveKey("k").ToString()).IsEqualTo("k");
+        await Assert.That(view.ResolveKey("k").ToString()).IsEqualTo("app:k");
+        await Assert.That(view.ResolveChannel(RespireChannel.Literal("c")).ToString())
+            .IsEqualTo(group.ActiveClient.WithPubSubPrefix("events:").ResolveChannel(RespireChannel.Literal("c")).ToString());
+
+        await view.Strings.SetAsync("k", "1");
+        await Assert.That(server.ReceivedCommands.Contains("SET app:k 1")).IsTrue();
+    }
+
     private static FakeRespServer Server(Func<string, bool>? fail = null)
         => new(FakeRespServer.PongReply)
         {

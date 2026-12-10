@@ -11,7 +11,7 @@ namespace Respire;
 /// Every member is resolved when an operation starts, so an operation never moves between members.
 /// A view is created once per member and reused until the group switches.
 /// </remarks>
-internal sealed class RespireFailoverGroupClient : IRespireClient
+internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireNameResolver
 {
     private readonly RespireFailoverGroup _group;
     private readonly Func<IRespireClient, IRespireClient>? _view;
@@ -322,7 +322,8 @@ internal sealed class RespireFailoverGroupClient : IRespireClient
             throw new ArgumentException("A key prefix cannot be empty.", nameof(prefix));
         }
 
-        return With(client => client.WithKeyPrefix(prefix));
+        var snapshot = Snapshot(prefix);
+        return With(client => client.WithKeyPrefix(snapshot));
     }
 
     /// <inheritdoc/>
@@ -341,7 +342,8 @@ internal sealed class RespireFailoverGroupClient : IRespireClient
             throw new ArgumentException("A pub/sub prefix cannot be empty.", nameof(prefix));
         }
 
-        return With(client => client.WithPubSubPrefix(prefix));
+        var snapshot = Snapshot(prefix);
+        return With(client => client.WithPubSubPrefix(snapshot));
     }
 
     /// <inheritdoc/>
@@ -362,6 +364,16 @@ internal sealed class RespireFailoverGroupClient : IRespireClient
 
     /// <summary>Disposes the group for the root client. A <c>With</c> view does not own the group.</summary>
     public ValueTask DisposeAsync() => _view is null ? _group.DisposeAsync() : ValueTask.CompletedTask;
+
+    /// <inheritdoc/>
+    public RespireKey ResolveKey(RespireKey key) => RespireNameResolution.ResolveKey(Current, key);
+
+    /// <inheritdoc/>
+    public RespireChannel ResolveChannel(RespireChannel channel) => RespireNameResolution.ResolveChannel(Current, channel);
+
+    // Each member builds its view later, so copy a binary prefix now: the caller may reuse its buffer.
+    private static RespireKey Snapshot(RespireKey prefix)
+        => prefix.Text is null ? new RespireKey(prefix.ToBytes()) : prefix;
 
     private RespireFailoverGroupClient With(Func<IRespireClient, IRespireClient> view)
     {

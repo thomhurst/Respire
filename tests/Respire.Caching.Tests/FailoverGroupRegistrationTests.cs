@@ -132,6 +132,8 @@ public class FailoverGroupRegistrationTests
         var error = await Assert.ThrowsAsync<OptionsValidationException>(() => host.StartAsync());
         await Assert.That(error!.OptionsName).IsEqualTo("geo");
         await Assert.That(error.Message).Contains(message);
+        // Parse and rule errors both name the section, so a host with several groups can find the bad one.
+        await Assert.That(error.Message).Contains("configuration in 'Redis'");
     }
 
     [Test]

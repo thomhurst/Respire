@@ -432,19 +432,48 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
         var settings = options ?? new RespireFailoverGroupOptions();
         settings.Validate();
         var prepared = PrepareCandidates(candidates);
-        var states = new CandidateState[prepared.Count];
-        ILogger? logger = null;
+        var clients = new List<RespireClient>(prepared.Count);
 
-        for (var index = 0; index < prepared.Count; index++)
+        try
         {
-            var (snapshot, priority) = prepared[index];
-            logger ??= snapshot.CreateLogger("Respire.FailoverGroup");
-            // Validated options cannot fail client construction, and a lazy client opens no connection.
-            states[index] = new CandidateState(RespireClient.Create(snapshot), priority, index, snapshot.Endpoints[0],
-                snapshot.SentinelPrimaryName, snapshot.Endpoints, settings, clock);
-        }
+            var states = new CandidateState[prepared.Count];
+            ILogger? logger = null;
 
-        return new RespireFailoverGroup(states, settings, clock, logger);
+            for (var index = 0; index < prepared.Count; index++)
+            {
+                var (snapshot, priority) = prepared[index];
+                // Client creation runs user code such as logger factories; on failure, earlier clients are disposed below.
+                logger ??= snapshot.CreateLogger("Respire.FailoverGroup");
+                var client = RespireClient.Create(snapshot);
+                clients.Add(client);
+                states[index] = new CandidateState(client, priority, index, snapshot.Endpoints[0],
+                    snapshot.SentinelPrimaryName, snapshot.Endpoints, settings, clock);
+            }
+
+            return new RespireFailoverGroup(states, settings, clock, logger);
+        }
+        catch (Exception constructionError)
+        {
+            List<Exception>? cleanupFailures = null;
+
+            foreach (var client in clients)
+            {
+                try
+                {
+                    // A lazy client has opened no connection, so its disposal completes without network waits.
+                    client.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (Exception error) { (cleanupFailures ??= []).Add(error); }
+            }
+
+            if (cleanupFailures is not null)
+            {
+                cleanupFailures.Insert(0, constructionError);
+                throw new AggregateException("Failover group construction and cleanup both failed.", cleanupFailures);
+            }
+
+            throw;
+        }
     }
 
     private static List<(RespireOptions Options, int Priority)> PrepareCandidates(IEnumerable<RespireFailoverCandidate> candidates)

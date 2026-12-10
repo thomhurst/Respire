@@ -116,11 +116,12 @@ public static class RespireFailoverGroupServiceCollectionExtensions
             }
 
             return bound;
-        });
+        }, configuration.Path);
     }
 
     private static IServiceCollection AddGroup(IServiceCollection services, string? serviceKey,
-        Func<IServiceProvider, (IEnumerable<RespireFailoverCandidate> Candidates, RespireFailoverGroupOptions? Options)> resolve)
+        Func<IServiceProvider, (IEnumerable<RespireFailoverCandidate> Candidates, RespireFailoverGroupOptions? Options)> resolve,
+        string? configurationPath = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         RespireServiceCollectionExtensions.ThrowIfRegistered(services, serviceKey);
@@ -138,6 +139,7 @@ public static class RespireFailoverGroupServiceCollectionExtensions
                     })
                     .ToList();
                 settings.Options = options;
+                settings.ConfigurationPath = configurationPath;
             })
             .ValidateOnStart();
         services.TryAddEnumerable(
@@ -180,6 +182,12 @@ internal sealed class RespireFailoverGroupSettings
     {
         get; set;
     }
+
+    /// <summary>The bound configuration section, or null for groups registered from code.</summary>
+    public string? ConfigurationPath
+    {
+        get; set;
+    }
 }
 
 // Reuses the group's own construction rules so a bad configuration fails host startup, not the first command.
@@ -194,7 +202,9 @@ internal sealed class RespireFailoverGroupSettingsValidator : IValidateOptions<R
         }
         catch (Exception exception) when (exception is RespireConfigurationException or ArgumentException)
         {
-            return ValidateOptionsResult.Fail(exception.Message);
+            return ValidateOptionsResult.Fail(options.ConfigurationPath is null
+                ? exception.Message
+                : $"Invalid Respire failover group configuration in '{options.ConfigurationPath}': {exception.Message}");
         }
     }
 }
