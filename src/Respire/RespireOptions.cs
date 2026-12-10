@@ -1924,7 +1924,10 @@ public sealed record RespireOptions
                     reconnectPolicy = new RespireReconnectPolicy { MaxAttempts = ParsePositiveIntegerOption(name, value) };
                     break;
                 case "responsetimeout":
-                    responseTimeout = TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
+                    // -1 maps to Timeout.InfiniteTimeSpan, which disables the watchdog, matching the URI form.
+                    responseTimeout = ParseIntegerOption(name, value) == -1
+                        ? Timeout.InfiniteTimeSpan
+                        : TimeSpan.FromMilliseconds(ParsePositiveIntegerOption(name, value));
                     break;
                 case "configcheckseconds":
                 case "topologyrefreshseconds":
