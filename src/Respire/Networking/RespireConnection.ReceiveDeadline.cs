@@ -4,6 +4,25 @@ namespace Respire.Networking;
 
 internal sealed partial class RespireConnection
 {
+    /// <summary>
+    /// Samples read progress so a later sample can tell whether the oldest in-flight reply is overdue. Every
+    /// socket read advances the sample, whether or not a response timeout is configured.
+    /// </summary>
+    internal ReceiveSample SampleReceive()
+        => new(Volatile.Read(ref _receiveProgress.LastReadTimestamp), _inflight.Count > 0);
+
+    /// <summary>
+    /// True when a command was waiting for a reply at both samples and nothing was read in between. Replies are
+    /// FIFO, so the reply that was oldest at <paramref name="earlier"/> has then been overdue for the whole interval.
+    /// </summary>
+    internal bool IsStalledSince(ReceiveSample earlier)
+    {
+        var current = SampleReceive();
+        return earlier.Waiting && current.Waiting && current.LastRead == earlier.LastRead;
+    }
+
+    internal readonly record struct ReceiveSample(long LastRead, bool Waiting);
+
     private sealed partial class ReceiveProgress
     {
         private const long TimeoutClaimed = -1;
