@@ -137,6 +137,38 @@ public class FailoverGroupRegistrationTests
         await Assert.That(statuses[1].Endpoint!.Value.Port).IsEqualTo(3);
     }
 
+    [Test]
+    public async Task MissingEndpointsFailAtResolutionWhenCallbackSupplied()
+    {
+        var builder = Builder(new() { ["ConnectionStrings:primary"] = "127.0.0.1:1" });
+
+        builder.AddRespireFailoverGroup(["primary", "missing"], configureCandidate: (_, _, options) => options);
+        using var host = builder.Build();
+
+        var exception = await Assert.That(() => host.Services.GetRequiredService<RespireFailoverGroup>())
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("'missing'");
+    }
+
+    [Test]
+    public async Task MissingEndpointsFailAtResolutionWhenConfigurationDeferred()
+    {
+        var builder = Builder(new()
+        {
+            ["ConnectionStrings:primary"] = "127.0.0.1:1",
+            ["Aspire:Respire:missing:DeferConfiguration"] = "true",
+        });
+
+        builder.AddRespireFailoverGroup("primary", "missing");
+        using var host = builder.Build();
+
+        var exception = await Assert.That(() => host.Services.GetRequiredService<RespireFailoverGroup>())
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(exception!.Message).Contains("'missing'");
+    }
+
     private static HostApplicationBuilder Builder(Dictionary<string, string?> values)
     {
         var builder = Host.CreateApplicationBuilder(new HostApplicationBuilderSettings { DisableDefaults = true });

@@ -54,7 +54,9 @@ builder.AddKeyedRespireFailoverGroup("regions", "east", "west");
 - The health check (`respire_failover_default` or `respire_failover_keyed_<key>`, tagged `ready`)
   and the tracing and metrics flags come from the global `Aspire:Respire` settings only. Named
   sections do not turn them off for a group.
-- A connection name that appears twice, or one without endpoints, throws at registration.
+- A connection name that appears twice throws at registration. A connection without endpoints also
+  throws at registration, unless you pass a per-candidate callback or set `DeferConfiguration` for
+  it. Then it throws when the group is resolved, which is at host startup.
 
 Pass group options and a per-candidate callback with the list overload:
 
