@@ -24,6 +24,9 @@ internal sealed class ImmediateRetryState
     internal bool AcceptedAttempt;
     internal int Retries;
 
+    // A typed cursor scan's first page records the primary multiplexer each attempt is sent to.
+    internal ReadAffinity? CursorPin;
+
     internal static ImmediateRetryState Rent<TCommand>(in TCommand command) where TCommand : struct, IRespCommand
     {
         var state = Pool.Rent();
@@ -72,6 +75,7 @@ internal sealed class ImmediateRetryState
         IsRetry = false;
         AcceptedAttempt = false;
         Retries = 0;
+        CursorPin = null;
         Pool.Return(this);
     }
 

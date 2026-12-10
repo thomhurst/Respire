@@ -3455,10 +3455,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     {
         var core = _core;
 
-        if (cursorAffinity is not null && readKind == ReadCommandKind.None && core.Sentinel is { } sentinel)
+        if (cursorAffinity is not null && readKind == ReadCommandKind.None && core.Sentinel is not null)
         {
-            return SendPrimaryCursorPageAsync(operation, command, cancellationToken, flags, allowReadFrom,
-                cursorAffinity, sentinel, observation, observeErrors);
+            return SendPrimaryCursorPageAsync(operation, command, cancellationToken, cursorAffinity, observation);
         }
 
         if (readKind == ReadCommandKind.None && CanRetryImmediate(in command))
@@ -3591,19 +3590,19 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     /// <summary>
     /// Sends one page of a typed cursor enumeration under the Primary policy with Sentinel. The
-    /// first page keeps normal primary dispatch and pins the primary generation before it is
-    /// sent. Later pages reach only that primary: after a failover the continuation fails with a
-    /// lost-cursor error instead of sending the old cursor to the new primary.
+    /// first page pins the primary that accepts it. Later pages reach only that primary: after a
+    /// failover the continuation fails with a lost-cursor error instead of sending the old cursor
+    /// to the new primary.
     /// </summary>
     /// <remarks>
-    /// The pin is always taken before dispatch, never from router state after the reply. Dispatch
-    /// can only use the pinned generation or a newer one, so a failover around the first page
-    /// leaves a stale pin that fails the next page. A first page sent without a pin also fails
-    /// its continuation, because no record says which primary issued the cursor.
+    /// The first page selects its primary connection itself, directly or from the primary
+    /// backlog, and pins that connection's multiplexer before sending on it. A command retry
+    /// pins each attempt's connection the same way. Router state is never read separately from
+    /// the connection that carries the page, so neither a backlog wait nor a failover between
+    /// selection and dispatch can leave a pin that names another primary.
     /// </remarks>
     private ValueTask<RespValue> SendPrimaryCursorPageAsync<TCommand>(string operation, TCommand command,
-        CancellationToken cancellationToken, RespireCommandFlags flags, bool allowReadFrom, ReadAffinity affinity,
-        SentinelRouter sentinel, RespireTelemetry.ErrorObservation observation, bool observeErrors)
+        CancellationToken cancellationToken, ReadAffinity affinity, RespireTelemetry.ErrorObservation observation)
         where TCommand : struct, IRespCommand
     {
         if (CursorCommandMetadata.IsServerCursorContinuation(in command) && !affinity.IsPinned)
@@ -3619,44 +3618,58 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         affinity.ReadFrom = RespireReadFrom.Primary;
 
-        if (sentinel.Current is { IsRetired: false } generation)
+        if (CanRetryImmediate(in command))
         {
-            affinity.Primary = generation.Multiplexer;
-            return SendRoutedResponseAsync(operation, command, cancellationToken, flags, allowReadFrom,
-                cursorAffinity: null, ReadCommandKind.None, observation, observeErrors);
+            return SendImmediateWithRetriesAsync(operation, command, cancellationToken, observation, cursorPin: affinity);
         }
 
-        return SendFirstPrimaryCursorPageAsync(operation, command, cancellationToken, flags, allowReadFrom,
-            affinity, sentinel, observation, observeErrors);
+        return SendFirstPrimaryCursorPageAsync(operation, command, cancellationToken, affinity, observation);
     }
 
-    // No usable primary is published yet. Resolve one and pin it before the page is sent.
-    // Under the primary backlog a retired generation keeps its queueing semantics instead:
-    // the page is sent unpinned, so its continuation fails rather than guessing the primary.
     private async ValueTask<RespValue> SendFirstPrimaryCursorPageAsync<TCommand>(string operation, TCommand command,
-        CancellationToken cancellationToken, RespireCommandFlags flags, bool allowReadFrom, ReadAffinity affinity,
-        SentinelRouter sentinel, RespireTelemetry.ErrorObservation observation, bool observeErrors)
+        CancellationToken cancellationToken, ReadAffinity affinity, RespireTelemetry.ErrorObservation observation)
         where TCommand : struct, IRespCommand
     {
-        if (!UsesPrimaryBacklog)
-        {
-            try
-            {
-                var generation = await sentinel.GetGenerationAsync(cancellationToken).ConfigureAwait(false);
+        RespireConnection? connection;
 
-                if (!generation.IsRetired)
-                {
-                    affinity.Primary = generation.Multiplexer;
-                }
-            }
-            catch (Exception error) when (ReadEndpointRouter.IsUnavailable(error, cancellationToken))
+        if (UsesPrimaryBacklog)
+        {
+            connection = SelectPrimaryBacklogConnection(cancellationToken);
+
+            if (connection is null)
             {
-                // Normal dispatch below owns connection failures, retries and their telemetry.
+                // The queue hands over the connection that will carry the page, so the pin
+                // names the primary that serves it even when it was elected during the wait.
+                var snapshot = new BacklogCommand<TCommand>(command, operation);
+                return await RunPrimaryBacklogAsync(operation, cancellationToken, CreateCircuitDeadline(),
+                    (ready, deadline) => SendPinnedPrimaryCursorPageAsync(operation, ready, snapshot, cancellationToken,
+                        deadline, affinity, observation), observation).ConfigureAwait(false);
             }
         }
+        else
+        {
+            if (!_core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
+            {
+                await _core.EnsureConnectedAsync(cancellationToken, observation).ConfigureAwait(false);
+                multiplexer = _core.Multiplexer;
+            }
 
-        return await SendRoutedResponseAsync(operation, command, cancellationToken, flags, allowReadFrom,
-            cursorAffinity: null, ReadCommandKind.None, observation, observeErrors).ConfigureAwait(false);
+            connection = GetCircuitAwareConnection(multiplexer, cancellationToken);
+        }
+
+        return await SendPinnedPrimaryCursorPageAsync(operation, connection, command, cancellationToken,
+            default, affinity, observation).ConfigureAwait(false);
+    }
+
+    // Circuit selection can move to the current primary, so pin the connection's own owner.
+    // Transport reroutes stay on that multiplexer, and a reselection before admission pins again.
+    private ValueTask<RespValue> SendPinnedPrimaryCursorPageAsync<TCommand>(string operation, RespireConnection connection,
+        TCommand command, CancellationToken cancellationToken, CommandDeadline deadline, ReadAffinity affinity,
+        RespireTelemetry.ErrorObservation observation) where TCommand : struct, IRespCommand
+    {
+        affinity.Primary = connection.Multiplexer;
+        return SendSelectedReadFromAsync(operation, connection, command, cancellationToken, deadline,
+            pinned: CursorCommandMetadata.HasServerCursor(in command), continuation: false, affinity, observation);
     }
 
     /// <summary>This client, or a view of it that sends every command to the primary.</summary>

@@ -24,6 +24,40 @@ public sealed partial class RespireClient
         => deadline.IsSet || _core.Options.CommandTimeout is not { } timeout
             ? deadline : CommandDeadline.After(Math.Max(1L, (long)timeout.TotalMilliseconds));
 
+    // A replacement selection can wait for Sentinel to resolve a primary. The command deadline
+    // that already spans the first attempt also bounds that wait, and its expiry is a timeout.
+    internal async ValueTask<RespireConnection> SelectCircuitReplacementAsync(string operation,
+        Func<CancellationToken, ValueTask<RespireConnection>> select, CommandDeadline deadline,
+        CancellationToken cancellationToken)
+    {
+        if (!deadline.IsSet)
+        {
+            return await select(cancellationToken).ConfigureAwait(false);
+        }
+
+        var commandTimeout = _core.Options.CommandTimeout.GetValueOrDefault();
+
+        if (deadline.RemainingMilliseconds == 0)
+        {
+            throw new RespireTimeoutException(operation, commandTimeout);
+        }
+
+        using var timeout = CommandTimeoutCancellation.CreateForDeadline(cancellationToken, deadline, out var token);
+
+        try
+        {
+            return await select(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (RespireConnection.IsDeadlineCancellation(error, token, cancellationToken))
+        {
+            throw new RespireTimeoutException(operation, commandTimeout, error, RespireTimeoutDiagnostics.Capture());
+        }
+        catch (OperationCanceledException error) when (CommandTimeoutCancellation.IsFromLinkedToken(error, cancellationToken, token))
+        {
+            throw new OperationCanceledException(error.Message, error, cancellationToken);
+        }
+    }
+
     // Only retirement rejection reaches this helper: no application frame was accepted.
     // A Sentinel generation cannot reroute inside its retired multiplexer. Select the
     // freshly validated generation, then let the next dispatch acquire its own circuit.
@@ -193,13 +227,15 @@ public sealed partial class RespireClient
                     && !cancellationToken.IsCancellationRequested)
                 {
                     // The caller's routing owns the replacement (for example a read pin). Select once;
-                    // the original deadline and telemetry scope carry over to the replacement.
+                    // the original deadline bounds the selection and, with the telemetry scope,
+                    // carries over to the replacement.
                     observation.Handled(error, new(connection.Host, connection.Port));
                     var selectReplacement = reselect;
                     reselect = null;
                     admission.Dispose();
                     admission = default;
-                    connection = await selectReplacement(cancellationToken).ConfigureAwait(false);
+                    connection = await SelectCircuitReplacementAsync(operation, selectReplacement, commandDeadline,
+                        cancellationToken).ConfigureAwait(false);
                     telemetry.UpdateServerEndpoint(connection.Host, connection.Port);
                 }
                 catch (Exception error)
