@@ -23,6 +23,11 @@ function global:gh {
             author = @{ login = 'maintainer' }
         } | ConvertTo-Json -Depth 6 -Compress
     }
+    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/actions/runs?head_sha=*') {
+        # Every fixture run is a pull request event unless listed in ManualRuns.
+        $ids = @($data.Checks | Where-Object { "$($_.detailsUrl)" -match '/actions/runs/(\d+)' } | ForEach-Object { [long]($_.detailsUrl -replace '^.*/actions/runs/(\d+).*$', '$1') })
+        return @($ids | Sort-Object -Unique | Where-Object { @($data.ManualRuns) -notcontains $_ })
+    }
     if ($args[0] -eq 'api' -and $args[1] -eq 'graphql') {
         return '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
     }
@@ -60,8 +65,21 @@ exit $LASTEXITCODE
     function New-Check([string]$Name, [string]$Status, [string]$Conclusion) {
         @{ name = $Name; status = $Status; conclusion = $Conclusion }
     }
+    function New-RunCheck([string]$Workflow, [long]$RunId, [string]$Name, [string]$Status, [string]$Conclusion) {
+        @{
+            name = $Name; status = $Status; conclusion = $Conclusion; workflowName = $Workflow
+            detailsUrl = "https://github.com/fixture/repo/actions/runs/$RunId/job/1"
+        }
+    }
     $reviewDone = New-Check 'claude-review' 'COMPLETED' 'SUCCESS'
     $ciPending = New-Check 'CI Passed' 'IN_PROGRESS' $null
+    # A ready PR sent back to draft and promoted again: the first CI run was cancelled,
+    # the draft run skipped, and the newest run is in progress on the same head.
+    $cancelledRun = @(
+        (New-RunCheck 'CI' 10 'build' 'COMPLETED' 'CANCELLED'),
+        (New-RunCheck 'CI' 10 'CI Passed' 'COMPLETED' 'FAILURE'),
+        (New-RunCheck 'CI' 11 'build' 'COMPLETED' 'SKIPPED')
+    )
     $base = @{ IsDraft = $false; Mergeable = 'MERGEABLE'; MergeState = 'BLOCKED'; Checks = @($reviewDone, $ciPending); Verdict = 'CLEAR' }
 
     $scenarios = [ordered]@{
@@ -72,6 +90,12 @@ exit $LASTEXITCODE
         'manual review only'    = @{ Checks = @($ciPending); Arms = $true }
         'review missing'        = @{ Checks = @($ciPending); Verdict = $null }
         'blocking review'       = @{ Verdict = 'BLOCKING' }
+        'superseded cancelled run arms' = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null); Arms = $true }
+        'newest run failed'     = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'COMPLETED' 'FAILURE') }
+        'skipped run keeps failure' = @{ Checks = @($reviewDone) + $cancelledRun }
+        'benchmark run kept'    = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Connection contention benchmarks' 20 'compare' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Connection contention benchmarks' 21 'compare' 'COMPLETED' 'SUCCESS')) }
+        'manual run kept'       = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Stress Tests' 30 'stress' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Stress Tests' 31 'stress' 'COMPLETED' 'SUCCESS')); ManualRuns = @(30, 31) }
+        'other workflow failed' =@{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
     }
     foreach ($name in $scenarios.Keys) {
@@ -82,7 +106,7 @@ exit $LASTEXITCODE
         $dataPath = Join-Path $testRoot "$slug.json"
         @{
             Head = $head; IsDraft = $scenario.IsDraft; Mergeable = $scenario.Mergeable; MergeState = $scenario.MergeState
-            Checks = $scenario.Checks; Armed = $armed
+            Checks = $scenario.Checks; Armed = $armed; ManualRuns = @($scenario.ManualRuns)
             ReviewBody = if ($scenario.Verdict) { New-Review $scenario.Verdict }
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
 

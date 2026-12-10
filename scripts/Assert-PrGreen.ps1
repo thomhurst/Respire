@@ -75,6 +75,81 @@ if ($checks.Count -eq 0) {
     Deny "statusCheckRollup is empty -- no checks registered yet; refusing to merge blind"
 }
 
+# The rollup lists check runs from every workflow run on the head, including runs that
+# a newer run of the same workflow superseded (for example runs cancelled when a ready
+# PR went back to draft). Per workflow, the newest run that is not wholly skipped
+# decides, as in scripts/workflows/PrWorkflowGate.py; a skipped draft run neither
+# passes nor hides an earlier result. Checks without an Actions run id stay as-is.
+# Opt-in workflows started by a label (benchmarks, server compatibility) are not
+# superseded: different labels start independently scoped runs of one workflow, so a
+# newer run does not replace an older run's verdict. PrWorkflowGate.py excludes them too.
+# Only runs that a pull request event started are superseded, as in PrWorkflowGate.py:
+# manual (workflow_dispatch) runs take their own inputs, such as the stress-test
+# framework or scenario, so a newer manual run does not replace an older one either.
+if ($Repo) {
+    $owner, $name = $Repo -split '/', 2
+}
+else {
+    $nwo = gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $nwo) { Deny "could not resolve repo for the workflow-run and review-thread checks" }
+    $owner, $name = $nwo.Trim() -split '/', 2
+}
+
+$prEventRuns = @{}
+if (@($checks | Where-Object { $_.workflowName -and "$($_.detailsUrl)" -match '/actions/runs/\d+' }).Count -gt 0) {
+    $runLines = gh api "repos/$owner/$name/actions/runs?head_sha=$($view.headRefOid)&per_page=100" --paginate --jq '.workflow_runs[] | select(.event == "pull_request" or .event == "pull_request_target") | .id' 2>$null
+    # On failure nothing is superseded: every check run counts, which can only deny more.
+    if ($LASTEXITCODE -eq 0) {
+        foreach ($line in @($runLines)) {
+            if ("$line" -match '^\s*(\d+)\s*$') {
+                $prEventRuns[[long]$Matches[1]] = $true
+            }
+        }
+    }
+}
+
+$optInWorkflows = @{}
+$workflowDirectory = Join-Path (Split-Path $PSScriptRoot -Parent) '.github/workflows'
+foreach ($pattern in @('benchmark-*.yml', 'benchmark-*.yaml', 'server-compatibility.yml', 'server-compatibility.yaml')) {
+    foreach ($file in @(Get-ChildItem -LiteralPath $workflowDirectory -Filter $pattern -File -ErrorAction SilentlyContinue)) {
+        $optInWorkflows[".github/workflows/$($file.Name)"] = $true
+        $nameLine = Select-String -LiteralPath $file.FullName -Pattern '^name:\s*(.+?)\s*$' | Select-Object -First 1
+        if ($nameLine) {
+            $optInWorkflows[$nameLine.Matches[0].Groups[1].Value.Trim('"', "'")] = $true
+        }
+    }
+}
+
+function Get-CheckWorkflowRunId($check) {
+    if ($check.workflowName -and -not $optInWorkflows.ContainsKey([string]$check.workflowName) -and "$($check.detailsUrl)" -match '/actions/runs/(\d+)') {
+        $runId = [long]$Matches[1]
+        if ($prEventRuns.ContainsKey($runId)) {
+            return $runId
+        }
+    }
+
+    return $null
+}
+
+$decidingRuns = @{}
+$workflowGroups = $checks | Where-Object { $null -ne (Get-CheckWorkflowRunId $_) } | Group-Object -Property workflowName
+foreach ($workflow in $workflowGroups) {
+    $runs = $workflow.Group | Group-Object -Property { Get-CheckWorkflowRunId $_ } | Sort-Object -Property { [long]$_.Name } -Descending
+    $deciding = $runs | Where-Object {
+        @($_.Group | Where-Object { -not ($_.status -eq 'COMPLETED' -and $_.conclusion -eq 'SKIPPED') }).Count -gt 0
+    } | Select-Object -First 1
+    if (-not $deciding) {
+        $deciding = $runs | Select-Object -First 1
+    }
+
+    $decidingRuns[$workflow.Name] = [long]$deciding.Name
+}
+
+$checks = @($checks | Where-Object {
+        $runId = Get-CheckWorkflowRunId $_
+        $null -eq $runId -or $decidingRuns[$_.workflowName] -eq $runId
+    })
+
 $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
 $reviewCheck = 'claude-review'
 $bad = @()
@@ -139,15 +214,6 @@ if ($actionableReviews.Count -gt 0) {
 }
 
 # Unresolved review threads block merge even when a review's state is COMMENTED.
-if ($Repo) {
-    $owner, $name = $Repo -split '/', 2
-}
-else {
-    $nwo = gh repo view --json nameWithOwner --jq '.nameWithOwner' 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $nwo) { Deny "could not resolve repo for review-thread check" }
-    $owner, $name = $nwo.Trim() -split '/', 2
-}
-
 $query = 'query($owner:String!,$repo:String!,$pr:Int!,$after:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){reviewThreads(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{isResolved}}}}}'
 $unresolved = 0
 $after = $null
