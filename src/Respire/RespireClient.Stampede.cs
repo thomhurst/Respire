@@ -1,8 +1,10 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
+using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
+using Respire.Protocol;
 using Respire.Serialization;
 
 namespace Respire;
@@ -40,12 +42,66 @@ public sealed partial class RespireClient
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    private async ValueTask<T?> GetOrSetProtectedUnhookedAsync<T>(RespireKey key,
+    private ValueTask<T?> GetOrSetProtectedUnhookedAsync<T>(RespireKey key,
         Func<CancellationToken, ValueTask<T?>> factory, RespireExpiry expiry, RespireCacheAsideOptions options,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
     {
         ObjectDisposedException.ThrowIf(_core.Disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
+        var cache = ReadCache is { } readCache && readCache.CanTrack(in key) ? readCache : null;
+        string? electedVersion = null;
+
+        if (cache is not null && TryGetLocalProtectedCache<T>(cache, in key, options, out var local, out electedVersion))
+        {
+            return new ValueTask<T?>(local);
+        }
+
+        return LoadProtectedCacheAsync(key, factory, expiry, options, cache, electedVersion, cancellationToken, observation);
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private bool TryGetLocalProtectedCache<T>(ClientSideCacheCoordinator cache, in RespireKey key,
+        RespireCacheAsideOptions options, out T? value, out string? electedVersion)
+    {
+        electedVersion = null;
+        var request = ClientSideCacheCoordinator.CreateCacheAsideRequest(in key);
+        var generation = _core.Sentinel?.Current;
+
+        if (cache.TryPeekCacheAside(in request, out var hit) && IsCacheGenerationCurrent(generation))
+        {
+            var freshness = hit.Freshness;
+            var remaining = freshness.GetRemainingMilliseconds(Stopwatch.GetTimestamp());
+
+            if (remaining > 0)
+            {
+                if (!ShouldRefreshCacheAside(remaining, freshness.DurationMilliseconds,
+                        options.EarlyRefreshBeta, Random.Shared.NextDouble()))
+                {
+                    cache.RecordRequest(hit: true);
+                    var cached = hit.Value;
+                    value = typeof(T) == typeof(string)
+                        ? (T?)(object?)hit.GetString()
+                        : DeserializeBorrowed<T>(in cached);
+                    return true;
+                }
+
+                electedVersion = freshness.Version;
+            }
+        }
+
+        cache.RecordRequest(hit: false);
+        value = default;
+        return false;
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private async ValueTask<T?> LoadProtectedCacheAsync<T>(RespireKey key,
+        Func<CancellationToken, ValueTask<T?>> factory, RespireExpiry expiry, RespireCacheAsideOptions options,
+        ClientSideCacheCoordinator? cache, string? electedVersion,
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
         var lockKey = CreateCacheAsideLockKey(key);
         var token = Guid.NewGuid().ToString("N");
         var started = Stopwatch.GetTimestamp();
@@ -60,12 +116,16 @@ public sealed partial class RespireClient
                 break;
             }
 
-            using var entry = await RunCacheAsideScriptAsync(ProtectedCacheRead, key, lockKey, [],
-                cancellationToken, observation).ConfigureAwait(false);
+            using var entry = await (cache is null
+                ? RunCacheAsideScriptAsync(ProtectedCacheRead, key, lockKey, [], cancellationToken, observation)
+                : ReadAndCacheProtectedAsync(cache, key, lockKey, cancellationToken, observation)).ConfigureAwait(false);
             var found = !entry[0].IsNull;
             var fresh = found && entry[1].AsInteger() > 0;
 
-            if (fresh && !ShouldRefreshCacheAside(entry[1].AsInteger(), entry[2].AsDouble(),
+            // A local hit already sampled this generation. Sampling it again would square the refresh probability.
+            var elected = fresh && electedVersion is not null && entry[3].AsString() == electedVersion;
+
+            if (fresh && !elected && !ShouldRefreshCacheAside(entry[1].AsInteger(), entry[2].AsDouble(),
                     options.EarlyRefreshBeta, Random.Shared.NextDouble()))
             {
                 return entry[0].As<T>();
@@ -181,7 +241,7 @@ public sealed partial class RespireClient
             if (published)
             {
                 // Return through the serializer so callers never share the factory's mutable object.
-                using var value = Protocol.RespValue.BulkString(bytes);
+                using var value = RespValue.BulkString(bytes);
                 return DeserializeBorrowed<T>(in value);
             }
 
@@ -194,7 +254,7 @@ public sealed partial class RespireClient
             }
             // Losing publication is a cache race, not a factory failure. Keep the fencing
             // decision and return an independent copy of this caller's computed value.
-            using var computed = Protocol.RespValue.BulkString(bytes);
+            using var computed = RespValue.BulkString(bytes);
             return DeserializeBorrowed<T>(in computed);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested && lease.IsCancellationRequested)
@@ -288,6 +348,83 @@ public sealed partial class RespireClient
         var fence = cache is null || script.IsCacheReadOnly ? default : cache.BeginKeysMutation(keys);
         var response = ExecuteScriptWithRetriesAsync(script, tail, cancellationToken, fence, observation);
         return RespireResult.MaterializeAsync(fence.IsRequired ? CompleteMutationAsync(response, cache!, fence) : response);
+    }
+
+    // Redis tracks the keys a script reads for the connection that called it. The insertion token
+    // rejects a reply whose key was invalidated before the reply could be stored.
+    private async ValueTask<RespireResult> ReadAndCacheProtectedAsync(ClientSideCacheCoordinator cache, RespireKey key,
+        RespireKey lockKey, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
+        ObjectDisposedException.ThrowIf(_core.Disposed, this);
+        var tail = BuildPhysicalCacheAsideScriptTail([key, lockKey], []);
+        var request = ClientSideCacheCoordinator.CreateCacheAsideRequest(in key);
+        var read = new CacheQueryRedirect(cache, cache.BeginCacheAsideRead(in request));
+        Action? onRedirect = _core.Cluster is null && _core.RedirectTargets is null ? null : read.Rebase;
+        var track = read.Token.CanCache;
+        // Take the timestamp before sending, so the local deadline cannot pass the one Redis applies.
+        var started = Stopwatch.GetTimestamp();
+
+        try
+        {
+            RespValue response;
+
+            try
+            {
+                response = await SendProtectedReadAsync(ProtectedCacheRead.EvalShaOperation, ProtectedCacheRead.EvalShaVerb,
+                    ProtectedCacheRead.Sha1).ConfigureAwait(false);
+            }
+            catch (RespireServerException error) when (error.Code == RespireErrorCodes.NoScript)
+            {
+                // The rejected command consumed its tracking prelude. Send a new one with the source.
+                observation.Handled(error);
+                response = await SendProtectedReadAsync(ProtectedCacheRead.EvalOperation, ProtectedCacheRead.EvalVerb,
+                    ProtectedCacheRead.Source).ConfigureAwait(false);
+            }
+
+            using (response)
+            {
+                var entry = RespireResult.CreateOwned(in response, _core.Options.Serializer);
+
+                try
+                {
+                    CacheProtectedEntry(cache, read, in response, entry, started);
+                    return entry;
+                }
+                catch
+                {
+                    entry.Dispose();
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            // Releases the registration after a failure, or when the entry was not fresh. Otherwise it does nothing.
+            var unused = default(RespValue);
+            cache.CompleteRead(in read.Token, in unused, allowInsert: false);
+        }
+
+        ValueTask<RespValue> SendProtectedReadAsync(string operation, Verb verb, string script)
+            => SendTrackedAsync(operation, new BatchScriptCommand(verb, script, tail, keyCount: 2, script: ProtectedCacheRead),
+                cancellationToken, onRedirect, track, observation);
+    }
+
+    private static void CacheProtectedEntry(ClientSideCacheCoordinator cache, CacheQueryRedirect read,
+        in RespValue response, RespireResult entry, long started)
+    {
+        // Only a fresh payload is served locally. Missing, pending and stale entries always need Redis.
+        if (entry[0].IsNull || entry[1].AsInteger() <= 0)
+        {
+            return;
+        }
+
+        var deadline = ClientSideCacheCoordinator.CacheAsideFreshness.GetDeadline(started, entry[1].AsInteger());
+
+        if (Stopwatch.GetTimestamp() < deadline)
+        {
+            cache.CompleteRead(in read.Token, in response.AsArray()[0], allowInsert: true,
+                new(deadline, entry[2].AsDouble(), entry[3].AsString()));
+        }
     }
 
     private static RespireValue[] BuildPhysicalCacheAsideScriptTail(RespireKey[] keys, ReadOnlySpan<RespireValue> args)

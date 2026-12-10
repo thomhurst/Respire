@@ -196,7 +196,9 @@ public partial interface IRespireClient : IAsyncDisposable
     /// <remarks>
     /// Uses a dedicated hash representation at key; do not mix with GET/SET or the overload without options.
     /// Requires scripting permissions; single-flight also requires CLIENT ID/KILL for ordered cancellation cleanup.
-    /// Does not require ClientSideCache and always reads the primary.
+    /// Does not require ClientSideCache. Reads that reach Redis always use the primary.
+    /// With ClientSideCache enabled, a fresh entry for a covered key is served locally until it is invalidated, reaches its
+    /// logical expiry or LocalExpiration, or early refresh elects the caller. A <see cref="WithoutClientCache"/> view always reads Redis.
     /// The hash stores the serialized payload, recompute duration, version and stale retention together.
     /// Contention waits are bounded by WaitTimeout; expiration of a crashed owner's lease allows recovery.
     /// Factories must honor cancellation and complete within LockTimeout. An expired owner cannot publish

@@ -377,7 +377,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void RecordRequest(bool hit)
+    internal void RecordRequest(bool hit)
     {
         ref var counters = ref _requests[Thread.GetCurrentProcessorId() & (_requests.Length - 1)];
 
@@ -503,7 +503,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             Volatile.Read(ref _fullInvalidationEpoch));
     }
 
-    internal void CompleteRead(in QueryReadToken token, in RespValue response, bool allowInsert)
+    internal void CompleteRead(in QueryReadToken token, in RespValue response, bool allowInsert,
+        CacheAsideFreshness? freshness = null)
     {
         // Copies and the caller's abandonment finally may revisit a completed lease.
         // They own no remaining state and need not acquire the publication gate again.
@@ -531,7 +532,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
             var query = token.Query;
 
-            if (!token.Store.TryCreateEntry(in query, token.Dependencies, in response, out var entry))
+            if (!token.Store.TryCreateEntry(in query, token.Dependencies, in response, freshness, out var entry))
             {
                 return;
             }
@@ -1780,37 +1781,46 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             return false;
         }
 
-        // String replies keep their decoded text, as GET entries do, so warm hits allocate nothing.
-        public bool TryGetString(in ClientCacheCommandKey query, out string? value)
+        internal bool TryGetEntry(in ClientCacheCommandKey query, [NotNullWhen(true)] out QueryCacheEntry? found)
         {
-            QueryCacheEntry? entry = null;
-
-            while (_queries.TryGetValue(query, out var candidate))
+            while (_queries.TryGetValue(query, out var entry))
             {
-                if (candidate.ExpiresAt == 0 || Stopwatch.GetTimestamp() < candidate.ExpiresAt)
+                if (entry.ExpiresAt == 0 || Stopwatch.GetTimestamp() < entry.ExpiresAt)
                 {
-                    entry = candidate;
-                    break;
+                    found = entry;
+                    return true;
                 }
 
-                if (Remove(in query, candidate, CacheRemoval.Expiration))
+                if (Remove(in query, entry, CacheRemoval.Expiration))
                 {
                     break;
                 }
             }
 
-            if (entry is null)
+            found = null;
+            return false;
+        }
+
+        // String replies keep their decoded text, as GET entries do, so warm hits allocate nothing.
+        public bool TryGetString(in ClientCacheCommandKey query, out string? value)
+        {
+            if (!TryGetEntry(in query, out var entry))
             {
                 value = null;
                 return false;
             }
 
-            value = entry.DecodedText ?? GetString(in query, entry);
+            value = GetString(in query, entry);
             return true;
         }
 
-        private string? GetString(in ClientCacheCommandKey query, QueryCacheEntry entry)
+        internal string? GetString(in ClientCacheCommandKey query, QueryCacheEntry entry)
         {
+            if (entry.DecodedText is { } existing)
+            {
+                return existing;
+            }
+
             var response = entry.Value;
             var decoded = ResponseReader.StringOrNull(in response);
 
@@ -1900,6 +1910,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             in ClientCacheCommandKey query,
             RespireKey[] dependencies,
             in RespValue response,
+            CacheAsideFreshness? freshness,
             [NotNullWhen(true)] out QueryCacheEntry? entry)
         {
             if (response.IsError)
@@ -1908,7 +1919,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 return false;
             }
 
-            var size = EntryOverhead + query.OwnedSize + response.GetOwnedSize();
+            var size = EntryOverhead + query.OwnedSize + response.GetOwnedSize() + (freshness?.OwnedSize ?? 0);
 
             for (var index = 0; index < dependencies.Length; index++)
             {
@@ -1921,8 +1932,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 return false;
             }
 
-            entry = new QueryCacheEntry(
-                response.ToOwned(), dependencies, size, ExpirationTimestamp(_options.LocalExpiration));
+            var expiresAt = ExpirationTimestamp(_options.LocalExpiration);
+
+            if (freshness is not null && (expiresAt == 0 || freshness.Deadline < expiresAt))
+            {
+                expiresAt = freshness.Deadline;
+            }
+
+            entry = new QueryCacheEntry(response.ToOwned(), dependencies, size, expiresAt, freshness);
             return true;
         }
 
@@ -2231,7 +2248,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         RespValue value,
         RespireKey[] dependencies,
         long size,
-        long expiresAt)
+        long expiresAt,
+        CacheAsideFreshness? freshness = null)
     {
         private string? _decodedText;
         private long _size = size;
@@ -2252,6 +2270,9 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             get;
         } = expiresAt;
+
+        // Present only on protected cache-aside payloads.
+        internal CacheAsideFreshness? Freshness => freshness;
 
         internal string? DecodedText => Volatile.Read(ref _decodedText);
 
