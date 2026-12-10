@@ -63,6 +63,40 @@ public class ServerConnectionTests
     }
 
     [Test]
+    public async Task EvictedServerClientsCloseWithoutTheCallersSynchronizationContext()
+    {
+        await using var live = new FakeRespServer(4, FakeRespServer.OkReply);
+        await using var departed = new FakeRespServer(2, FakeRespServer.OkReply);
+        await using var connection = RespireConnectionMultiplexer.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", live.Port)],
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            CommandTimeout = TimeSpan.FromSeconds(10),
+        });
+        Assert.True(connection.GetServer("127.0.0.1", live.Port).IsConnected);
+        // Warm discovery completes standalone discovery on the calling thread.
+        connection.GetServers();
+        Assert.True(connection.GetServer("127.0.0.1", departed.Port).IsConnected);
+
+        // A UI thread that blocks in Close never runs callbacks posted to its context.
+        var previous = SynchronizationContext.Current;
+        SynchronizationContext.SetSynchronizationContext(new NeverRunningSynchronizationContext());
+
+        try
+        {
+            connection.GetServers();
+        }
+        finally
+        {
+            SynchronizationContext.SetSynchronizationContext(previous);
+        }
+
+        await departed.PeerClosed.WaitAsync(TimeSpan.FromSeconds(10));
+        await connection.CloseAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
     public async Task ServerConnectionProbeTimeoutReportsFalse()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
@@ -122,5 +156,12 @@ public class ServerConnectionTests
         {
             _ = handle.IsConnected;
         });
+    }
+
+    private sealed class NeverRunningSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state)
+        {
+        }
     }
 }

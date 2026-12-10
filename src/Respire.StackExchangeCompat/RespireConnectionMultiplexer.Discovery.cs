@@ -73,18 +73,16 @@ public sealed partial class RespireConnectionMultiplexer
                 _servers.Remove(stale[index]);
             }
             // Close waits for these disposals with the other tracked operations.
-            var disposal = DisposeServerClientsAsync(clients);
+            // Dispose on the thread pool, outside the lifetime gate. Posting to the caller's
+            // synchronization context would deadlock a UI thread that then blocks in Close.
+            var disposal = Task.Run(() => DisposeServerClientsAsync(clients));
             _operations.Add(disposal);
             _ = RemoveWhenCompleteAsync(disposal);
         }
     }
 
-    private static async Task DisposeServerClientsAsync(RespireClient[] clients)
-    {
-        // Leave the lifetime gate before disposal runs any client code.
-        await Task.Yield();
-        await Task.WhenAll(clients.Select(static client => client.DisposeAsync().AsTask())).ConfigureAwait(false);
-    }
+    private static Task DisposeServerClientsAsync(RespireClient[] clients)
+        => Task.WhenAll(clients.Select(static client => client.DisposeAsync().AsTask()));
 
     internal RespireClient GetServerClient(RespireEndpoint node)
     {
