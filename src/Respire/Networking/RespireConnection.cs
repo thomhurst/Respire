@@ -1052,7 +1052,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             await QueueStepAsync("CLIENT SETINFO LIB-NAME",
                 new ProtocolCommand<Cmd2>(new Cmd2(ClientSetInfo, "LIB-NAME", options.LibraryName))).ConfigureAwait(false);
             await QueueStepAsync("CLIENT SETINFO LIB-VER",
-                new ProtocolCommand<Cmd2>(new Cmd2(ClientSetInfo, "LIB-VER", LibraryVersion))).ConfigureAwait(false);
+                new ProtocolCommand<Cmd2>(new Cmd2(ClientSetInfo, "LIB-VER", options.LibraryVersion ?? LibraryVersion))).ConfigureAwait(false);
         }
 
         if (options.RequireClusterDatabaseSupport || options.DiscoverAvailabilityZone && negotiatedProtocol == RespireProtocol.Resp2)
@@ -5788,6 +5788,12 @@ internal sealed record RespireConnectionOptions
 
     // Only ordinary client connections advertise metadata. Control connections stay AUTH-only.
     internal string? LibraryName
+    {
+        get; init;
+    }
+
+    // Null advertises this package's version.
+    internal string? LibraryVersion
     {
         get; init;
     }

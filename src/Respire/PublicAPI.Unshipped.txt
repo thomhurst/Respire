@@ -71,6 +71,8 @@ Respire.RespireTransaction.CommitAsync(Respire.RespireCondition! condition, Syst
 Respire.RespireTransaction.CommitAsync(System.ReadOnlySpan<Respire.RespireCondition!> conditions, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
 Respire.RespireOptions.LibraryName.get -> string?
 Respire.RespireOptions.LibraryName.init -> void
+Respire.RespireOptions.LibraryVersion.get -> string?
+Respire.RespireOptions.LibraryVersion.init -> void
 Respire.RespireOptions.ConnectionMaxLifetime.get -> System.TimeSpan?
 Respire.RespireOptions.ConnectionMaxLifetime.init -> void
 Respire.RespireOptions.ConnectionMaxLifetimeJitter.get -> System.TimeSpan

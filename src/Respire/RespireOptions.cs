@@ -501,7 +501,7 @@ public sealed record RespireOptions
     }
 
     /// <summary>
-    /// Library name advertised with CLIENT SETINFO, alongside this package's version. Defaults to Respire.
+    /// Library name advertised with CLIENT SETINFO, alongside <see cref="LibraryVersion"/>. Defaults to Respire.
     /// Wrappers can use a name such as Respire(se-compat). Set null to disable both metadata commands.
     /// Server errors from this optional setup are ignored. Names must be nonempty and contain only ASCII characters from ! through ~.
     /// </summary>
@@ -509,6 +509,16 @@ public sealed record RespireOptions
     {
         get; init;
     } = "Respire";
+
+    /// <summary>
+    /// Library version advertised with CLIENT SETINFO LIB-VER. Null, the default, sends this package's version.
+    /// Wrappers built on Respire can send their own version. Ignored when <see cref="LibraryName"/> is null.
+    /// Versions must be nonempty and contain only ASCII characters from ! through ~.
+    /// </summary>
+    public string? LibraryVersion
+    {
+        get; init;
+    }
 
     /// <summary>
     /// Logical database SELECTed during every connection handshake. Non-zero Cluster databases
@@ -1029,6 +1039,8 @@ public sealed record RespireOptions
             nameof(ClientAvailabilityZone), "must be nonempty when provided");
         Require(LibraryName is null || LibraryName.Length > 0 && LibraryName.All(static character => character is >= '!' and <= '~'),
             nameof(LibraryName), "must be nonempty and contain only ASCII characters from ! through ~ when provided");
+        Require(LibraryVersion is null || LibraryVersion.Length > 0 && LibraryVersion.All(static character => character is >= '!' and <= '~'),
+            nameof(LibraryVersion), "must be nonempty and contain only ASCII characters from ! through ~ when provided");
         Require(ReadFrom is not (RespireReadFrom.AzAffinity or RespireReadFrom.AzAffinityReplicasAndPrimary)
             || ClientAvailabilityZone is not null, nameof(ClientAvailabilityZone), "is required for AZ-affinity reads");
         HedgedReads?.Validate();
@@ -1275,6 +1287,7 @@ public sealed record RespireOptions
             FailoverMaintenance = enableMaintenanceNotifications ? FailoverMaintenance : null,
             ClientName = ClientName,
             LibraryName = LibraryName,
+            LibraryVersion = LibraryVersion,
             Database = Database,
             DedicatedPool = DedicatedPool,
             RequireClusterDatabaseSupport = UseCluster && Database != 0,

@@ -246,6 +246,7 @@ public class DependencyInjectionOptionsTests
             ["SentinelTlsOptions:TargetHost"] = "sentinel",
             ["ClientName"] = "test",
             ["LibraryName"] = "configured-library",
+            ["LibraryVersion"] = "configured-version",
             ["Database"] = "2",
             ["AllowAdmin"] = "true",
             ["Protocol"] = "Resp3",
