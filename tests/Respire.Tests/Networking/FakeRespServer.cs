@@ -75,6 +75,15 @@ internal sealed class FakeRespServer : IAsyncDisposable
         get; set;
     } = true;
 
+    /// <summary>
+    /// Answers CLUSTER SLOTS with this topology without consuming or recording scripted commands,
+    /// so a fake Cluster node can serve topology refreshes like a real node. Null keeps the script.
+    /// </summary>
+    public byte[]? ClusterSlotsReply
+    {
+        get; set;
+    }
+
     /// <summary>Closes the connection after receiving this many commands, without sending a reply.</summary>
     public int? CloseConnectionAfterCommand
     {
@@ -457,6 +466,12 @@ internal sealed class FakeRespServer : IAsyncDisposable
                     {
                         pendingReplies.Add(OkReply);
                         hasLibraryInfoReply = true;
+                        continue;
+                    }
+
+                    if (ClusterSlotsReply is { } clusterSlotsReply && commandText is "CLUSTER SLOTS")
+                    {
+                        pendingReplies.Add(clusterSlotsReply);
                         continue;
                     }
 

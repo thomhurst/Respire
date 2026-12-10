@@ -2511,8 +2511,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         // Its transport closes, so key-less routing moves to a real primary. Until a published
         // primary has connected, the seed transport stays: it may be the client's only live
         // connection, and closing it would report the client as disconnected.
-        IReadOnlyList<RespireEndpoint> retainedSeeds =
-            _options.RetainClusterSeedTransports || !HasConnectedMasterLocked() ? _seeds : [];
+        IReadOnlyList<RespireEndpoint> retainedSeeds = HasConnectedMasterLocked() ? [] : _seeds;
         var retirements = DetachGenerationsLocked(_identities.DetachInactive(retained, retainedSeeds));
 
         if (Volatile.Read(ref _seed) is { } seed)
