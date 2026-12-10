@@ -14,6 +14,8 @@ public class PublicTypeNamingTests
         "Respire.Analyzers.DiagnosticIds",
         "Respire.Analyzers.DynamicScriptSourceAnalyzer",
         "Respire.Analyzers.PendingReadBeforeFlushAnalyzer",
+        "Respire.Analyzers.RawLexBoundSyntaxAnalyzer",
+        "Respire.Analyzers.RawLexBoundSyntaxCodeFixProvider",
         "Respire.Analyzers.ShortLivedClientAnalyzer",
         "Respire.Analyzers.StackExchangeMigrationAnalyzer",
         "Respire.Analyzers.StackExchangeMigrationCodeFixProvider",
