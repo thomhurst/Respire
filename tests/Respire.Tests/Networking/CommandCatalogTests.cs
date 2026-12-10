@@ -435,6 +435,29 @@ public class CommandCatalogTests
     }
 
     [Test]
+    public async Task StreamReadLayoutsSkipEveryTypedOption()
+    {
+        RespireValue[] read = ["COUNT", 5, "MAXCOUNT", 10, "MAXSIZE", 4096, "BLOCK", 0, "STREAMS", "one", "two", "0", "0"];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout("XREAD", read, out var readLayout)).IsTrue();
+        await Assert.That((readLayout.Start, readLayout.Count)).IsEqualTo((9, 2));
+
+        RespireValue[] groupRead =
+        [
+            "GROUP", "group", "consumer", "COUNT", 5, "MAXCOUNT", 10, "MAXSIZE", 4096, "BLOCK", 0, "CLAIM", 1000,
+            "NOACK", "STREAMS", "one", ">",
+        ];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout("XREADGROUP", groupRead, out var groupLayout))
+            .IsTrue();
+        await Assert.That((groupLayout.Start, groupLayout.Count)).IsEqualTo((15, 1));
+    }
+
+    [Test]
+    public async Task StreamReadLayoutRejectsGroupOnlyOptionsWithoutGroup()
+        => await Assert.That(() => RawCommandKeyLayouts.TryGetPrefixableLayout(
+                "XREAD", ["CLAIM", 1000, "STREAMS", "one", "0"], out _))
+            .Throws<ArgumentException>();
+
+    [Test]
     [Arguments("BLESS SCAN")]
     [Arguments("MIGRATE")]
     [Arguments("TS.MGET")]

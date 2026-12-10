@@ -509,7 +509,9 @@ internal static class RawCommandKeyLayouts
                 return new(index + 1, remaining / 2);
             }
 
-            if (args[index].EqualsAsciiIgnoreCase("COUNT") || args[index].EqualsAsciiIgnoreCase("BLOCK"))
+            if (args[index].EqualsAsciiIgnoreCase("COUNT") || args[index].EqualsAsciiIgnoreCase("BLOCK")
+                || args[index].EqualsAsciiIgnoreCase("MAXCOUNT") || args[index].EqualsAsciiIgnoreCase("MAXSIZE")
+                || (group && args[index].EqualsAsciiIgnoreCase("CLAIM")))
             {
                 index += 2;
             }
