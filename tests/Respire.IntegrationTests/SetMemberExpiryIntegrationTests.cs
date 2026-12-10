@@ -14,13 +14,13 @@ public class SetMemberExpiryIntegrationTests(Redis812Container fixture)
     {
         await using var root = await RespireClient.ConnectAsync(fixture.Options(protocol));
         var client = root.WithKeyPrefix($"set-member-expiry:{Guid.NewGuid():N}:");
-        var sets = client.Sets;
+        var sets = (IRespireSetMemberExpiryCommands)client.Sets;
 
         (await sets.AddWithExpiryAsync("set", TimeSpan.FromMinutes(5), "a", "b")).Should().BeTrue();
         // MNX applies only when none of the members exist, and MXX only when all of them exist.
         (await sets.AddWithExpiryAsync("set", TimeSpan.FromMinutes(1), RespireSetWhen.NotExists, "a", "c")).Should().BeFalse();
         (await sets.AddWithExpiryAsync("set", TimeSpan.FromMinutes(1), RespireSetWhen.Exists, "a", "c")).Should().BeFalse();
-        (await sets.ContainsAsync("set", "c")).Should().BeFalse();
+        (await client.Sets.ContainsAsync("set", "c")).Should().BeFalse();
         (await sets.AddWithExpiryAsync("set", RespireExpiry.None, "c")).Should().BeTrue();
 
         var ttls = await sets.ExpiryAsync("set", "a", "c", "missing");
@@ -50,11 +50,11 @@ public class SetMemberExpiryIntegrationTests(Redis812Container fixture)
                 RespireSetMemberExpiryResult.NoSuchMember);
         (await sets.ExpireAsync("set", DateTimeOffset.UnixEpoch.AddSeconds(1), "b"))
             .Should().Equal(RespireSetMemberExpiryResult.Deleted);
-        (await sets.MembersAsync("set")).Should().BeEquivalentTo("a", "c");
+        (await client.Sets.MembersAsync("set")).Should().BeEquivalentTo("a", "c");
 
         // Redis removes a member once its own expiry passes, without touching the rest of the set.
         (await sets.AddWithExpiryAsync("set", TimeSpan.FromMilliseconds(50), "short")).Should().BeTrue();
-        await WaitUntilAsync(async () => !await sets.ContainsAsync("set", "short"));
+        await WaitUntilAsync(async () => !await client.Sets.ContainsAsync("set", "short"));
     }
 
     [Test]
@@ -67,12 +67,12 @@ public class SetMemberExpiryIntegrationTests(Redis812Container fixture)
         using var batch = mode == "batch" ? client.CreateBatch() : null;
         await using var transaction = mode == "transaction" ? client.CreateTransaction() : null;
         IRespireCommandQueue queue = transaction ?? (IRespireCommandQueue)batch!;
-        var added = queue.Sets.AddWithExpiry("set", TimeSpan.FromMinutes(5), "a", "b");
-        var conditional = queue.Sets.AddWithExpiry("set", RespireExpiry.Keep, RespireSetWhen.NotExists, "a");
-        var expired = queue.Sets.Expire("set", TimeSpan.FromMinutes(1), RespireExpireWhen.LessThan, "a", "missing");
-        var ttl = queue.Sets.Expiry("set", "a", "b");
-        var persisted = queue.Sets.Expire("set", RespireExpiry.Persist, "b");
-        var time = queue.Sets.ExpiryTime("set", RespireExpiryTimePrecision.Seconds, "a", "b");
+        var added = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).AddWithExpiry("set", TimeSpan.FromMinutes(5), "a", "b");
+        var conditional = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).AddWithExpiry("set", RespireExpiry.Keep, RespireSetWhen.NotExists, "a");
+        var expired = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).Expire("set", TimeSpan.FromMinutes(1), RespireExpireWhen.LessThan, "a", "missing");
+        var ttl = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).Expiry("set", "a", "b");
+        var persisted = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).Expire("set", RespireExpiry.Persist, "b");
+        var time = ((IRespireBatchSetMemberExpiryCommands)queue.Sets).ExpiryTime("set", RespireExpiryTimePrecision.Seconds, "a", "b");
 
         if (transaction is not null)
         {
@@ -99,8 +99,8 @@ public class SetMemberExpiryIntegrationTests(Redis812Container fixture)
         await using var root = await RespireClient.ConnectAsync(fixture.Options(3));
         var client = root.WithKeyPrefix($"set-member-expiry:{Guid.NewGuid():N}:");
         await client.SetAsync("text", "value");
-        Func<Task> add = async () => await client.Sets.AddWithExpiryAsync("text", TimeSpan.FromMinutes(1), "a");
-        Func<Task> read = async () => await client.Sets.ExpiryAsync("text", "a");
+        Func<Task> add = async () => await ((IRespireSetMemberExpiryCommands)client.Sets).AddWithExpiryAsync("text", TimeSpan.FromMinutes(1), "a");
+        Func<Task> read = async () => await ((IRespireSetMemberExpiryCommands)client.Sets).ExpiryAsync("text", "a");
         await add.Should().ThrowAsync<RespireServerException>();
         await read.Should().ThrowAsync<RespireServerException>();
     }

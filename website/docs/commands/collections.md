@@ -261,16 +261,23 @@ long estimate = await redis.Sets.UnionCountAsync(
 
 Redis 8.12 can expire individual set members. When a member's expiry passes, Redis removes that member and leaves the rest of the set alone.
 
+Member expiry is an optional capability that the built-in facets implement: `Sets` implements `IRespireSetMemberExpiryCommands`, and the batch and transaction `Sets` facets implement `IRespireBatchSetMemberExpiryCommands`. A decorator of `IRespireSetCommands` exposes these methods only if it implements the capability interface too.
+
 ```csharp
-bool changed = await redis.Sets.AddWithExpiryAsync("online", TimeSpan.FromMinutes(5), "ada", "grace");
-bool addedNew = await redis.Sets.AddWithExpiryAsync(
+if (redis.Sets is not IRespireSetMemberExpiryCommands sets)
+{
+    throw new NotSupportedException("This client does not support set member expiry.");
+}
+
+bool changed = await sets.AddWithExpiryAsync("online", TimeSpan.FromMinutes(5), "ada", "grace");
+bool addedNew = await sets.AddWithExpiryAsync(
     "online", TimeSpan.FromMinutes(5), RespireSetWhen.NotExists, "linus");
 
-RespireSetMemberExpiryResult[] extended = await redis.Sets.ExpireAsync(
+RespireSetMemberExpiryResult[] extended = await sets.ExpireAsync(
     "online", TimeSpan.FromMinutes(10), RespireExpireWhen.GreaterThan, "ada", "grace");
-RespireTtlResult[] ttls = await redis.Sets.ExpiryAsync("online", "ada", "grace");
-RespireExpiryTimeResult[] times = await redis.Sets.ExpiryTimeAsync("online", "ada");
-RespireSetMemberExpiryResult[] persisted = await redis.Sets.ExpireAsync("online", RespireExpiry.Persist, "ada");
+RespireTtlResult[] ttls = await sets.ExpiryAsync("online", "ada", "grace");
+RespireExpiryTimeResult[] times = await sets.ExpiryTimeAsync("online", "ada");
+RespireSetMemberExpiryResult[] persisted = await sets.ExpireAsync("online", RespireExpiry.Persist, "ada");
 ```
 
 - `AddWithExpiryAsync` uses `SADDEX`. A relative or absolute expiry is sent in milliseconds (`PX` or `PXAT`). `RespireExpiry.Keep` keeps the expiry of members that already exist (`KEEPTTL`), and `RespireExpiry.None` clears it.

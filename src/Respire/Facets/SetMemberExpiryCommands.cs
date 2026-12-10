@@ -23,7 +23,13 @@ public enum RespireSetMemberExpiryResult
     Deleted = 2,
 }
 
-public partial interface IRespireSetCommands
+/// <summary>Optional capability that adds set members with an expiry and reads or changes per-member expiry (Redis 8.12+).</summary>
+/// <remarks>
+/// The built-in <see cref="IRespireClient.Sets"/> facet implements this interface. Check for it explicitly:
+/// <c>if (redis.Sets is IRespireSetMemberExpiryCommands sets)</c>. A decorator of <see cref="IRespireSetCommands"/>
+/// that should expose member expiry must implement this interface and forward to the wrapped facet.
+/// </remarks>
+public interface IRespireSetMemberExpiryCommands
 {
     /// <summary>Runs the command for one item with cancellation; preserves the multi-item result shape.</summary>
     ValueTask<bool> AddWithExpiryAsync(
@@ -129,7 +135,7 @@ public partial interface IRespireSetCommands
         CancellationToken cancellationToken);
 }
 
-internal sealed partial class SetCommands
+internal sealed partial class SetCommands : IRespireSetMemberExpiryCommands
 {
     /// <summary>Runs the command for one item with cancellation; preserves the multi-item result shape.</summary>
     public ValueTask<bool> AddWithExpiryAsync(

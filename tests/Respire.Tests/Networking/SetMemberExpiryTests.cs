@@ -13,7 +13,7 @@ public class SetMemberExpiryTests
     [Arguments("transaction")]
     public async Task CommandsWriteRedisArgumentsAndParseTypedResults(string mode)
     {
-        (string Reply, Func<IRespireSetCommands, ValueTask<string>> Immediate, Func<IRespireBatchSetCommands, Func<string>> Deferred, string Command, string Expected)[] cases =
+        (string Reply, Func<IRespireSetMemberExpiryCommands, ValueTask<string>> Immediate, Func<IRespireBatchSetMemberExpiryCommands, Func<string>> Deferred, string Command, string Expected)[] cases =
         [
             (":1\r\n",
                 async s => (await s.AddWithExpiryAsync("set", TimeSpan.FromSeconds(5), "a", "b")).ToString(),
@@ -80,7 +80,7 @@ public class SetMemberExpiryTests
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         using var batch = client.CreateBatch();
         await using var transaction = client.CreateTransaction();
-        var sets = client.Sets;
+        var sets = (IRespireSetMemberExpiryCommands)client.Sets;
         await Assert.That(async () => await sets.AddWithExpiryAsync("set", TimeSpan.FromSeconds(1), [])).Throws<ArgumentException>();
         await Assert.That(async () => await sets.AddWithExpiryAsync("set", RespireExpiry.Persist, "a")).Throws<ArgumentException>();
         await Assert.That(async () => await sets.AddWithExpiryAsync("set", TimeSpan.FromSeconds(1), (RespireSetWhen)99, "a"))
@@ -95,18 +95,34 @@ public class SetMemberExpiryTests
 
         foreach (var queue in new IRespireCommandQueue[] { batch, transaction })
         {
-            await Assert.That(() => queue.Sets.AddWithExpiry("set", TimeSpan.FromSeconds(1), [])).Throws<ArgumentException>();
-            await Assert.That(() => queue.Sets.AddWithExpiry("set", RespireExpiry.Persist, "a")).Throws<ArgumentException>();
-            await Assert.That(() => queue.Sets.Expire("set", RespireExpiry.Keep, "a")).Throws<ArgumentException>();
-            await Assert.That(() => queue.Sets.Expire("set", RespireExpiry.Persist, RespireExpireWhen.LessThan, "a"))
+            var queued = (IRespireBatchSetMemberExpiryCommands)queue.Sets;
+            await Assert.That(() => queued.AddWithExpiry("set", TimeSpan.FromSeconds(1), [])).Throws<ArgumentException>();
+            await Assert.That(() => queued.AddWithExpiry("set", RespireExpiry.Persist, "a")).Throws<ArgumentException>();
+            await Assert.That(() => queued.Expire("set", RespireExpiry.Keep, "a")).Throws<ArgumentException>();
+            await Assert.That(() => queued.Expire("set", RespireExpiry.Persist, RespireExpireWhen.LessThan, "a"))
                 .Throws<ArgumentException>();
-            await Assert.That(() => queue.Sets.Expiry("set", [])).Throws<ArgumentException>();
-            await Assert.That(() => queue.Sets.ExpiryTime("set", [])).Throws<ArgumentException>();
+            await Assert.That(() => queued.Expiry("set", [])).Throws<ArgumentException>();
+            await Assert.That(() => queued.ExpiryTime("set", [])).Throws<ArgumentException>();
         }
 
         await Assert.That(batch.Count).IsEqualTo(0);
         await Assert.That(transaction.Count).IsEqualTo(0);
         await Assert.That(server.CommandsSeen).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task BuiltInFacetsExposeTheMemberExpiryCapabilities()
+    {
+        await using var server = new FakeRespServer();
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var view = client.WithKeyPrefix("tenant:");
+        using var batch = client.CreateBatch();
+        await using var transaction = client.CreateTransaction();
+
+        await Assert.That(client.Sets is IRespireSetMemberExpiryCommands).IsTrue();
+        await Assert.That(view.Sets is IRespireSetMemberExpiryCommands).IsTrue();
+        await Assert.That(batch.Sets is IRespireBatchSetMemberExpiryCommands).IsTrue();
+        await Assert.That(transaction.Sets is IRespireBatchSetMemberExpiryCommands).IsTrue();
     }
 
     [Test]
@@ -116,7 +132,7 @@ public class SetMemberExpiryTests
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         RespireValue[] members = ["first"];
         using var batch = client.CreateBatch();
-        var pending = batch.Sets.Expire("set", TimeSpan.FromSeconds(1), members);
+        var pending = ((IRespireBatchSetMemberExpiryCommands)batch.Sets).Expire("set", TimeSpan.FromSeconds(1), members);
         members[0] = "changed";
         await batch.ExecuteAsync();
         await Assert.That(pending.Result.Single()).IsEqualTo(RespireSetMemberExpiryResult.Applied);
@@ -141,18 +157,18 @@ public class SetMemberExpiryTests
 
     private static async Task<string> Run(
         IRespireClient client, string mode,
-        Func<IRespireSetCommands, ValueTask<string>> immediate,
-        Func<IRespireBatchSetCommands, Func<string>> deferred)
+        Func<IRespireSetMemberExpiryCommands, ValueTask<string>> immediate,
+        Func<IRespireBatchSetMemberExpiryCommands, Func<string>> deferred)
     {
         if (mode == "immediate")
         {
-            return await immediate(client.Sets);
+            return await immediate((IRespireSetMemberExpiryCommands)client.Sets);
         }
 
         using var batch = mode == "batch" ? client.CreateBatch() : null;
         await using var transaction = mode == "transaction" ? client.CreateTransaction() : null;
         IRespireCommandQueue queue = transaction ?? (IRespireCommandQueue)batch!;
-        var result = deferred(queue.Sets);
+        var result = deferred((IRespireBatchSetMemberExpiryCommands)queue.Sets);
 
         if (transaction is not null)
         {

@@ -1,7 +1,7 @@
 {
   "Surfaces": [
     {
-      "Type": "Respire.IRespireBatchSetCommands",
+      "Type": "Respire.IRespireBatchSetMemberExpiryCommands",
       "OwnerType": "Respire.BatchSetCommands",
       "Members": [
         "AddWithExpiry(RespireKey,RespireExpiry,RespireSetWhen,params ReadOnlySpan<RespireValue>):RespirePending<bool>",

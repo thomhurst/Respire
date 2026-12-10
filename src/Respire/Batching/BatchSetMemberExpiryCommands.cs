@@ -3,7 +3,12 @@ using Respire.Internal;
 
 namespace Respire;
 
-public partial interface IRespireBatchSetCommands
+/// <summary>Optional capability that queues set member expiry commands (Redis 8.12+).</summary>
+/// <remarks>
+/// The built-in batch and transaction <c>Sets</c> facets implement this interface. Check for it explicitly:
+/// <c>if (batch.Sets is IRespireBatchSetMemberExpiryCommands sets)</c>.
+/// </remarks>
+public interface IRespireBatchSetMemberExpiryCommands
 {
     /// <summary>
     /// Queues adding members and setting, keeping, or clearing their expiry. Returns true when the set
@@ -39,7 +44,7 @@ public partial interface IRespireBatchSetCommands
         RespireKey key, RespireExpiryTimePrecision precision, params ReadOnlySpan<RespireValue> members);
 }
 
-internal sealed partial class BatchSetCommands
+internal sealed partial class BatchSetCommands : IRespireBatchSetMemberExpiryCommands
 {
     public RespirePending<bool> AddWithExpiry(RespireKey key, RespireExpiry expiry, params ReadOnlySpan<RespireValue> members)
         => AddWithExpiry(key, expiry, RespireSetWhen.Always, members);

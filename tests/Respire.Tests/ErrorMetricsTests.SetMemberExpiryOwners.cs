@@ -28,22 +28,22 @@ public partial class ErrorMetricsTests
             switch (route)
             {
                 case "add-with-expiry":
-                    _ = client.Sets.AddWithExpiryAsync("key", RespireExpiry.Persist, "member");
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).AddWithExpiryAsync("key", RespireExpiry.Persist, "member");
                     break;
                 case "add-with-expiry-condition":
-                    _ = client.Sets.AddWithExpiryAsync("key", RespireExpiry.Keep, (RespireSetWhen)99, "member");
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).AddWithExpiryAsync("key", RespireExpiry.Keep, (RespireSetWhen)99, "member");
                     break;
                 case "expire":
-                    _ = client.Sets.ExpireAsync("key", RespireExpiry.Keep, "member");
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).ExpireAsync("key", RespireExpiry.Keep, "member");
                     break;
                 case "persist-with-condition":
-                    _ = client.Sets.ExpireAsync("key", RespireExpiry.Persist, RespireExpireWhen.NotExists, "member");
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).ExpireAsync("key", RespireExpiry.Persist, RespireExpireWhen.NotExists, "member");
                     break;
                 case "expiry":
-                    _ = client.Sets.ExpiryAsync("key", ReadOnlySpan<RespireValue>.Empty);
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).ExpiryAsync("key", ReadOnlySpan<RespireValue>.Empty);
                     break;
                 default:
-                    _ = client.Sets.ExpiryTimeAsync("key", (RespireExpiryTimePrecision)99, "member");
+                    _ = ((IRespireSetMemberExpiryCommands)client.Sets).ExpiryTimeAsync("key", (RespireExpiryTimePrecision)99, "member");
                     break;
             }
         }

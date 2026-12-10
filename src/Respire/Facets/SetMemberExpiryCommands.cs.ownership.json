@@ -1,7 +1,7 @@
 {
   "Surfaces": [
     {
-      "Type": "Respire.IRespireSetCommands",
+      "Type": "Respire.IRespireSetMemberExpiryCommands",
       "OwnerType": "Respire.SetCommands",
       "Members": [
         "AddWithExpiryAsync(RespireKey,RespireExpiry,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<bool>",
