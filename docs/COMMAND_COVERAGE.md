@@ -153,6 +153,8 @@ extension lists. It adds Valkey's `DELEX` and four Path Hash commands from the 9
 `since` field; `RespireServerException.ToString()` uses that table to name the releases that introduced
 a command the server rejected as unknown. Pass `-Since` to `Add-Commands` for a manual core entry whose
 release is known; a command that Redis or Valkey lists without a release is left out of the table.
+Valkey keeps the Redis release in `since` for inherited commands, so the table reports any Valkey
+release before 7.2.5, Valkey's first stable release, as 7.2.5.
 Update the lists from their command references when you upgrade the pins.
 
 ## Verification

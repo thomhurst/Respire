@@ -181,7 +181,7 @@ public class ExceptionErgonomicsTests
     {
         var text = new RespireServerException("ERR unknown subcommand 'no-touch'. Try CLIENT HELP.").ToString();
 
-        await Assert.That(text).Contains("Server support: CLIENT NO-TOUCH was introduced in Redis 7.2.0 and Valkey 7.2.0.");
+        await Assert.That(text).Contains("Server support: CLIENT NO-TOUCH was introduced in Redis 7.2.0 and Valkey 7.2.5.");
     }
 
     [Test]

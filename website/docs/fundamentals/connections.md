@@ -686,6 +686,8 @@ Respire.RespireServerException: ERR unknown command 'HSETEX', with args beginnin
 Server support: HSETEX was introduced in Redis 8.0.0 and Valkey 9.0.0. The server may be older, or it may disable or rename the command.
 ```
 
+Valkey began as a fork of Redis 7.2.4, so a command Valkey inherited from Redis is reported from Valkey 7.2.5, its first stable release.
+
 `Message` stays exactly as the server sent it, so error trackers group the failure as before. Module commands, such as `JSON.*` and `FT.*`, and commands that only KeyDB or Dragonfly provide get no support line.
 
 ### Exception endpoint context

@@ -62,7 +62,7 @@ try {
     }
     # A provider that lists a command without a release must not read as missing from that server.
     $introductionExpectations = @{
-        GET = 'new("1.0.0", "1.0.0")'; SET = 'new("1.0.0", null)'; DELEX = 'new(null, "9.2.0")'
+        GET = 'new("1.0.0", "7.2.5")'; SET = 'new("1.0.0", null)'; DELEX = 'new(null, "9.2.0")'
         PHPATHSCAN = 'new(null, "9.2.0")'
     }
     foreach ($entry in $introductionExpectations.GetEnumerator()) {

@@ -425,8 +425,17 @@ function Get-Since([object[]] $Entries, [string] $Provider) {
     }
 
     if ($versions.Count -eq 0) { return 'null' }
+
+    # Valkey keeps the Redis release in `since` for commands it inherited, and no such Valkey release exists.
+    # Report those commands from Valkey's first stable release instead.
+    if ($Provider -eq 'Valkey' -and [version] $versions[0] -lt [version] $firstValkeyRelease) {
+        return '"' + $firstValkeyRelease + '"'
+    }
+
     return '"' + $versions[0] + '"'
 }
+
+$firstValkeyRelease = '7.2.5'
 
 $introductions = $commands |
     Group-Object Name |
