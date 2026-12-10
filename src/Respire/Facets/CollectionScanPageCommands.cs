@@ -29,7 +29,13 @@ public readonly record struct RespireSortedSetScanPage(ulong Cursor,
     public bool IsComplete => Cursor == 0;
 }
 
-public partial interface IRespireSetCommands
+/// <summary>Optional capability for resumable SSCAN pages.</summary>
+/// <remarks>
+/// The built-in <see cref="IRespireClient.Sets"/> facet implements this interface. Check for it explicitly:
+/// <c>if (redis.Sets is IRespireSetScanPageCommands pages)</c>. A decorator of <see cref="IRespireSetCommands"/>
+/// that should expose pages must implement this interface and forward to the wrapped facet.
+/// </remarks>
+public interface IRespireSetScanPageCommands
 {
     /// <summary>Reads one SSCAN page. Start with cursor zero; pass the returned cursor to continue.</summary>
     /// <remarks>Keep the same key, server, and read policy across pages; restart after topology changes.
@@ -39,7 +45,13 @@ public partial interface IRespireSetCommands
         RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, CancellationToken cancellationToken = default);
 }
 
-public partial interface IRespireSortedSetCommands
+/// <summary>Optional capability for resumable ZSCAN pages.</summary>
+/// <remarks>
+/// The built-in <see cref="IRespireClient.SortedSets"/> facet implements this interface. Check for it explicitly:
+/// <c>if (redis.SortedSets is IRespireSortedSetScanPageCommands pages)</c>. A decorator of
+/// <see cref="IRespireSortedSetCommands"/> that should expose pages must implement this interface and forward to the wrapped facet.
+/// </remarks>
+public interface IRespireSortedSetScanPageCommands
 {
     /// <summary>Reads one ZSCAN page of members and scores. Start with cursor zero; pass the returned cursor to continue.</summary>
     /// <remarks>Keep the same key, server, and read policy across pages; restart after topology changes.
@@ -49,7 +61,7 @@ public partial interface IRespireSortedSetCommands
         RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, CancellationToken cancellationToken = default);
 }
 
-internal sealed partial class SetCommands
+internal sealed partial class SetCommands : IRespireSetScanPageCommands
 {
     public ValueTask<RespireSetScanPage> ScanPageAsync(
         RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, CancellationToken cancellationToken = default)
@@ -84,7 +96,7 @@ internal sealed partial class SetCommands
     }
 }
 
-internal sealed partial class SortedSetCommands
+internal sealed partial class SortedSetCommands : IRespireSortedSetScanPageCommands
 {
     public ValueTask<RespireSortedSetScanPage> ScanPageAsync(
         RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, CancellationToken cancellationToken = default)

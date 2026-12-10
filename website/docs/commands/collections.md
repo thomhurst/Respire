@@ -259,14 +259,19 @@ long estimate = await redis.Sets.UnionCountAsync(
 
 ### Scanning sets and sorted sets
 
-`Sets.ScanAsync` ([SSCAN](https://redis.io/docs/latest/commands/sscan/)) and `SortedSets.ScanAsync` ([ZSCAN](https://redis.io/docs/latest/commands/zscan/)) enumerate members incrementally. To stop and resume a scan, read one page at a time. `Sets.ScanPageAsync` returns a `RespireSetScanPage` with `Members`, and `SortedSets.ScanPageAsync` returns a `RespireSortedSetScanPage` with `Entries` (member and score). Both have an unsigned 64-bit `Cursor` and `IsComplete`, like [hash field pages](#scanning-fields):
+`Sets.ScanAsync` ([SSCAN](https://redis.io/docs/latest/commands/sscan/)) and `SortedSets.ScanAsync` ([ZSCAN](https://redis.io/docs/latest/commands/zscan/)) enumerate members incrementally. To stop and resume a scan, read one page at a time. Page reads are optional capabilities that the built-in facets implement: `Sets` implements `IRespireSetScanPageCommands`, whose `ScanPageAsync` returns a `RespireSetScanPage` with `Members`, and `SortedSets` implements `IRespireSortedSetScanPageCommands`, whose `ScanPageAsync` returns a `RespireSortedSetScanPage` with `Entries` (member and score). Both pages have an unsigned 64-bit `Cursor` and `IsComplete`, like [hash field pages](#scanning-fields):
 
 ```csharp
+if (redis.SortedSets is not IRespireSortedSetScanPageCommands pages)
+{
+    throw new NotSupportedException("This client does not support resumable sorted-set scans.");
+}
+
 ulong cursor = 0;
 
 do
 {
-    RespireSortedSetScanPage page = await redis.SortedSets.ScanPageAsync(
+    RespireSortedSetScanPage page = await pages.ScanPageAsync(
         "scores", cursor, match: "player:*", countHint: 100);
 
     foreach (RespireSortedSetEntry entry in page.Entries)
@@ -279,7 +284,7 @@ do
 while (cursor != 0);
 ```
 
-Start with cursor zero and stop when `IsComplete` is true. A null count omits `COUNT`. Queued forms are `Sets.ScanPage(...)` and `SortedSets.ScanPage(...)`; read each page before queuing the next. The same rules as hash field pages apply across pages: keep the key, match and read policy, and restart from zero after topology changes.
+Start with cursor zero and stop when `IsComplete` is true. A null count omits `COUNT`. There is no batch or transaction form. The same rules as hash field pages apply across pages: keep the key, match and read policy, and restart from zero after topology changes. A custom decorator of `IRespireSetCommands` or `IRespireSortedSetCommands` exposes pages only if it also implements the capability interface.
 
 ## Sorted sets
 

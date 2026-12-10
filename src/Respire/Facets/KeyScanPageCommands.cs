@@ -17,19 +17,27 @@ public sealed record RespireKeyScanPage(string Cursor,
     public bool IsComplete => Cursor == "0";
 }
 
-public partial interface IRespireKeyCommands
+/// <summary>Optional capability for resumable SCAN pages on standalone and Sentinel deployments.</summary>
+/// <remarks>
+/// The built-in <see cref="IRespireClient.Keys"/> facet implements this interface. Check for it explicitly:
+/// <c>if (redis.Keys is IRespireKeyScanPageCommands pages)</c>. A decorator of <see cref="IRespireKeyCommands"/>
+/// that should expose pages must implement this interface and forward to the wrapped facet.
+/// </remarks>
+public interface IRespireKeyScanPageCommands
 {
     /// <summary>Reads one SCAN page on a standalone or Sentinel deployment. Start with "0"; pass the returned cursor to continue.</summary>
     /// <remarks>The cursor is opaque text: store it as returned, for example between job runs, and pass it back unchanged.
     /// Keep the database, match, type, key prefix and read policy unchanged across pages, and restart from "0"
-    /// after a failover or replica change. Cluster clients throw InvalidOperationException; use ScanClusterPageAsync.
+    /// after a failover or replica change. A replica read view pins a scan to its replica in client memory,
+    /// so a new client must restart a replica scan from "0"; primary reads can resume a stored cursor.
+    /// Cluster clients throw InvalidOperationException; use ScanClusterPageAsync.
     /// A null countHint omits COUNT and uses the server's default. Duplicate keys and empty incomplete pages are permitted.
     /// Without a command hook, an already-canceled token returns a canceled ValueTask before validating arguments.</remarks>
     ValueTask<RespireKeyScanPage> ScanPageAsync(string cursor = "0", string? match = null,
         RespireKeyType? type = null, int? countHint = null, CancellationToken cancellationToken = default);
 }
 
-internal sealed partial class KeyCommands
+internal sealed partial class KeyCommands : IRespireKeyScanPageCommands
 {
     public ValueTask<RespireKeyScanPage> ScanPageAsync(string cursor = "0", string? match = null,
         RespireKeyType? type = null, int? countHint = null, CancellationToken cancellationToken = default)
@@ -111,27 +119,10 @@ internal sealed partial class KeyCommands
         return args;
     }
 
-    // Redis documents the SCAN cursor as an opaque string. Proxies can return non-numeric cursors,
-    // so accept any non-empty string and treat only "0" as the end.
     internal static (string Cursor, string[] Page, int Count) ParseStandaloneScanPage(
         in RespValue reply, KeyPrefix? prefix, byte[]? localPattern)
     {
-        if (reply.Type != RespireDataType.Array)
-        {
-            throw new RespireProtocolException("SCAN must return a cursor and a key array.");
-        }
-
-        var parts = reply.AsArray();
-
-        if (parts.Length != 2
-            || parts[0].Type is not (RespireDataType.BulkString or RespireDataType.SimpleString)
-            || parts[0].IsNull
-            || parts[0].AsSpan().IsEmpty
-            || parts[1].Type != RespireDataType.Array)
-        {
-            throw new RespireProtocolException("SCAN must return a cursor and a key array.");
-        }
-
+        var parts = CollectionScan.ParsePage(in reply, "SCAN", out _);
         string[] page;
         int pageCount;
 

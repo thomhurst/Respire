@@ -1,7 +1,7 @@
 {
   "Surfaces": [
     {
-      "Type": "Respire.IRespireKeyCommands",
+      "Type": "Respire.IRespireKeyScanPageCommands",
       "OwnerType": "Respire.KeyCommands",
       "Members": [
         "ScanPageAsync(string,string?,RespireKeyType?,int?,CancellationToken):ValueTask<RespireKeyScanPage>"

@@ -283,15 +283,22 @@ await foreach (string key in redis.Keys.ScanAsync(
 
 ### Resumable pages
 
-On a standalone or Sentinel deployment, `Keys.ScanPageAsync` reads one `SCAN` page and returns the cursor for the next one. Use it when a scan must stop and resume later, for example a background job that processes keys in batches across restarts:
+On a standalone or Sentinel deployment, `ScanPageAsync` reads one `SCAN` page and returns the cursor for the next one. Use it when a scan must stop and resume later, for example a background job that processes keys in batches across restarts.
+
+Page reads are an optional capability. The built-in `Keys` facet implements `IRespireKeyScanPageCommands`; check for it, because a custom decorator of `IRespireKeyCommands` might not:
 
 ```csharp
+if (redis.Keys is not IRespireKeyScanPageCommands pages)
+{
+    throw new NotSupportedException("This client does not support resumable key scans.");
+}
+
 // Load a saved cursor here to resume, or start a new scan with "0".
 string cursor = "0";
 
 do
 {
-    RespireKeyScanPage page = await redis.Keys.ScanPageAsync(
+    RespireKeyScanPage page = await pages.ScanPageAsync(
         cursor, match: "session:*", type: RespireKeyType.Hash, countHint: 500);
 
     foreach (string key in page.Keys)
@@ -306,14 +313,15 @@ while (cursor != "0");
 ```
 
 - Start with `"0"`. The scan is complete when `IsComplete` is true, which means the server returned `"0"`. An empty page with any other cursor is not the end.
-- `Cursor` is the server's text, passed back unchanged. Redis returns digits, but some proxies return other text, so store it as a string.
+- `Cursor` is the server's text. Store it as a string and pass it back unchanged.
 - Keep the database, `match`, `type`, key prefix and read policy the same across pages. After a failover, or when a replica read view moves to another replica, restart from `"0"`.
+- A stored cursor can resume in a new client or process only with primary reads. A replica read view remembers which replica issued the cursor in client memory, so a new client must restart a replica scan from `"0"`.
 - A null `countHint` omits `COUNT` and uses the server's default.
-- Queue a page with `batch.Keys.ScanPage(...)` or `transaction.Keys.ScanPage(...)`, and read its cursor before queuing the next page.
+- There is no batch or transaction form.
 - A Cluster client throws `InvalidOperationException`; use [resumable Cluster scans](#resumable-cluster-scans) instead.
 - As with `ScanAsync`, keys can repeat, and keys added or removed during the scan may or may not appear.
 
-Sets and sorted sets have matching page APIs, `Sets.ScanPageAsync` and `SortedSets.ScanPageAsync`; see [collections](collections.md#scanning-sets-and-sorted-sets).
+Sets and sorted sets have matching page capabilities, `IRespireSetScanPageCommands` and `IRespireSortedSetScanPageCommands`; see [collections](collections.md#scanning-sets-and-sorted-sets).
 
 ## Key-prefixed views
 

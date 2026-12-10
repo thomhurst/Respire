@@ -2140,11 +2140,6 @@ public class RespireDistributedCacheTests(RedisTestContainer fixture)
             int countHint = 250, int? slot = null, CancellationToken cancellationToken = default)
             => inner.ScanValkeyClusterPageAsync(cursor, match, type, countHint, slot, cancellationToken);
 
-        public ValueTask<RespireKeyScanPage> ScanPageAsync(
-            string cursor = "0", string? match = null, RespireKeyType? type = null,
-            int? countHint = null, CancellationToken cancellationToken = default)
-            => inner.ScanPageAsync(cursor, match, type, countHint, cancellationToken);
-
         public IAsyncEnumerable<string> ScanAsync(
             string? match = null,
             RespireKeyType? type = null,

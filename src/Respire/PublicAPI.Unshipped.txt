@@ -1351,12 +1351,9 @@ Respire.RespireTransactionBase.Set(Respire.RespireKey key, System.Memory<byte> v
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, System.ReadOnlyMemory<byte> value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, byte[]? value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
 Respire.RespireTransactionBase.Set(Respire.RespireKey key, string? value, Respire.RespireExpiry expiry = default(Respire.RespireExpiry), Respire.RespireSetWhen when = Respire.RespireSetWhen.Always) -> Respire.RespirePending<bool>!
-Respire.IRespireBatchKeyCommands.ScanPage(string! cursor = "0", string? match = null, Respire.RespireKeyType? type = null, int? countHint = null) -> Respire.RespirePending<Respire.RespireKeyScanPage!>!
-Respire.IRespireBatchSetCommands.ScanPage(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null) -> Respire.RespirePending<Respire.RespireSetScanPage>!
-Respire.IRespireBatchSortedSetCommands.ScanPage(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null) -> Respire.RespirePending<Respire.RespireSortedSetScanPage>!
-Respire.IRespireKeyCommands.ScanPageAsync(string! cursor = "0", string? match = null, Respire.RespireKeyType? type = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireKeyScanPage!>
-Respire.IRespireSetCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSetScanPage>
-Respire.IRespireSortedSetCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSortedSetScanPage>
+Respire.IRespireKeyScanPageCommands.ScanPageAsync(string! cursor = "0", string? match = null, Respire.RespireKeyType? type = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireKeyScanPage!>
+Respire.IRespireSetScanPageCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSetScanPage>
+Respire.IRespireSortedSetScanPageCommands.ScanPageAsync(Respire.RespireKey key, ulong cursor = 0, string? match = null, int? countHint = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireSortedSetScanPage>
 Respire.RespireKeyScanPage
 Respire.RespireKeyScanPage.<Clone>$() -> Respire.RespireKeyScanPage!
 Respire.RespireKeyScanPage.Cursor.get -> string!
@@ -1402,3 +1399,6 @@ static Respire.RespireSortedSetScanPage.operator ==(Respire.RespireSortedSetScan
 ~override Respire.RespireSetScanPage.ToString() -> string
 ~override Respire.RespireSortedSetScanPage.Equals(object obj) -> bool
 ~override Respire.RespireSortedSetScanPage.ToString() -> string
+Respire.IRespireKeyScanPageCommands
+Respire.IRespireSetScanPageCommands
+Respire.IRespireSortedSetScanPageCommands

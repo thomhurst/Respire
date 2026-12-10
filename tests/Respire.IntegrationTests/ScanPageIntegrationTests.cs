@@ -26,6 +26,9 @@ public class ScanPageIntegrationTests(RedisTestContainer fixture)
         await client.Sets.AddAsync("set", members);
         await client.SortedSets.AddAsync("zset", members.Select((member, index) => (member, (double)index)).ToArray());
 
+        var keyPages = (IRespireKeyScanPageCommands)client.Keys;
+        var setPages = (IRespireSetScanPageCommands)client.Sets;
+        var sortedSetPages = (IRespireSortedSetScanPageCommands)client.SortedSets;
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         // Store the cursor as text between pages, as a checkpointed job would.
         var keyCursor = "0";
@@ -33,7 +36,7 @@ public class ScanPageIntegrationTests(RedisTestContainer fixture)
 
         do
         {
-            var page = await client.Keys.ScanPageAsync(keyCursor, "key:*", RespireKeyType.String, 20);
+            var page = await keyPages.ScanPageAsync(keyCursor, "key:*", RespireKeyType.String, 20);
             keyCursor = page.Cursor;
             seenKeys.UnionWith(page.Keys);
             (++pages).Should().BeLessThan(10_000);
@@ -47,11 +50,9 @@ public class ScanPageIntegrationTests(RedisTestContainer fixture)
 
         do
         {
-            using var batch = client.CreateBatch();
-            var pending = batch.Sets.ScanPage("set", setCursor, countHint: 20);
-            await batch.ExecuteAsync();
-            setCursor = pending.Result.Cursor;
-            seenMembers.UnionWith(pending.Result.Members);
+            var page = await setPages.ScanPageAsync("set", setCursor, countHint: 20);
+            setCursor = page.Cursor;
+            seenMembers.UnionWith(page.Members);
         } while (setCursor != 0);
 
         seenMembers.Should().BeEquivalentTo(memberNames);
@@ -61,7 +62,7 @@ public class ScanPageIntegrationTests(RedisTestContainer fixture)
 
         do
         {
-            var page = await client.SortedSets.ScanPageAsync("zset", sortedCursor, "member:00*", 20);
+            var page = await sortedSetPages.ScanPageAsync("zset", sortedCursor, "member:00*", 20);
             sortedCursor = page.Cursor;
 
             foreach (var entry in page.Entries)

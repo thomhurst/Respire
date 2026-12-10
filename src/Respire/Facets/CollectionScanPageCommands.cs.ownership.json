@@ -1,7 +1,7 @@
 {
   "Surfaces": [
     {
-      "Type": "Respire.IRespireSetCommands",
+      "Type": "Respire.IRespireSetScanPageCommands",
       "OwnerType": "Respire.SetCommands",
       "Members": [
         "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSetScanPage>"
@@ -12,7 +12,7 @@
       }
     },
     {
-      "Type": "Respire.IRespireSortedSetCommands",
+      "Type": "Respire.IRespireSortedSetScanPageCommands",
       "OwnerType": "Respire.SortedSetCommands",
       "Members": [
         "ScanPageAsync(RespireKey,ulong,string?,int?,CancellationToken):ValueTask<RespireSortedSetScanPage>"
