@@ -46,6 +46,7 @@ internal sealed partial class BatchSetCommands
 
     public RespirePending<bool> AddWithExpiry(
         RespireKey key, RespireExpiry expiry, RespireSetWhen when, params ReadOnlySpan<RespireValue> members)
+        // SADDEX has one verb; AddWithExpiryArguments builds the Redis form, not Dragonfly's.
         => sink.Add<CmdN, bool>(
             "SADDEX",
             new CmdN(RespireCommands.Dragonfly.SADDEX.Verb,

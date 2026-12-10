@@ -182,8 +182,17 @@ internal sealed partial class SetCommands
         ReadOnlySpan<RespireValue> members,
         CancellationToken cancellationToken)
     {
-        var arguments = AddWithExpiryArguments(client, key, expiry, when, members);
-        return client.FlagAsync("SADDEX", new CmdN(RespireCommands.Dragonfly.SADDEX.Verb, arguments), cancellationToken);
+        var owner = DispatchResponseSource<bool>.Start();
+
+        try
+        {
+            // SADDEX has one verb; the arguments below are the Redis form, not Dragonfly's.
+            var arguments = AddWithExpiryArguments(client, key, expiry, when, members);
+            return owner.Attach(client.FlagAsync(
+                "SADDEX", new CmdN(RespireCommands.Dragonfly.SADDEX.Verb, arguments), cancellationToken,
+                owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
     }
 
     public ValueTask<RespireSetMemberExpiryResult[]> ExpireAsync(
@@ -205,10 +214,17 @@ internal sealed partial class SetCommands
         ReadOnlySpan<RespireValue> members,
         CancellationToken cancellationToken)
     {
-        var (operation, verb, arguments) = MemberExpireCommand(client, key, expiry, when, members);
-        return client.ConvertResponseAsync(
-            operation, new CmdN(verb, arguments), cancellationToken, this,
-            static (SetCommands _, in RespValue value) => ParseMemberExpiryResults(in value));
+        var owner = DispatchResponseSource<RespireSetMemberExpiryResult[]>.Start();
+
+        try
+        {
+            var (operation, verb, arguments) = MemberExpireCommand(client, key, expiry, when, members);
+            return owner.Attach(client.ConvertResponseAsync(
+                operation, new CmdN(verb, arguments), cancellationToken, this,
+                static (SetCommands _, in RespValue value) => ParseMemberExpiryResults(in value),
+                observation: owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
     }
 
     public ValueTask<RespireTtlResult[]> ExpiryAsync(RespireKey key, params ReadOnlySpan<RespireValue> members)
@@ -216,9 +232,17 @@ internal sealed partial class SetCommands
 
     public ValueTask<RespireTtlResult[]> ExpiryAsync(
         RespireKey key, ReadOnlySpan<RespireValue> members, CancellationToken cancellationToken)
-        => client.TtlArrayAsync(
-            "SPTTL", new CmdN(RespireCommands.Set.SPTTL.Verb, MembersArguments(client, key, prefix: default, members)),
-            cancellationToken);
+    {
+        var owner = DispatchResponseSource<RespireTtlResult[]>.Start();
+
+        try
+        {
+            return owner.Attach(client.TtlArrayAsync(
+                "SPTTL", new CmdN(RespireCommands.Set.SPTTL.Verb, MembersArguments(client, key, prefix: default, members)),
+                cancellationToken, owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
 
     public ValueTask<RespireExpiryTimeResult[]> ExpiryTimeAsync(RespireKey key, params ReadOnlySpan<RespireValue> members)
         => ExpiryTimeAsync(key, RespireExpiryTimePrecision.Milliseconds, members, CancellationToken.None);
@@ -237,10 +261,18 @@ internal sealed partial class SetCommands
         ReadOnlySpan<RespireValue> members,
         CancellationToken cancellationToken)
     {
-        var (operation, verb) = MemberExpiryTimeCommand(precision);
-        return client.ConvertResponseAsync(
-            operation, new CmdN(verb, MembersArguments(client, key, prefix: default, members)), cancellationToken, precision,
-            static (RespireExpiryTimePrecision p, in RespValue value) => HashCommands.ParseExpiryTimes(in value, p));
+        var owner = DispatchResponseSource<RespireExpiryTimeResult[]>.Start();
+
+        try
+        {
+            var (operation, verb) = MemberExpiryTimeCommand(precision);
+            return owner.Attach(client.ConvertResponseAsync(
+                operation, new CmdN(verb, MembersArguments(client, key, prefix: default, members)), cancellationToken,
+                precision,
+                static (RespireExpiryTimePrecision p, in RespValue value) => HashCommands.ParseExpiryTimes(in value, p),
+                observation: owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
     }
 
     /// <summary>key [MNX|MXX] [PX ms|PXAT ms|KEEPTTL] MEMBERS n member… — shared with the deferred facet.</summary>
