@@ -60,6 +60,57 @@ public class Redis812IntegrationTests(Redis812Container fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task BitmapPositionsReadStringAndNativeBitmaps(int protocol)
+    {
+        await using var client = await RespireClient.ConnectAsync(fixture.Options(protocol));
+        var bitmaps = client.Bitmaps.Should().BeAssignableTo<IRespireBitmapPositionsCommands>().Subject;
+        var prefix = $"positions:{Guid.NewGuid():N}:";
+        var text = prefix + "text";
+        var native = prefix + "native";
+
+        // "@" is 0b01000000 and "A" is 0b01000001, so the set bits are 1, 9 and 15.
+        await client.SetAsync(text, "@A");
+
+        foreach (var offset in new long[] { 1, 9, 15 })
+        {
+            await client.Bitmaps.SetAsync(native, offset, true);
+        }
+
+        (await client.Keys.TypeAsync(text)).Should().Be(RespireKeyType.String);
+        (await client.Keys.TypeAsync(native)).Should().Be(RespireKeyType.Bitmap);
+
+        foreach (var key in new[] { text, native })
+        {
+            (await bitmaps.PositionsAsync(key, true, 0, -1)).Should().Equal(1, 9, 15);
+            (await bitmaps.PositionsAsync(key, true, 1, 1)).Should().Equal(9, 15);
+            (await bitmaps.PositionsAsync(key, true, 2, 10, RespireBitIndexUnit.Bit)).Should().Equal(9);
+            (await bitmaps.PositionsAsync(key, false, 0, 7, RespireBitIndexUnit.Bit)).Should().Equal(0, 2, 3, 4, 5, 6, 7);
+            (await bitmaps.PositionsAsync(key, true, 0, -1, RespireBitIndexUnit.Bit, limit: 2)).Should().Equal(1, 9);
+            (await bitmaps.PositionsAsync(key, false, 8, 15, RespireBitIndexUnit.Bit, limit: 2)).Should().Equal(8, 10);
+        }
+
+        (await bitmaps.PositionsAsync(prefix + "missing", true, 0, -1)).Should().BeEmpty();
+
+        using var batch = client.CreateBatch();
+        var queue = batch.Bitmaps.Should().BeAssignableTo<IRespireBatchBitmapPositionsCommands>().Subject;
+        var batchText = queue.Positions(text, true, 0, -1);
+        var batchNative = queue.Positions(native, false, 8, 15, RespireBitIndexUnit.Bit, limit: 1);
+        await batch.ExecuteAsync();
+
+        batchText.Result.Should().Equal(1, 9, 15);
+        batchNative.Result.Should().Equal(8);
+
+        await using var transaction = client.CreateTransaction();
+        var transactionQueue = transaction.Bitmaps.Should().BeAssignableTo<IRespireBatchBitmapPositionsCommands>().Subject;
+        var transactionNative = transactionQueue.Positions(native, true, 0, -1, RespireBitIndexUnit.Bit);
+        await transaction.CommitAsync();
+
+        transactionNative.Result.Should().Equal(1, 9, 15);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task SetMemberExpiryAndBlessingEventsAreParsed(int protocol)
     {
         var options = fixture.Options(protocol);

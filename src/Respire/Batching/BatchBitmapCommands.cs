@@ -36,7 +36,7 @@ public interface IRespireBatchBitmapCommands
     RespirePending<long?[]> FieldReadOnly(RespireKey key, params ReadOnlySpan<RespireBitFieldOperation> gets);
 }
 
-internal sealed class BatchBitmapCommands(IPendingSink sink) : IRespireBatchBitmapCommands
+internal sealed partial class BatchBitmapCommands(IPendingSink sink) : IRespireBatchBitmapCommands
 {
     public RespirePending<bool> Get(RespireKey key, long offset)
     {

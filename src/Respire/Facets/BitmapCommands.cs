@@ -272,7 +272,7 @@ public interface IRespireBitmapCommands
         RespireKey key, ReadOnlySpan<RespireBitFieldOperation> gets, CancellationToken cancellationToken);
 }
 
-internal sealed class BitmapCommands(RespireClient client) : IRespireBitmapCommands
+internal sealed partial class BitmapCommands(RespireClient client) : IRespireBitmapCommands
 {
     /// <summary>Runs the command for one item with cancellation; preserves the multi-item result shape.</summary>
     [OverloadResolutionPriority(1)]
