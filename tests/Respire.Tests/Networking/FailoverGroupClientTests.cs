@@ -132,6 +132,20 @@ public class FailoverGroupClientTests
         await Assert.That(() => group.Client.WithKeyPrefix("")).ThrowsExactly<ArgumentException>();
         await Assert.That(() => group.Client.WithPubSubPrefix(default(RespireKey))).ThrowsExactly<ArgumentException>();
         await Assert.That(() => group.Client.WithReadFrom((RespireReadFrom)99)).ThrowsExactly<ArgumentOutOfRangeException>();
+        await Assert.That(() => group.Client.WithBacklogPolicy((RespireBacklogPolicy)99)).ThrowsExactly<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task BacklogPolicyView_FollowsTheActiveMemberAndKeepsOuterViews()
+    {
+        await using var server = Server();
+        await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)], FastOptions());
+        var view = group.Client.WithKeyPrefix("app:").WithBacklogPolicy(RespireBacklogPolicy.FailFast);
+
+        await view.Strings.SetAsync("key", "1");
+
+        await Assert.That(server.ReceivedCommands.Contains("SET app:key 1")).IsTrue();
+        await Assert.That(view.Endpoint).IsEqualTo(Endpoint(server));
     }
 
     [Test]

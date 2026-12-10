@@ -63,7 +63,7 @@ static async Task MarkReadyAsync(RespireFailoverGroup group)
 ```
 
 - Every method call, and every read of a command facet such as `Strings`, uses the current member. A facet, batch, transaction or subscription obtained before a switch stays on its original member, so read the facet again for each operation.
-- `WithKeyPrefix`, `WithPubSubPrefix` and `WithReadFrom` views follow switches. `WithReadFrom` is checked against each member when an operation first uses it.
+- `WithKeyPrefix`, `WithPubSubPrefix`, `WithReadFrom` and `WithBacklogPolicy` views follow switches. `WithReadFrom` is checked against each member when an operation first uses it.
 - `IsConnected` reports the group's state. `ConnectionStateChanged` reports changes from every member.
 - Operations throw `RespireConnectionException` while no member is healthy.
 - Disposing `group.Client` disposes the group. Disposing a view from it does nothing.

@@ -11,7 +11,7 @@ namespace Respire;
 /// Every member is resolved when an operation starts, so an operation never moves between members.
 /// A view is created once per member and reused until the group switches.
 /// </remarks>
-internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireNameResolver
+internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBacklogPolicyClient, IRespireNameResolver
 {
     private readonly RespireFailoverGroup _group;
     private readonly Func<IRespireClient, IRespireClient>? _view;
@@ -356,6 +356,17 @@ internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireNameR
         }
 
         return With(client => client.WithReadFrom(readFrom));
+    }
+
+    /// <inheritdoc/>
+    public IRespireClient WithBacklogPolicy(RespireBacklogPolicy policy)
+    {
+        if (!Enum.IsDefined(policy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(policy));
+        }
+
+        return With(client => client.WithBacklogPolicy(policy));
     }
 
     /// <inheritdoc/>
