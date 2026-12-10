@@ -479,6 +479,35 @@ public sealed partial class RespireServerNode
         catch (Exception error) { owner.Fail(error); throw; }
     }
 
+    /// <summary>Sends a raw command to this endpoint and returns its reply. The result uses GC-owned storage.</summary>
+    /// <remarks>Each argument is one token, sent unchanged: key prefixes are not applied and nothing is routed by key.
+    /// Like <c>ExecuteAsync</c> on the client, raw commands do not check AllowAdmin. A server error reply throws.
+    /// Commands that need connection affinity, such as WATCH or SUBSCRIBE, and blocking commands, such as BLPOP or XREAD with BLOCK,
+    /// are rejected.</remarks>
+    public ValueTask<RespireResult> ExecuteAsync(RespireCommand command, ReadOnlySpan<RespireValue> arguments = default, CancellationToken cancellationToken = default)
+    {
+        var owner = DispatchResponseSource<RespireResult>.Start();
+        var observation = owner.Observation;
+
+        try
+        {
+            var words = ServerCommands.ValidateNodeCommand(command, arguments, nameof(command), out var operation, out var firstArgumentIndex);
+            // Classify before I/O so a command that the client cache cannot fence fails without being sent.
+            var raw = ServerCommands.CreateRawNodeCommand(command, words, operation, firstArgumentIndex,
+                ServerCommands.SnapshotNodeArguments(arguments, nameof(arguments)), _client.Core.ClientCache is not null, out var scope);
+
+            return owner.Attach(WithNodeConnectionAsync(operation, NodeCallKind.Raw,
+                (Client: _client, Operation: operation, Command: raw, Serializer: _client.Core.Options.Serializer),
+                static async (connection, state, token, fence, observation) =>
+                {
+                    using var reply = await state.Client.SendOnPinnedConnectionAsync(state.Operation, connection,
+                        new MutationCommand<DynamicCommand>(state.Command, fence), token, observation).ConfigureAwait(false);
+                    return RespireResult.CreateOwned(in reply, state.Serializer);
+                }, cancellationToken, observation: observation, rawScope: scope));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
+
     /// <summary>Returns physical binary keys matching a pattern. Redis: KEYS.</summary>
     /// <remarks>Debugging only: KEYS scans the entire database and blocks the server. Use IRespireKeyCommands.ScanAsync for production iteration.</remarks>
     public ValueTask<byte[][]> KeysAsync(RespireValue pattern, CancellationToken cancellationToken = default)
@@ -577,7 +606,9 @@ public sealed partial class RespireServerNode
     {
         Read,
         Mutation,
-        ControlMutation
+        ControlMutation,
+        // A caller-supplied command: no admin check, fenced by its client-cache classification.
+        Raw
     }
 
     private ValueTask<T> ExecuteAsync<T>(string operation, RespireValue[] arguments, ReplyParser<T> parser,
@@ -596,13 +627,14 @@ public sealed partial class RespireServerNode
     private ValueTask<T> WithNodeConnectionAsync<TState, T>(string operation, NodeCallKind callKind,
         TState state, Func<RespireConnection, TState, CancellationToken, ClientSideCacheCoordinator.MutationFence,
             RespireTelemetry.ErrorObservation, ValueTask<T>> execute,
-        CancellationToken cancellationToken, TimeSpan? commandTimeout = null, RespireTelemetry.ErrorObservation observation = default)
+        CancellationToken cancellationToken, TimeSpan? commandTimeout = null, RespireTelemetry.ErrorObservation observation = default,
+        ClientSideCacheCoordinator.MutationScope rawScope = default)
         => _client.Core.Options.CommandHook is { } hook
             ? CommandHookScope.RunAsync(hook, operation, cancellationToken,
                 (Node: this, Operation: operation, Kind: callKind, State: state, Execute: execute,
-                    Token: cancellationToken, Timeout: commandTimeout, Observation: observation),
+                    Token: cancellationToken, Timeout: commandTimeout, Observation: observation, Scope: rawScope),
                 static s => s.Node.WithNodeConnectionUnhookedAsync(s.Operation, s.Kind, s.State,
-                    s.Execute, s.Token, s.Timeout, s.Observation),
+                    s.Execute, s.Token, s.Timeout, s.Observation, s.Scope),
                 static s =>
                 {
                     if (s.Kind is NodeCallKind.Mutation or NodeCallKind.ControlMutation)
@@ -613,20 +645,21 @@ public sealed partial class RespireServerNode
                     return s.Operation;
                 })
             : WithNodeConnectionUnhookedAsync(operation, callKind, state, execute,
-                cancellationToken, commandTimeout, observation);
+                cancellationToken, commandTimeout, observation, rawScope);
 
     private async ValueTask<T> WithNodeConnectionUnhookedAsync<TState, T>(string operation, NodeCallKind callKind,
         TState state, Func<RespireConnection, TState, CancellationToken, ClientSideCacheCoordinator.MutationFence,
             RespireTelemetry.ErrorObservation, ValueTask<T>> execute,
-        CancellationToken cancellationToken, TimeSpan? commandTimeout = null, RespireTelemetry.ErrorObservation observation = default)
+        CancellationToken cancellationToken, TimeSpan? commandTimeout = null, RespireTelemetry.ErrorObservation observation = default,
+        ClientSideCacheCoordinator.MutationScope rawScope = default)
     {
         if (observation.IsEmpty)
         {
             return await DispatchResponseSource<T>.Run(
                 (Node: this, Operation: operation, Kind: callKind, State: state, Execute: execute,
-                    Token: cancellationToken, Timeout: commandTimeout),
+                    Token: cancellationToken, Timeout: commandTimeout, Scope: rawScope),
                 static (call, owner) => call.Node.WithNodeConnectionUnhookedAsync(call.Operation, call.Kind,
-                    call.State, call.Execute, call.Token, call.Timeout, owner)).ConfigureAwait(false);
+                    call.State, call.Execute, call.Token, call.Timeout, owner, call.Scope)).ConfigureAwait(false);
         }
 
         try
@@ -640,8 +673,9 @@ public sealed partial class RespireServerNode
 
             ObjectDisposedException.ThrowIf(_client.Core.Disposed, _client);
             cancellationToken.ThrowIfCancellationRequested();
-            var cache = mutation ? _client.Core.ClientCache : null;
-            var fence = cache is null ? default : cache.BeginUnknownMutation();
+            var cache = mutation || callKind == NodeCallKind.Raw ? _client.Core.ClientCache : null;
+            var fence = cache is null ? default
+                : callKind == NodeCallKind.Raw ? rawScope.Begin(cache) : cache.BeginUnknownMutation();
             DedicatedConnectionPool? pool = null;
 
             try

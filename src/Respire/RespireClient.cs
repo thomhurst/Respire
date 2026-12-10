@@ -1362,7 +1362,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             : arguments.Length > 0 && IsMultiplexedClientSubcommand(arguments[0]);
     }
 
-    private static bool IsMultiplexedScriptSubcommand(RespireValue candidate)
+    internal static bool IsMultiplexedScriptSubcommand(RespireValue candidate)
         => candidate.EqualsAsciiIgnoreCase("EXISTS")
            || candidate.EqualsAsciiIgnoreCase("FLUSH")
            || candidate.EqualsAsciiIgnoreCase("HELP")
@@ -1378,7 +1378,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
            || candidate.Equals("UNBLOCK", StringComparison.OrdinalIgnoreCase)
            || candidate.Equals("UNPAUSE", StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsMultiplexedClientSubcommand(RespireValue candidate)
+    internal static bool IsMultiplexedClientSubcommand(RespireValue candidate)
         => candidate.EqualsAsciiIgnoreCase("HELP")
            || candidate.EqualsAsciiIgnoreCase("KILL")
            || candidate.EqualsAsciiIgnoreCase("LIST")
@@ -1498,7 +1498,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             ? arguments[0].ToString()
             : null;
 
-    private static string RawOperationName(string[] words, out int firstArgumentIndex)
+    internal static string RawOperationName(string[] words, out int firstArgumentIndex)
     {
         var command = words[0].ToUpperInvariant();
 

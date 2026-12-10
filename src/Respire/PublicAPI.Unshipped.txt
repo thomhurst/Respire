@@ -1585,3 +1585,9 @@ Respire.RespireKeyProtection.NoEvict = 1 -> Respire.RespireKeyProtection
 Respire.RespireKeyProtection.None = 0 -> Respire.RespireKeyProtection
 Respire.RespireOptions.SubscriptionPingInterval.get -> System.TimeSpan?
 Respire.RespireOptions.SubscriptionPingInterval.init -> void
+Respire.IRespireServerAllNodesCommands
+Respire.IRespireServerAllNodesCommands.InfoOnAllNodesAsync(string? section = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<string!>![]!>
+Respire.IRespireServerAllNodesCommands.ConfigOnAllNodesAsync(string! pattern, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<System.Collections.Generic.Dictionary<string!, string!>!>![]!>
+Respire.IRespireServerAllNodesCommands.SetConfigOnAllNodesAsync(string! name, Respire.RespireValue value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<bool>![]!>
+Respire.IRespireServerAllNodesCommands.ExecuteOnAllNodesAsync(Respire.RespireCommand command, System.ReadOnlySpan<Respire.RespireValue> arguments = default(System.ReadOnlySpan<Respire.RespireValue>), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<Respire.RespireResult>![]!>
+Respire.RespireServerNode.ExecuteAsync(Respire.RespireCommand command, System.ReadOnlySpan<Respire.RespireValue> arguments = default(System.ReadOnlySpan<Respire.RespireValue>), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireResult>

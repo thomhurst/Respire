@@ -116,6 +116,8 @@ public sealed record RespireServerRole(
 public partial interface IRespireServerCommands
 {
     /// <summary>The INFO text, optionally one section ("server", "memory", …). Redis: INFO.</summary>
+    /// <remarks>On Cluster this reaches one primary chosen by keyless routing. Use <see cref="IRespireServerAllNodesCommands.InfoOnAllNodesAsync"/>
+    /// for every node, or <c>OnNode</c> for one chosen node.</remarks>
     ValueTask<string> InfoAsync(string? section = null, CancellationToken cancellationToken = default);
 
     /// <summary>Number of keys in the current database. Redis: DBSIZE.</summary>
@@ -192,9 +194,13 @@ public partial interface IRespireServerCommands
     ValueTask<string[]> CommandListAsync(CancellationToken cancellationToken = default);
 
     /// <summary>Configuration values matching a glob pattern. Redis: CONFIG GET.</summary>
+    /// <remarks>On Cluster this reaches one primary chosen by keyless routing. Use <see cref="IRespireServerAllNodesCommands.ConfigOnAllNodesAsync"/>
+    /// for every node.</remarks>
     ValueTask<Dictionary<string, string>> ConfigAsync(string pattern, CancellationToken cancellationToken = default);
 
     /// <summary>Sets a configuration value. Requires <see cref="RespireOptions.AllowAdmin"/>. Redis: CONFIG SET.</summary>
+    /// <remarks>On Cluster this changes only one primary, chosen by keyless routing. Use
+    /// <see cref="IRespireServerAllNodesCommands.SetConfigOnAllNodesAsync"/> to change every node.</remarks>
     ValueTask SetConfigAsync(string name, RespireValue value, CancellationToken cancellationToken = default);
 }
 

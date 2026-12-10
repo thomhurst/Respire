@@ -17,6 +17,7 @@
         "BackupStartAsync(CancellationToken):ValueTask",
         "BackupStatusAsync(CancellationToken):ValueTask<RespireBackupStatus>",
         "CommandGetKeysAndFlagsAsync(RespireCommand,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireCommandKeyFlags[]>",
+        "ExecuteAsync(RespireCommand,ReadOnlySpan<RespireValue>,CancellationToken):ValueTask<RespireResult>",
         "FailoverAsync(RespireFailoverOptions?,CancellationToken):ValueTask",
         "FunctionKillAsync(CancellationToken):ValueTask",
         "KeysAsync(RespireValue,CancellationToken):ValueTask<byte[][]>",
