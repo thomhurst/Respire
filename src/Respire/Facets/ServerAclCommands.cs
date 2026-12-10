@@ -80,10 +80,12 @@ internal sealed partial class ServerCommands
     private static readonly Verb AclLog = new(-1, "ACL", "LOG");
     private static readonly Verb AclDryRun = new(-1, "ACL", "DRYRUN");
 
-    private readonly record struct AclCall<T>(string Operation, CmdN Command, ResponseConverter<ServerCommands, T> Convert, bool RequiresAdmin = false);
-    private static readonly AclCall<byte[]> WhoAmICall = new("ACL WHOAMI", new(AclWhoAmI, []), static (ServerCommands _, in RespValue value) => AclParser.Bytes(in value));
-    private static readonly AclCall<byte[][]> ListAclCall = new("ACL LIST", new(AclList, []), static (ServerCommands _, in RespValue value) => AclParser.ByteStrings(in value));
-    private static readonly AclCall<bool> ResetAclLogCall = new("ACL LOG RESET", new(AclLog, ["RESET"]), static (ServerCommands _, in RespValue value) => AclParser.Ok(in value), true);
+    // A raw call sends Raw, which carries the caller's cache policy, fenced by RawScope (classified before I/O).
+    private readonly record struct ServerCall<T>(string Operation, CmdN Command, ResponseConverter<ServerCommands, T> Convert, bool RequiresAdmin = false,
+        DynamicCommand? Raw = null, ClientSideCacheCoordinator.MutationScope RawScope = default);
+    private static readonly ServerCall<byte[]> WhoAmICall = new("ACL WHOAMI", new(AclWhoAmI, []), static (ServerCommands _, in RespValue value) => AclParser.Bytes(in value));
+    private static readonly ServerCall<byte[][]> ListAclCall = new("ACL LIST", new(AclList, []), static (ServerCommands _, in RespValue value) => AclParser.ByteStrings(in value));
+    private static readonly ServerCall<bool> ResetAclLogCall = new("ACL LOG RESET", new(AclLog, ["RESET"]), static (ServerCommands _, in RespValue value) => AclParser.Ok(in value), true);
 
     public ValueTask<byte[]> AclWhoAmIAsync(CancellationToken cancellationToken = default) => ExecuteAclAsync(WhoAmICall, cancellationToken);
 
@@ -103,25 +105,25 @@ internal sealed partial class ServerCommands
 
     public ValueTask<RespireAclDryRunResult> AclDryRunAsync(RespireValue username, RespireCommand command, ReadOnlySpan<RespireValue> arguments, CancellationToken cancellationToken = default) => ExecuteAclAsync(DryRunAclCall(username, command, arguments), cancellationToken);
 
-    public ValueTask<RespireServerResult<byte[]>[]> AclWhoAmIOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(WhoAmICall, cancellationToken);
+    public ValueTask<RespireServerResult<byte[]>[]> AclWhoAmIOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(WhoAmICall, cancellationToken);
 
-    public ValueTask<RespireServerResult<byte[][]>[]> AclListOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(ListAclCall, cancellationToken);
+    public ValueTask<RespireServerResult<byte[][]>[]> AclListOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(ListAclCall, cancellationToken);
 
-    public ValueTask<RespireServerResult<RespireAclUser?>[]> AclGetUserOnAllNodesAsync(RespireValue username, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(GetAclUserCall(username), cancellationToken);
+    public ValueTask<RespireServerResult<RespireAclUser?>[]> AclGetUserOnAllNodesAsync(RespireValue username, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(GetAclUserCall(username), cancellationToken);
 
-    public ValueTask<RespireServerResult<bool>[]> AclSetUserOnAllNodesAsync(RespireValue username, ReadOnlySpan<RespireValue> rules, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(SetAclUserCall(username, rules), cancellationToken);
+    public ValueTask<RespireServerResult<bool>[]> AclSetUserOnAllNodesAsync(RespireValue username, ReadOnlySpan<RespireValue> rules, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(SetAclUserCall(username, rules), cancellationToken);
 
-    public ValueTask<RespireServerResult<long>[]> AclDeleteUsersOnAllNodesAsync(ReadOnlySpan<RespireValue> usernames, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(DeleteAclUsersCall(usernames), cancellationToken);
+    public ValueTask<RespireServerResult<long>[]> AclDeleteUsersOnAllNodesAsync(ReadOnlySpan<RespireValue> usernames, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(DeleteAclUsersCall(usernames), cancellationToken);
 
-    public ValueTask<RespireServerResult<string[]>[]> AclCategoriesOnAllNodesAsync(RespireValue? category = null, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(AclCategoriesCall(category), cancellationToken);
+    public ValueTask<RespireServerResult<string[]>[]> AclCategoriesOnAllNodesAsync(RespireValue? category = null, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(AclCategoriesCall(category), cancellationToken);
 
-    public ValueTask<RespireServerResult<RespireAclLogEntry[]>[]> AclLogOnAllNodesAsync(int? count = null, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(ReadAclLogCall(count), cancellationToken);
+    public ValueTask<RespireServerResult<RespireAclLogEntry[]>[]> AclLogOnAllNodesAsync(int? count = null, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(ReadAclLogCall(count), cancellationToken);
 
-    public ValueTask<RespireServerResult<bool>[]> AclLogResetOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(ResetAclLogCall, cancellationToken);
+    public ValueTask<RespireServerResult<bool>[]> AclLogResetOnAllNodesAsync(CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(ResetAclLogCall, cancellationToken);
 
-    public ValueTask<RespireServerResult<RespireAclDryRunResult>[]> AclDryRunOnAllNodesAsync(RespireValue username, RespireCommand command, ReadOnlySpan<RespireValue> arguments, CancellationToken cancellationToken = default) => ExecuteAclOnAllNodesAsync(DryRunAclCall(username, command, arguments), cancellationToken);
+    public ValueTask<RespireServerResult<RespireAclDryRunResult>[]> AclDryRunOnAllNodesAsync(RespireValue username, RespireCommand command, ReadOnlySpan<RespireValue> arguments, CancellationToken cancellationToken = default) => ExecuteCallOnAllNodesAsync(DryRunAclCall(username, command, arguments), cancellationToken);
 
-    private ValueTask<T> ExecuteAclAsync<T>(AclCall<T> call, CancellationToken cancellationToken)
+    private ValueTask<T> ExecuteAclAsync<T>(ServerCall<T> call, CancellationToken cancellationToken)
     {
         if (call.RequiresAdmin)
         {
@@ -136,11 +138,24 @@ internal sealed partial class ServerCommands
         return ConvertAsync(call.Operation, call.Command, cancellationToken, call.Convert);
     }
 
-    private ValueTask<RespireServerResult<T>[]> ExecuteAclOnAllNodesAsync<T>(AclCall<T> call, CancellationToken cancellationToken)
+    private ValueTask<RespireServerResult<T>[]> ExecuteCallOnAllNodesAsync<T>(ServerCall<T> call, CancellationToken cancellationToken)
+    {
+        // Own the call before the admin preflight, so a rejected call is counted like a failed node call.
+        var owner = DispatchResponseSource<RespireServerResult<T>[]>.Start();
+
+        try
+        {
+            return owner.Attach(ExecuteCallOnAllNodesAsync(call, cancellationToken, owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
+
+    private ValueTask<RespireServerResult<T>[]> ExecuteCallOnAllNodesAsync<T>(ServerCall<T> call, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
         => client.Core.Options.CommandHook is { } hook
             ? CommandHookScope.RunAsync(hook, call.Operation, cancellationToken,
-                (Server: this, Call: call, Token: cancellationToken),
-                static s => s.Server.ExecuteAclOnAllNodesUnhookedAsync(s.Call, s.Token),
+                (Server: this, Call: call, Token: cancellationToken, Observation: observation),
+                static s => s.Server.ExecuteCallOnAllNodesUnhookedAsync(s.Call, s.Token, s.Observation),
                 static s =>
                 {
                     if (s.Call.RequiresAdmin)
@@ -150,9 +165,10 @@ internal sealed partial class ServerCommands
 
                     return s.Call.Operation;
                 })
-            : ExecuteAclOnAllNodesUnhookedAsync(call, cancellationToken);
+            : ExecuteCallOnAllNodesUnhookedAsync(call, cancellationToken, observation);
 
-    private async ValueTask<RespireServerResult<T>[]> ExecuteAclOnAllNodesUnhookedAsync<T>(AclCall<T> call, CancellationToken cancellationToken)
+    private async ValueTask<RespireServerResult<T>[]> ExecuteCallOnAllNodesUnhookedAsync<T>(ServerCall<T> call, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
     {
         if (call.RequiresAdmin)
         {
@@ -161,11 +177,17 @@ internal sealed partial class ServerCommands
 
         cancellationToken.ThrowIfCancellationRequested();
         var cache = client.Core.ClientCache;
-        var fence = cache is null ? default : cache.BeforeCommand(call.Operation, call.Command);
+        var fence = cache is null ? default
+            : call.Raw is null ? cache.BeforeCommand(call.Operation, call.Command)
+            : call.RawScope.Begin(cache);
 
         try
         {
-            return await FanOutUnhookedAsync(call.Operation, new MutationCommand<CmdN>(call.Command, fence), cancellationToken, call.Convert).ConfigureAwait(false);
+            return call.Raw is { } raw
+                ? await FanOutUnhookedAsync(call.Operation, new MutationCommand<DynamicCommand>(raw, fence), cancellationToken, call.Convert, observation)
+                    .ConfigureAwait(false)
+                : await FanOutUnhookedAsync(call.Operation, new MutationCommand<CmdN>(call.Command, fence), cancellationToken, call.Convert, observation)
+                    .ConfigureAwait(false);
         }
         finally
         {
@@ -178,10 +200,10 @@ internal sealed partial class ServerCommands
 
     private static async ValueTask DiscardAclOkAsync(ValueTask<bool> operation) => _ = await operation.ConfigureAwait(false);
 
-    private static AclCall<RespireAclUser?> GetAclUserCall(RespireValue username)
+    private static ServerCall<RespireAclUser?> GetAclUserCall(RespireValue username)
         => new("ACL GETUSER", new(AclGetUser, [SnapshotAclArgument(username, nameof(username))]), static (ServerCommands _, in RespValue value) => AclParser.User(in value));
 
-    private static AclCall<bool> SetAclUserCall(RespireValue username, ReadOnlySpan<RespireValue> rules)
+    private static ServerCall<bool> SetAclUserCall(RespireValue username, ReadOnlySpan<RespireValue> rules)
     {
         var arguments = new RespireValue[rules.Length + 1];
         arguments[0] = SnapshotAclArgument(username, nameof(username));
@@ -194,7 +216,7 @@ internal sealed partial class ServerCommands
         return new("ACL SETUSER", new(AclSetUser, arguments), static (ServerCommands _, in RespValue value) => AclParser.Ok(in value), true);
     }
 
-    private static AclCall<long> DeleteAclUsersCall(ReadOnlySpan<RespireValue> usernames)
+    private static ServerCall<long> DeleteAclUsersCall(ReadOnlySpan<RespireValue> usernames)
     {
         if (usernames.IsEmpty)
         {
@@ -211,10 +233,10 @@ internal sealed partial class ServerCommands
         return new("ACL DELUSER", new(AclDeleteUsers, arguments), static (ServerCommands _, in RespValue value) => AclParser.NonnegativeInteger(in value), true);
     }
 
-    private static AclCall<string[]> AclCategoriesCall(RespireValue? category)
+    private static ServerCall<string[]> AclCategoriesCall(RespireValue? category)
         => new("ACL CAT", new(AclCategories, category is { } value ? [SnapshotAclArgument(value, nameof(category))] : []), static (ServerCommands _, in RespValue value) => AclParser.Strings(in value));
 
-    private static AclCall<RespireAclLogEntry[]> ReadAclLogCall(int? count)
+    private static ServerCall<RespireAclLogEntry[]> ReadAclLogCall(int? count)
     {
         if (count < 0)
         {
@@ -224,7 +246,7 @@ internal sealed partial class ServerCommands
         return new("ACL LOG", new(AclLog, count is { } value ? [value] : []), static (ServerCommands _, in RespValue value) => AclParser.Log(in value));
     }
 
-    private static AclCall<RespireAclDryRunResult> DryRunAclCall(RespireValue username, RespireCommand command, ReadOnlySpan<RespireValue> arguments)
+    private static ServerCall<RespireAclDryRunResult> DryRunAclCall(RespireValue username, RespireCommand command, ReadOnlySpan<RespireValue> arguments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(command.Name, nameof(command));
         var words = command.Name.Split(' ', StringSplitOptions.RemoveEmptyEntries);

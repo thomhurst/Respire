@@ -35,6 +35,8 @@ RespireCommandKeyFlags[] keys = await node.CommandGetKeysAndFlagsAsync("MGET", [
 - `BACKUP STATUS` returns state, error text, and nullable Unix timestamps (zero means no recorded time). Unknown states and fields are kept.
 - `BACKUP LIST` returns file paths on the server, not contents.
 
+For any other command, `node.ExecuteAsync(command, arguments)` sends it to this endpoint and returns the reply as a `RespireResult`. It does not check `AllowAdmin`, like the client's `ExecuteAsync`, and rejects commands that need connection affinity and blocking commands. See [raw commands](raw-commands.md#sending-a-command-to-every-node-or-one-node).
+
 :::warning
 **Use `KeysAsync` only for debugging.** `KEYS` scans the whole database and blocks the server. Use `redis.Keys.ScanAsync` in production.
 :::

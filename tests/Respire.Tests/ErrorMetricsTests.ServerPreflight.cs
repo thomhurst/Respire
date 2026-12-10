@@ -23,7 +23,8 @@ public partial class ErrorMetricsTests
     public async Task ServerPreflightOwnsValidationAndAdminFailures(
         [Matrix("kill-id", "slowlog", "latency", "memory", "config-admin", "flush-admin", "flush-mode",
             "clients-filter", "clients-fanout-filter", "kill-filter-admin", "hotkeys-fanout-admin",
-            "client-info-admin", "client-filter", "client-kill-admin", "node-bits", "node-slots")]
+            "client-info-admin", "client-filter", "client-kill-admin", "node-bits", "node-slots",
+            "config-fanout-admin", "raw-fanout-scoped", "node-raw-scoped")]
         string route, [Matrix(false, true)] bool enabled)
     {
         using var configuration = new MetricConfigurationScope(new()
@@ -83,6 +84,15 @@ public partial class ErrorMetricsTests
                     break;
                 case "client-kill-admin":
                     await handle.KillClientsAsync(new());
+                    break;
+                case "config-fanout-admin":
+                    await ((IRespireServerAllNodesCommands)client.Server).SetConfigOnAllNodesAsync("name", "value");
+                    break;
+                case "raw-fanout-scoped":
+                    await ((IRespireServerAllNodesCommands)client.Server).ExecuteOnAllNodesAsync("WATCH key");
+                    break;
+                case "node-raw-scoped":
+                    await node.ExecuteAsync("WATCH key");
                     break;
                 case "node-bits":
                     await node.AclGeneratePasswordAsync(0);

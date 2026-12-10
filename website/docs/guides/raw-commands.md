@@ -111,6 +111,25 @@ Argument values, script arguments, stream IDs, JSON paths, and MIGRATE credentia
 
 Unknown commands and undeclared layouts, including dynamic key discovery such as SORT patterns, fall back to built-in routing heuristics and server-side validation. A catalog entry does not guarantee full key discovery, and you cannot declare your own key layout. Use typed facets where available, and supply same-slot keys otherwise. Administrative commands run on one node, except that Cluster clients send `FUNCTION LOAD`/`DELETE`/`FLUSH`/`RESTORE` and `SCRIPT LOAD`/`FLUSH` to every primary.
 
+## Sending a command to every node or one node
+
+`ExecuteAsync` routes a keyless command to one node. To reach every node, use `ExecuteOnAllNodesAsync` on `IRespireServerAllNodesCommands`, which the built-in `Server` facet implements. It discovers every Cluster member, including replicas, and returns one `RespireServerResult<RespireResult>` per endpoint. To reach one chosen node, use `redis.Server.OnNode(endpoint).ExecuteAsync`.
+
+```csharp
+var server = (IRespireServerAllNodesCommands)redis.Server;
+RespireServerResult<RespireResult>[] nodes = await server.ExecuteOnAllNodesAsync("MEMORY DOCTOR");
+foreach (var node in nodes)
+    Console.WriteLine(node.IsSuccess ? $"{node.Endpoint}: {node.Value.AsString()}" : $"{node.Endpoint}: {node.Error!.Message}");
+
+RespireResult reply = await redis.Server.OnNode(new RespireEndpoint("replica-1", 6379)).ExecuteAsync("CONFIG GET", ["maxmemory"]);
+```
+
+- Each argument is one token, sent as is. Key prefixes are not applied, and nothing is routed by key.
+- As with `ExecuteAsync`, these calls do not check `AllowAdmin`. Server ACL rules still apply.
+- Each call uses a short-lived connection per node. Commands that need connection affinity, such as `WATCH`, `MULTI` or `SUBSCRIBE`, are rejected.
+- Node calls always apply `CommandTimeout`, so blocking commands, such as `BLPOP` or `XREAD` with `BLOCK`, are rejected. Send them with the client's `ExecuteAsync`.
+- On a standalone client, `ExecuteOnAllNodesAsync` returns one result. Failures, including server error replies and cancellation after discovery, are per-node results. Check every result.
+
 ### Key prefixes
 
 - **Catalog descriptors:** a prefixed view rejects them unless the layout is prefixable (names every key position). Prefixable layouts cover RedisJSON key commands (including `JSON.MGET` and `JSON.MSET`); RedisTimeSeries single-key, compaction-rule, and `TS.MADD` commands; `BF.*`, `CF.*`, `CMS.*`, `TOPK.*`, and `TDIGEST.*`; `VADD`/`VREM`/`VSETATTR`; and `HSET`, `HDEL`, `HGETALL`, `HMGET`, `HSETEX`, and `HPEXPIRE`. Label-filter queries such as `TS.MGET` stay rejected, because they could reach keys outside the prefix.

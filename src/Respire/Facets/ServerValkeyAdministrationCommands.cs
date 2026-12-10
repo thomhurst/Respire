@@ -35,15 +35,15 @@ internal sealed partial class ServerCommands
     }
 
     public ValueTask<byte[]> AclDigestAsync(CancellationToken cancellationToken = default)
-        => ExecuteAclAsync(new AclCall<byte[]>("ACL DIGEST", new(new Verb(-1, "ACL", "DIGEST"), []),
+        => ExecuteAclAsync(new ServerCall<byte[]>("ACL DIGEST", new(new Verb(-1, "ACL", "DIGEST"), []),
             static (ServerCommands _, in RespValue reply) => AclParser.Bytes(in reply)), cancellationToken);
 
     public ValueTask<byte[][]> AclRolesAsync(CancellationToken cancellationToken = default)
-        => ExecuteAclAsync(new AclCall<byte[][]>("ACL ROLES", new(new Verb(-1, "ACL", "ROLES"), []),
+        => ExecuteAclAsync(new ServerCall<byte[][]>("ACL ROLES", new(new Verb(-1, "ACL", "ROLES"), []),
             static (ServerCommands _, in RespValue reply) => AclParser.ByteStrings(in reply)), cancellationToken);
 
     public ValueTask<RespireAclRole?> AclGetRoleAsync(RespireValue role, CancellationToken cancellationToken = default)
-        => ExecuteAclAsync(new AclCall<RespireAclRole?>("ACL GETROLE", new(new Verb(-1, "ACL", "GETROLE"), [SnapshotAclArgument(role, nameof(role))]),
+        => ExecuteAclAsync(new ServerCall<RespireAclRole?>("ACL GETROLE", new(new Verb(-1, "ACL", "GETROLE"), [SnapshotAclArgument(role, nameof(role))]),
             static (ServerCommands _, in RespValue reply) => AclParser.Role(in reply)), cancellationToken);
 
     public ValueTask AclSetRoleAsync(RespireValue role, ReadOnlySpan<RespireValue> rules, CancellationToken cancellationToken = default)
@@ -56,12 +56,12 @@ internal sealed partial class ServerCommands
             arguments[index + 1] = SnapshotAclArgument(rules[index], nameof(rules));
         }
 
-        return DiscardAclOkAsync(ExecuteAclAsync(new AclCall<bool>("ACL SETROLE", new(new Verb(-1, "ACL", "SETROLE"), arguments),
+        return DiscardAclOkAsync(ExecuteAclAsync(new ServerCall<bool>("ACL SETROLE", new(new Verb(-1, "ACL", "SETROLE"), arguments),
             static (ServerCommands _, in RespValue reply) => AclParser.Ok(in reply), RequiresAdmin: true), cancellationToken));
     }
 
     public ValueTask<long> AclDeleteRolesAsync(ReadOnlySpan<RespireValue> roles, CancellationToken cancellationToken = default)
-        => ExecuteAclAsync(new AclCall<long>("ACL DELROLE", new(new Verb(-1, "ACL", "DELROLE"), SnapshotValkeyArguments(roles, nameof(roles))),
+        => ExecuteAclAsync(new ServerCall<long>("ACL DELROLE", new(new Verb(-1, "ACL", "DELROLE"), SnapshotValkeyArguments(roles, nameof(roles))),
             static (ServerCommands _, in RespValue reply) => AclParser.NonnegativeInteger(in reply), RequiresAdmin: true), cancellationToken);
 
     private static RespireValue[] SnapshotValkeyArguments(ReadOnlySpan<RespireValue> values, string parameterName)

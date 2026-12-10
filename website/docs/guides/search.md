@@ -306,7 +306,7 @@ await client.Search.SetConfigurationAsync("TIMEOUT", "1000");
 
 These send `FT.CONFIG GET/SET`, [deprecated since Redis 8.0](https://redis.io/docs/latest/commands/ft.config-get/) but still available on 8.10. Prefer standard config with `search-` names: `client.Server.ConfigAsync("search-*")` and `client.Server.SetConfigAsync("search-timeout", "1000")`. The [Search configuration reference](https://redis.io/docs/latest/develop/ai/search-and-query/administration/configuration/) maps old names to new.
 
-- Configuration is per node. Each call goes to one node (the primary route on Cluster and Sentinel) and never fans out. To target a specific node, connect a standalone client to it.
+- Configuration is per node. Each call goes to one node (the primary route on Cluster and Sentinel) and never fans out. To change every Cluster node, use `SetConfigOnAllNodesAsync("search-timeout", "1000")` and read back with `ConfigOnAllNodesAsync("search-*")` on `IRespireServerAllNodesCommands`, which the built-in `client.Server` facet implements; both return one result per node. To target one node, use `client.Server.OnNode(endpoint).ExecuteAsync("CONFIG SET", ["search-timeout", "1000"])`. See [Configuration on every node](server-metadata-and-persistence.md#configuration-and-info-on-every-node).
 - **[FT.CONFIG SET](https://redis.io/docs/latest/commands/ft.config-set/) changes do not survive restarts.** Use your deployment's config mechanism or `CONFIG REWRITE` to persist. Not every option can change at runtime.
 - Cancellation cannot undo a change the server already accepted.
 

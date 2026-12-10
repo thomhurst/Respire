@@ -80,3 +80,31 @@ All-node calls:
 - All-node SAVE can block several servers at once.
 
 These 18 methods (nine single-node methods and their all-node counterparts) are `IRespireServerCommands` members. Custom implementations, decorators, and mocks must implement or forward them. They are immediate Server operations, not available in batches or transactions.
+
+## Configuration and INFO on every node
+
+`InfoAsync`, `ConfigAsync` and `SetConfigAsync` reach one node. On Cluster, that is one primary chosen by keyless routing, so `SetConfigAsync` changes only one shard. Use the all-node variants to read or change every discovered node, including replicas:
+
+| Method | Command | Result per node |
+| --- | --- | --- |
+| `InfoOnAllNodesAsync(section)` | INFO | INFO text |
+| `ConfigOnAllNodesAsync(pattern)` | CONFIG GET | Matching names and values |
+| `SetConfigOnAllNodesAsync(name, value)` | CONFIG SET | `true` when the node replied OK |
+
+These methods are an optional capability. The built-in `Server` facet implements `IRespireServerAllNodesCommands`; check for it, because a custom decorator of `IRespireServerCommands` might not:
+
+```csharp
+if (redis.Server is not IRespireServerAllNodesCommands server)
+    throw new NotSupportedException("This Server facet cannot fan out to every node.");
+
+// SetConfigOnAllNodesAsync requires AllowAdmin = true.
+var results = await server.SetConfigOnAllNodesAsync("maxmemory-policy", "allkeys-lru");
+foreach (var node in results)
+    Console.WriteLine(node.IsSuccess ? $"{node.Endpoint}: set" : $"{node.Endpoint}: {node.Error!.Message}");
+
+var policies = await server.ConfigOnAllNodesAsync("maxmemory-policy");
+```
+
+They follow the all-node rules above: a node can fail while others succeed, and nothing is rolled back. For other commands, see [sending a command to every node](raw-commands.md#sending-a-command-to-every-node-or-one-node). To target one node, use [`Server.OnNode`](server-node-lifecycle.md).
+
+A decorator or mock of `IRespireServerCommands` that should offer these methods, and `ExecuteOnAllNodesAsync`, must also implement `IRespireServerAllNodesCommands` and forward to the wrapped facet.
