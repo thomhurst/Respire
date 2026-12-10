@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 
 namespace Respire;
@@ -149,7 +150,8 @@ public sealed class RespireCondition
 
     /// <summary>Require an existing string key holding a number that compares to <paramref name="value"/> as specified.</summary>
     /// <remarks>Evaluated with GET after WATCH; requires a watched transaction. A missing key or a value that is not a
-    /// number fails the condition. A key holding another type throws the server's WRONGTYPE error.</remarks>
+    /// number fails the condition. Like Redis, <c>inf</c> and <c>infinity</c>, signed and in any case, count as infinite
+    /// numbers. A key holding another type throws the server's WRONGTYPE error.</remarks>
     public static RespireCondition NumberIs(RespireKey key, RespireComparison comparison, long value)
         => new(GuardKind.Number, key, comparison, value, value, isInteger: true);
 
@@ -220,6 +222,11 @@ public sealed class RespireCondition
     {
         if (Guard == GuardKind.Number)
         {
+            if (TryParseInfinity(reply, out var infinity))
+            {
+                return Satisfies(IsInteger ? Math.Sign(infinity) : infinity.CompareTo(Number));
+            }
+
             if (IsInteger)
             {
                 return TryCompareToInteger(reply, Integer, out var order) && Satisfies(order);
@@ -269,6 +276,25 @@ public sealed class RespireCondition
 
             return value.TryGetDouble(out var stored) && Satisfies(stored.CompareTo(Number));
         }
+    }
+
+    // Redis parses a float with strtold, which accepts inf and infinity in any case with an optional sign.
+    // Invariant double parsing rejects inf, so the condition recognizes these spellings itself.
+    private static bool TryParseInfinity(ReadOnlySpan<byte> text, out double value)
+    {
+        value = double.PositiveInfinity;
+
+        if (!text.IsEmpty && text[0] is (byte)'-' or (byte)'+')
+        {
+            if (text[0] == (byte)'-')
+            {
+                value = double.NegativeInfinity;
+            }
+
+            text = text[1..];
+        }
+
+        return Ascii.EqualsIgnoreCase(text, "inf"u8) || Ascii.EqualsIgnoreCase(text, "infinity"u8);
     }
 
     // Compares decimal number text with an integer without rounding either side to double, so text

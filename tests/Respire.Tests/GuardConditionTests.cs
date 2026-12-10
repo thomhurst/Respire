@@ -34,6 +34,13 @@ public class GuardConditionTests
     [Arguments("1e", RespireComparison.LessThan, 10L, false)]
     [Arguments("1.", RespireComparison.Equal, 1L, true)]
     [Arguments(".", RespireComparison.LessThan, 10L, false)]
+    // Redis parses inf and infinity, signed and in any case, as floats.
+    [Arguments("inf", RespireComparison.GreaterThan, long.MaxValue, true)]
+    [Arguments("+INF", RespireComparison.Equal, long.MaxValue, false)]
+    [Arguments("-inf", RespireComparison.LessThan, long.MinValue, true)]
+    [Arguments("Infinity", RespireComparison.GreaterThan, 0L, true)]
+    [Arguments("-infinity", RespireComparison.GreaterThanOrEqual, long.MinValue, false)]
+    [Arguments("infin", RespireComparison.LessThan, 10L, false)]
     public async Task IntegerNumberConditionsCompareStoredText(string stored, RespireComparison comparison, long operand, bool expected)
         => await Assert.That(RespireCondition.NumberIs("key", comparison, operand).Matches(Encoding.ASCII.GetBytes(stored)))
             .IsEqualTo(expected);
@@ -44,6 +51,12 @@ public class GuardConditionTests
     [Arguments("2", RespireComparison.LessThan, 2.5, true)]
     [Arguments("2.5", RespireComparison.GreaterThan, 2.5, false)]
     [Arguments("x", RespireComparison.GreaterThan, 0.0, false)]
+    [Arguments("inf", RespireComparison.GreaterThan, 0.0, true)]
+    [Arguments("+Inf", RespireComparison.GreaterThan, double.MaxValue, true)]
+    [Arguments("-INF", RespireComparison.LessThan, double.MinValue, true)]
+    [Arguments("inf", RespireComparison.Equal, double.PositiveInfinity, true)]
+    [Arguments("-infinity", RespireComparison.Equal, double.NegativeInfinity, true)]
+    [Arguments("-inf", RespireComparison.GreaterThan, 0.0, false)]
     public async Task FloatingNumberConditionsCompareStoredText(string stored, RespireComparison comparison, double operand, bool expected)
         => await Assert.That(RespireCondition.NumberIs("key", comparison, operand).Matches(Encoding.ASCII.GetBytes(stored)))
             .IsEqualTo(expected);
