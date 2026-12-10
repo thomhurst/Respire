@@ -87,6 +87,10 @@ public class Redis812IntegrationTests(Redis812Container fixture)
             (await bitmaps.PositionsAsync(key, false, 0, 7, RespireBitIndexUnit.Bit)).Should().Equal(0, 2, 3, 4, 5, 6, 7);
             (await bitmaps.PositionsAsync(key, true, 0, -1, RespireBitIndexUnit.Bit, limit: 2)).Should().Equal(1, 9);
             (await bitmaps.PositionsAsync(key, false, 8, 15, RespireBitIndexUnit.Bit, limit: 2)).Should().Equal(8, 10);
+            (await bitmaps.PositionsAsync(key, true, 0, -1, limit: 0)).Should().BeEmpty();
+
+            // With byte units Redis finishes the byte that holds the last match, so the result can exceed the limit.
+            (await bitmaps.PositionsAsync(key, true, 1, 1, limit: 1)).Should().Equal(9, 15);
         }
 
         (await bitmaps.PositionsAsync(prefix + "missing", true, 0, -1)).Should().BeEmpty();
