@@ -594,7 +594,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                     var tlsOptions = CreateTlsOptions(options.TlsOptions, options.UseMappedHostForTls ? socketEndpoint.Host : host);
                     options = options with { TlsOptions = tlsOptions };
-                    await tlsStream.AuthenticateAsClientAsync(tlsOptions, timeoutCts.Token).ConfigureAwait(false);
+                    await AuthenticateTlsAsync(tlsStream, tlsOptions, timeoutCts.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException error) when (error.CancellationToken == timeoutCts.Token && timeoutCts.IsCancellationRequested)
@@ -637,7 +637,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         try
         {
-            await connection.HandshakeAsync(options, cancellationToken, armHandshakeDeadline).ConfigureAwait(false);
+            await connection.PlaintextHintedHandshakeAsync(options, cancellationToken, armHandshakeDeadline).ConfigureAwait(false);
 
             if (options.DiscoverAvailabilityZone)
             {
@@ -734,7 +734,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     stream = tlsStream;
                     var tlsOptions = CreateTlsOptions(options.TlsOptions, options.UseMappedHostForTls ? socketEndpoint.Host : host);
                     options = options with { TlsOptions = tlsOptions };
-                    await tlsStream.AuthenticateAsClientAsync(tlsOptions, timeout.Token).ConfigureAwait(false);
+                    await AuthenticateTlsAsync(tlsStream, tlsOptions, timeout.Token).ConfigureAwait(false);
                     timeout.Token.ThrowIfCancellationRequested();
                 }
             }
@@ -776,7 +776,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await connection.HandshakeAsync(options, cancellationToken, armHandshakeDeadline).ConfigureAwait(false);
+            await connection.PlaintextHintedHandshakeAsync(options, cancellationToken, armHandshakeDeadline).ConfigureAwait(false);
 
             if (options.DiscoverAvailabilityZone)
             {
@@ -810,6 +810,43 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             catch { /* Preserve the original handshake or validation failure. */ }
 
             throw;
+        }
+    }
+
+    /// <summary>Runs the TLS handshake and adds a configuration hint to TLS-shaped failures.</summary>
+    private static async Task AuthenticateTlsAsync(
+        SslStream tlsStream, SslClientAuthenticationOptions tlsOptions, CancellationToken cancellationToken)
+    {
+        var observer = new TlsValidationObserver(tlsOptions);
+
+        try
+        {
+            await tlsStream.AuthenticateAsClientAsync(observer.Options, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is not OperationCanceledException
+            && TlsFailureHints.ForTlsHandshake(error, observer, tlsOptions.TargetHost) is var hinted
+            && !ReferenceEquals(hinted, error))
+        {
+            throw hinted;
+        }
+    }
+
+    /// <summary>
+    /// Runs the Redis handshake. On a plaintext TCP connection, adds a TLS hint when the peer
+    /// closes the connection or answers with TLS records before the handshake completes.
+    /// </summary>
+    private async Task PlaintextHintedHandshakeAsync(
+        RespireConnectionOptions options, CancellationToken cancellationToken, bool armCommandDeadline)
+    {
+        try
+        {
+            await HandshakeAsync(options, cancellationToken, armCommandDeadline).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!options.UseTls && Port != 0
+            && TlsFailureHints.ForPlaintextHandshake(error, Volatile.Read(ref _peerClosed), new(Host, Port)) is var hinted
+            && !ReferenceEquals(hinted, error))
+        {
+            throw hinted;
         }
     }
 
@@ -3851,7 +3888,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                             break;
                         case RespParseStatus.InvalidData:
-                            throw new RespireProtocolException($"Malformed RESP data from {Host}:{Port} (leading byte 0x{buffer[start]:X2}).");
+                            throw new RespireProtocolException($"Malformed RESP data from {Host}:{Port} (leading byte 0x{buffer[start]:X2}).")
+                            {
+                                IsTlsRecord = TlsFailureHints.IsTlsRecordType(buffer[start]),
+                            };
                         default:
                             progressing = false;
                             break;
