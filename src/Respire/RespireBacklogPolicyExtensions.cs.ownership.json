@@ -1,0 +1,14 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.RespireBacklogPolicyExtensions",
+      "OwnerType": "Respire.RespireBacklogPolicyExtensions",
+      "Members": [
+        "WithBacklogPolicy(this IRespireClient,RespireBacklogPolicy):IRespireClient"
+      ],
+      "Contract": "Creates a client view without dispatching a command; commands sent through the view start their own caller owner."
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

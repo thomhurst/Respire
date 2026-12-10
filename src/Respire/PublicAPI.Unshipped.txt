@@ -1494,5 +1494,8 @@ Respire.IRespireBatchStringValueWithTtlCommands.GetWithTimeToLive<T>(Respire.Res
 Respire.IRespireStringValueWithTtlCommands
 Respire.IRespireBatchStringValueWithTtlCommands
 override Respire.RespireServerException.ToString() -> string!
-Respire.IRespireClient.WithBacklogPolicy(Respire.RespireBacklogPolicy policy) -> Respire.IRespireClient!
+Respire.IRespireBacklogPolicyClient
+Respire.IRespireBacklogPolicyClient.WithBacklogPolicy(Respire.RespireBacklogPolicy policy) -> Respire.IRespireClient!
+Respire.RespireBacklogPolicyExtensions
+static Respire.RespireBacklogPolicyExtensions.WithBacklogPolicy(this Respire.IRespireClient! client, Respire.RespireBacklogPolicy policy) -> Respire.IRespireClient!
 Respire.RespireClient.WithBacklogPolicy(Respire.RespireBacklogPolicy policy) -> Respire.IRespireClient!

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using System.Net.Sockets;
 using Respire.Infrastructure;
@@ -632,12 +633,22 @@ public class StandaloneReconnectBacklogTests
     }
 
     [Test]
-    public async Task BacklogPolicyViewKeepsExistingImplementationsBinaryCompatible()
+    public async Task BacklogPolicyViewIsAnOptionalCapability()
     {
-        // Implementations built against 2.1.2 do not define this member, so the interface must supply a body.
-        var method = typeof(IRespireClient).GetMethod(nameof(IRespireClient.WithBacklogPolicy))!;
+        // Implementations built against 2.1.2 do not define this member, so it cannot join IRespireClient.
+        await Assert.That(typeof(IRespireClient).GetMethod(nameof(IRespireBacklogPolicyClient.WithBacklogPolicy))).IsNull();
+        await Assert.That(typeof(IRespireBacklogPolicyClient).IsAssignableFrom(typeof(RespireClient))).IsTrue();
 
-        await Assert.That(method.IsAbstract).IsFalse();
+        var client = DispatchProxy.Create<IRespireClient, UnsupportedClientProxy>();
+
+        await Assert.That(() => client.WithBacklogPolicy(RespireBacklogPolicy.FailFast))
+            .ThrowsExactly<NotSupportedException>();
+    }
+
+    public class UnsupportedClientProxy : DispatchProxy
+    {
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+            => throw new InvalidOperationException($"Unexpected call to {targetMethod?.Name}.");
     }
 
     [Test]

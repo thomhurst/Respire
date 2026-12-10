@@ -131,6 +131,10 @@ new view does not close the client. The reverse also works: on a client configur
   connection is already usable, it can be sent before those queued commands.
 - The client's [command retry policy](command-retries.md) still applies. If it retries connection
   failures, a fail-fast command fails only after those retries.
+- `WithBacklogPolicy` is an extension method backed by the `IRespireBacklogPolicyClient`
+  interface. `RespireClient` and its views implement it. A custom `IRespireClient` or decorator
+  that does not implement `IRespireBacklogPolicyClient` throws `NotSupportedException`; to
+  support views, implement the interface and forward to the wrapped client.
 
 With Sentinel, the queue survives a primary failover. Before each queued operation is sent,
 Respire rediscovers the current primary and validates it with `ROLE`; queued commands never
