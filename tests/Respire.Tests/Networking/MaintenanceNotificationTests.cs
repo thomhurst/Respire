@@ -86,6 +86,47 @@ public class MaintenanceNotificationTests
     }
 
     [Test]
+    [Arguments(null, false)]
+    [Arguments(RespireMaintenanceNotificationMode.Auto, true)]
+    public async Task HostedDefaultToleratesDeniedMaintenancePermission(RespireMaintenanceNotificationMode? mode, bool fails)
+    {
+        await using var server = Server("-NOPERM this user has no permissions to run the 'client|maint_notifications' command\r\n"u8.ToArray());
+        var options = new RespireOptions
+        {
+            Endpoints = { new("cache.eastus.redis.azure.net", 10000) },
+            ConnectionFactory = async (_, cancellationToken) =>
+            {
+                var tcp = new System.Net.Sockets.TcpClient();
+                await tcp.ConnectAsync("127.0.0.1", server.Port, cancellationToken);
+                return tcp.GetStream();
+            },
+            ThreadPoolMonitoring = false,
+        };
+
+        if (mode is { } explicitMode)
+        {
+            options = options with { MaintenanceNotifications = explicitMode };
+        }
+
+        await Assert.That(options.MaintenanceNotifications).IsEqualTo(RespireMaintenanceNotificationMode.Auto);
+
+        if (fails)
+        {
+            await Assert.That(async () => await RespireClient.ConnectAsync(options)).Throws<RespireException>();
+        }
+        else
+        {
+            // A test-owned client isolates maintenance negotiation and handoff state for this scripted endpoint.
+#pragma warning disable RESP010
+            await using var client = await RespireClient.ConnectAsync(options);
+#pragma warning restore RESP010
+            await client.PingAsync();
+        }
+
+        await Assert.That(server.ReceivedCommands.Contains("CLIENT MAINT_NOTIFICATIONS ON")).IsTrue();
+    }
+
+    [Test]
     [Arguments(RespireMaintenanceNotificationMode.Auto, false)]
     [Arguments(RespireMaintenanceNotificationMode.Enabled, true)]
     public async Task Resp2FallbackDisablesAutoAndRejectsEnabled(RespireMaintenanceNotificationMode mode, bool fails)

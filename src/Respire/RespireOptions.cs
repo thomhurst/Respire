@@ -1271,6 +1271,7 @@ public sealed record RespireOptions
             ConnectionMaxLifetimeJitter = ConnectionMaxLifetimeJitter,
             ConnectionLifetimeTimeProvider = ConnectionLifetimeTimeProvider,
             MaintenanceNotifications = enableMaintenanceNotifications ? MaintenanceNotifications : RespireMaintenanceNotificationMode.Disabled,
+            MaintenanceNotificationsDefaulted = enableMaintenanceNotifications && ConfiguredMaintenanceNotifications is null,
             FailoverMaintenance = enableMaintenanceNotifications ? FailoverMaintenance : null,
             ClientName = ClientName,
             LibraryName = LibraryName,

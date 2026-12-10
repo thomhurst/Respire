@@ -440,6 +440,7 @@ public class DependencyInjectionOptionsTests
 
     [Test]
     [Arguments(null, RespireMaintenanceNotificationMode.Auto)]
+    [Arguments("", RespireMaintenanceNotificationMode.Auto)]
     [Arguments("Disabled", RespireMaintenanceNotificationMode.Disabled)]
     [Arguments("Enabled", RespireMaintenanceNotificationMode.Enabled)]
     public async Task Configuration_MaintenanceNotifications_DefaultFollowsConfiguredHostedEndpoint(

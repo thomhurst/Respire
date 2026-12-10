@@ -774,7 +774,7 @@ Maintenance notifications let Respire relax timeouts and reconnect proactively d
 | `.redis.azure.net`, `.redisenterprise.cache.azure.net`, `.redis.chinacloudapi.cn`, `.redis.usgovcloudapi.net`, `.redis.sovcloud-api.de`, `.redis.sovcloud-api.fr` | Azure Managed Redis |
 | `.redislabs.com` (including `.cloud.redislabs.com`), `.cloud.redis.io` | Redis Cloud |
 
-Those services can announce planned maintenance, so turning notifications on there gives a smooth handoff without configuration. `Auto` is safe when a service does not send them yet: an unknown-command reply turns the feature off for that connection, and the connection keeps working. Self-hosted Redis, Valkey and Garnet do not know the command, so the default stays `Disabled` for any other host, and for a mix of hosted and other endpoints. Matching uses the configured host names only. Connecting to a hosted service through an IP address, a private DNS alias or a `ConnectionFactory` tunnel keeps `Disabled`; set the option yourself in that case.
+Those services can announce planned maintenance, so turning notifications on there gives a smooth handoff without configuration. `Auto` is safe when a service does not send them yet: an unknown-command reply turns the feature off for that connection, and the connection keeps working. Self-hosted Redis, Valkey and Garnet do not know the command, so the default stays `Disabled` for any other host, and for a mix of hosted and other endpoints. Matching uses the configured endpoint host names only, and nodes that Cluster or Sentinel discovery finds use the value chosen from those configured endpoints. Connecting to a hosted service through an IP address or a private DNS alias keeps `Disabled`; set the option yourself in that case. A `ConnectionFactory` does not change the match: a configured hosted host name selects `Auto` even when the factory supplies a tunnel stream, so set `Disabled` explicitly if the tunnel should not negotiate notifications. When the default selects `Auto`, a `NOPERM` reply from an account that may not run `CLIENT MAINT_NOTIFICATIONS` also turns the feature off for that connection instead of failing it.
 
 Set `MaintenanceNotifications` explicitly to override the default, for example `Disabled` to turn the feature off on a hosted service, or `Auto` for a self-hosted Redis Software deployment:
 
@@ -790,7 +790,7 @@ var options = new RespireOptions
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `MaintenanceNotifications` | `Auto` for the hosted services above, otherwise `Disabled` | `Disabled`: no handshake. `Auto`: sends `CLIENT MAINT_NOTIFICATIONS ON` on RESP3; an unknown-command `ERR` disables it for that connection, other errors fail setup. `Enabled`: requires RESP3 and an acknowledgement. |
+| `MaintenanceNotifications` | `Auto` for the hosted services above, otherwise `Disabled` | `Disabled`: no handshake. `Auto`: sends `CLIENT MAINT_NOTIFICATIONS ON` on RESP3; an unknown-command `ERR` disables it for that connection (as does `NOPERM` when `Auto` comes from the hosted default), other errors fail setup. `Enabled`: requires RESP3 and an acknowledgement. |
 | `MaintenanceRelaxedTimeout` | 30 s | Minimum timeout during a window (1 ms to 1 day). |
 | `MaintenanceWindowTimeout` | 60 s | Maximum window length (1 ms to 1 day). |
 

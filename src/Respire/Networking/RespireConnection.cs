@@ -5564,6 +5564,13 @@ internal sealed record RespireConnectionOptions
         get; init;
     }
 
+    // True when MaintenanceNotifications came from the hosted-provider default rather than the user,
+    // so a denied CLIENT MAINT_NOTIFICATIONS must not fail a connection that worked before that default.
+    internal bool MaintenanceNotificationsDefaulted
+    {
+        get; init;
+    }
+
     internal TimeSpan MaintenanceRelaxedTimeout
     {
         get; init;
