@@ -88,7 +88,7 @@ internal static class RespireApiStub
 
             public readonly struct RespireLexRange
             {
-                public RespireLexRange(RespireLexBound minimum, RespireLexBound maximum) { }
+                public RespireLexRange(RespireLexBound Minimum, RespireLexBound Maximum) { }
                 public RespireLexRange(string minimum, string maximum) { }
             }
 

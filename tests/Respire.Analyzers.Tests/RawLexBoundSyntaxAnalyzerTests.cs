@@ -84,6 +84,27 @@ public class RawLexBoundSyntaxAnalyzerTests
         """);
 
     [Test]
+    public Task FixRenamesNamedArgumentsForBoundConstructor() => VerifyFix.VerifyAsync("""
+        using Respire;
+        class C
+        {
+            RespireLexRange One() => new RespireLexRange(minimum: {|RESP014:"-"|}, maximum: "z");
+            RespireLexRange Reordered() => new RespireLexRange(maximum: {|RESP014:"+"|}, minimum: "a");
+            RespireLexRange Both() => new RespireLexRange(minimum: {|RESP014:"(a"|}, maximum: {|RESP014:"+"|});
+            RespireLexRange Mixed() => new RespireLexRange({|RESP014:"-"|}, maximum: "z");
+        }
+        """, """
+        using Respire;
+        class C
+        {
+            RespireLexRange One() => new RespireLexRange(Minimum: RespireLexBound.Min, Maximum: "z");
+            RespireLexRange Reordered() => new RespireLexRange(Maximum: RespireLexBound.Max, Minimum: "a");
+            RespireLexRange Both() => new RespireLexRange(Minimum: RespireLexBound.Exclusive("a"), Maximum: RespireLexBound.Max);
+            RespireLexRange Mixed() => new RespireLexRange(RespireLexBound.Min, Maximum: "z");
+        }
+        """);
+
+    [Test]
     public Task FixQualifiesBoundWithoutUsing() => VerifyFix.VerifyAsync("""
         class C
         {
