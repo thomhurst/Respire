@@ -3,6 +3,10 @@
   "Boundaries": [],
   "NonRoutes": [
     {
+      "Member": "Respire.RespireServerException.ToString():string",
+      "Reason": "Diagnostic formatting of the server error with an unknown-command version hint; no command dispatch."
+    },
+    {
       "Member": "Respire.RespireTimeoutException.ToString():string",
       "Reason": "Diagnostic formatting of captured timeout counters; no command dispatch."
     }

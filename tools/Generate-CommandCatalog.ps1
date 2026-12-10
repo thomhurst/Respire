@@ -4,7 +4,10 @@ param(
     [string] $RedisVersion = '8.12.0',
     [string] $ValkeyVersion = '9.2.0-rc1',
     [string] $OutputPath = [System.IO.Path]::GetFullPath(
-        [System.IO.Path]::Combine($PSScriptRoot, '..', 'src', 'Respire', 'RespireCommands.g.cs'))
+        [System.IO.Path]::Combine($PSScriptRoot, '..', 'src', 'Respire', 'RespireCommands.g.cs')),
+    # Version table for unknown-command errors: the first Redis and Valkey release of each core command.
+    [string] $VersionOutputPath = [System.IO.Path]::GetFullPath(
+        [System.IO.Path]::Combine($PSScriptRoot, '..', 'src', 'Respire', 'Internal', 'CommandIntroductions.g.cs'))
 )
 
 $ErrorActionPreference = 'Stop'
@@ -121,6 +124,7 @@ function Read-CoreCommands([string] $Path, [string] $Provider) {
             IsReadOnly = $definition.command_flags -contains 'READONLY' -and
                 $definition.command_flags -notcontains 'WRITE'
             HasWriteFlag = $definition.command_flags -contains 'WRITE'
+            Since = [string] $definition.since
         }
     }
 }
@@ -130,7 +134,8 @@ function Add-Commands(
     [string] $Group,
     [string] $Provider,
     [string] $Names,
-    [string] $CommandFlag) {
+    [string] $CommandFlag,
+    [string] $Since) {
     foreach ($name in $Names.Split(',', [StringSplitOptions]::RemoveEmptyEntries)) {
         $Commands.Add([pscustomobject]@{
             Name = $name.Trim()
@@ -138,6 +143,7 @@ function Add-Commands(
             Provider = $Provider
             IsReadOnly = if ($CommandFlag) { $CommandFlag -eq 'READONLY' } else { $null }
             HasWriteFlag = $CommandFlag -eq 'WRITE'
+            Since = $Since
         })
     }
 }
@@ -195,13 +201,13 @@ $commands.AddRange([object[]] @(Read-CoreCommands $ValkeyCommandPath 'Valkey'))
 Add-Commands $commands 'connection' 'Valkey' 'CLIENT MAINT_NOTIFICATIONS'
 
 # Valkey added DELEX in 9.2.0 after the pinned release candidate.
-Add-Commands $commands 'string' 'Valkey' 'DELEX'
+Add-Commands $commands 'string' 'Valkey' 'DELEX' '' '9.2.0'
 
 # Valkey 9.2.0 Path Hash commands absent from the RC1 input. Keep the RC1 raw descriptors for compatibility.
 # https://github.com/valkey-io/valkey/tree/9.2.0/src/commands
-Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHCOUNT,PHPATHEXISTS' 'READONLY'
-Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHDEL' 'WRITE'
-Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHSCAN'
+Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHCOUNT,PHPATHEXISTS' 'READONLY' '9.2.0'
+Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHDEL' 'WRITE' '9.2.0'
+Add-Commands $commands 'pathhash' 'Valkey' 'PHPATHSCAN' '' '9.2.0'
 
 # Redis 8 integrated data structures and processing engines.
 Add-Commands $commands 'bloom' 'Redis' 'BF.ADD,BF.CARD,BF.EXISTS,BF.INFO,BF.INSERT,BF.LOADCHUNK,BF.MADD,BF.MEXISTS,BF.RESERVE,BF.SCANDUMP'
@@ -408,3 +414,64 @@ $resolvedOutput = [System.IO.Path]::GetFullPath($OutputPath)
 [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($resolvedOutput)) | Out-Null
 [System.IO.File]::WriteAllText($resolvedOutput, $builder.ToString(), [System.Text.UTF8Encoding]::new($false))
 Write-Host "Generated $($merged.Count) commands at $resolvedOutput"
+
+# Core JSON metadata records the release that introduced a command; manual entries pass -Since when known.
+# Skip a command when Redis or Valkey lists it without a release, so the table never claims a server lacks it.
+function Get-Since([object[]] $Entries, [string] $Provider) {
+    $versions = @($Entries | Where-Object { $_.Provider -eq $Provider -and $_.Since } |
+        ForEach-Object { $_.Since } | Sort-Object { [version] $_ } -Unique)
+    foreach ($version in $versions) {
+        if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid $Provider since version: $version" }
+    }
+
+    if ($versions.Count -eq 0) { return 'null' }
+
+    # Valkey keeps the Redis release in `since` for commands it inherited, and no such Valkey release exists.
+    # Report those commands from Valkey's first stable release instead.
+    if ($Provider -eq 'Valkey' -and [version] $versions[0] -lt [version] $firstValkeyRelease) {
+        return '"' + $firstValkeyRelease + '"'
+    }
+
+    return '"' + $versions[0] + '"'
+}
+
+$firstValkeyRelease = '7.2.5'
+
+$introductions = $commands |
+    Group-Object Name |
+    Where-Object {
+        $entries = $_.Group
+        $coreProviders = @($entries.Provider | Where-Object { $_ -in @('Redis', 'Valkey') } | Sort-Object -Unique)
+        $coreProviders.Count -gt 0 -and -not ($coreProviders | Where-Object {
+            $provider = $_
+            -not ($entries | Where-Object { $_.Provider -eq $provider -and $_.Since })
+        })
+    } |
+    Sort-Object Name |
+    ForEach-Object {
+        '        ["{0}"] = new({1}, {2}),' -f $_.Name, (Get-Since $_.Group 'Redis'), (Get-Since $_.Group 'Valkey')
+    }
+
+$versionBuilder = [System.Text.StringBuilder]::new()
+[void] $versionBuilder.AppendLine('// <auto-generated />')
+[void] $versionBuilder.AppendLine("// Redis $RedisVersion and Valkey $ValkeyVersion core command metadata.")
+[void] $versionBuilder.AppendLine('using System.Collections.Frozen;')
+[void] $versionBuilder.AppendLine('namespace Respire.Internal;')
+[void] $versionBuilder.AppendLine()
+[void] $versionBuilder.AppendLine('internal static partial class CommandIntroductions')
+[void] $versionBuilder.AppendLine('{')
+[void] $versionBuilder.AppendLine("    internal const string RedisReference = `"$RedisVersion`";")
+[void] $versionBuilder.AppendLine("    internal const string ValkeyReference = `"$ValkeyVersion`";")
+[void] $versionBuilder.AppendLine()
+[void] $versionBuilder.AppendLine('    private static readonly FrozenDictionary<string, Introduction> Introductions = new Dictionary<string, Introduction>(StringComparer.OrdinalIgnoreCase)')
+[void] $versionBuilder.AppendLine('    {')
+foreach ($line in $introductions) {
+    [void] $versionBuilder.AppendLine($line)
+}
+[void] $versionBuilder.AppendLine('    }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);')
+[void] $versionBuilder.AppendLine('}')
+
+$resolvedVersionOutput = [System.IO.Path]::GetFullPath($VersionOutputPath)
+[System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($resolvedVersionOutput)) | Out-Null
+[System.IO.File]::WriteAllText($resolvedVersionOutput, $versionBuilder.ToString(), [System.Text.UTF8Encoding]::new($false))
+Write-Host "Generated $(@($introductions).Count) command introductions at $resolvedVersionOutput"
