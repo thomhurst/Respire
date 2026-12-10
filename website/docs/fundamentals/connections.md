@@ -677,6 +677,19 @@ catch (RespireTimeoutException error)
 
 Redis error replies throw `RespireServerException` with `Code`, `CommandName`, and `IsTransient` (true for `LOADING`, `BUSY`, `CLUSTERDOWN`, `TRYAGAIN`, `MASTERDOWN`). Use `RespireErrorCodes` in retry policies.
 
+### Unknown commands
+
+An older or managed server rejects a command it does not have with `ERR unknown command` or `ERR unknown subcommand`. Redis 6.2 and earlier reject a subcommand with `ERR Unknown subcommand or wrong number of arguments`, which they also send for a known subcommand given the wrong number of arguments. For Redis and Valkey core commands, `RespireServerException.ToString()`, which most loggers write, adds a line naming the releases that introduced the command:
+
+```text
+Respire.RespireServerException: ERR unknown command 'HSETEX', with args beginning with: 'key'
+Server support: HSETEX was introduced in Redis 8.0.0 and Valkey 9.0.0. The server may be older, or it may disable or rename the command.
+```
+
+Valkey began as a fork of Redis 7.2.4, so a command Valkey inherited from Redis is reported from Valkey 7.2.5, its first stable release.
+
+`Message` stays exactly as the server sent it, so error trackers group the failure as before. Module commands, such as `JSON.*` and `FT.*`, and commands that only KeyDB or Dragonfly provide get no support line.
+
 ### Exception endpoint context
 
 Every public Respire exception inherits `RespireException.Endpoint`, a nullable `RespireEndpoint` containing the host and port (or Unix socket address). Use this property instead of parsing an exception message. `null` means no single endpoint is known; failures covering several connection candidates do not select one candidate's endpoint. A populated endpoint does not prove that a command was submitted or executed.

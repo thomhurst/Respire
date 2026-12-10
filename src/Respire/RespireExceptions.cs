@@ -232,6 +232,28 @@ public sealed class RespireServerException : RespireException
         RespireErrorCodes.TryAgain or
         RespireErrorCodes.MasterDown;
 
+    /// <summary>
+    /// Returns the exception description. When the server rejected a command as unknown, the text adds the
+    /// Redis and Valkey releases that introduced it.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Exception.Message"/> keeps the server's reply unchanged, so error trackers group it as before.
+    /// Version details cover Redis and Valkey core commands, not module or other servers' commands.
+    /// </remarks>
+    public override string ToString()
+    {
+        var text = base.ToString();
+
+        if (Code != RespireErrorCodes.Err || Internal.CommandIntroductions.Describe(Message) is not { } support)
+        {
+            return text;
+        }
+
+        var details = Environment.NewLine + "Server support: " + support;
+        var messageStart = text.IndexOf(Message, StringComparison.Ordinal);
+        return messageStart < 0 ? text + details : text.Insert(messageStart + Message.Length, details);
+    }
+
     private static string ParseCode(string message)
     {
         var end = message.IndexOf(' ');

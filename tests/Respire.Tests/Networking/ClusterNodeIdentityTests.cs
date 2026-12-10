@@ -2718,6 +2718,11 @@ public class ClusterNodeIdentityTests
         var replaced = Topology("127.0.0.1", replacement.Port, "node-2");
         seed.ReplyOverride = (connectionId, _) => connectionId == 0 ? original : replaced;
 
+        // A real primary publishes the topology too. Once the redialled seed retires, any later
+        // discovery (including one started in the background by the original primary's
+        // disconnect) asks the replacement, which must not answer CLUSTER SLOTS with PONG.
+        replacement.ReplyOverride = (_, command) => command == "CLUSTER SLOTS" ? replaced : null;
+
         try
         {
 #pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
@@ -2736,8 +2741,9 @@ public class ClusterNodeIdentityTests
             await Assert.That(router.GetKnownSlotOwner(0)?.Port).IsEqualTo(replacement.Port);
 
             // The redialled seed stays until the replacement primary has connected, then the next
-            // discovery retires it again.
+            // discovery retires it again. Discovery after that goes to the replacement.
             await router.GetConnectionAsync(0, default, discovery: null, observation: default);
+            await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
             await router.GetMasterConnectionsAsync(default, discovery: null, observation: default);
             var keyless = await router.GetConnectionAsync(null, default, discovery: null, observation: default);
             await Assert.That(keyless.Port).IsEqualTo(replacement.Port);
