@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using Microsoft.Extensions.Logging;
 using Respire.Networking;
 using Respire.Protocol;
 using TUnit.Assertions;
@@ -79,6 +80,26 @@ public class SubscriptionKeepAliveTests
 
         await Assert.That(SubscribeConnections(server)).Count().IsEqualTo(1);
         await Assert.That(server.ReceivedConnectionIds.Distinct()).Count().IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ThrowingLoggerDoesNotStopKeepAlive()
+    {
+        // A retiring connection rejects each keep-alive PING, which is logged and retried at the
+        // next interval. A user logger that throws there must not end the keep-alive loop.
+        await using var server = new FakeRespServer("+PONG\r\n"u8.ToArray());
+        var logger = new ThrowingPingLogger();
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, logger: logger);
+        connection.StopAcceptingCommands();
+        connection.StartKeepAlive(TimeSpan.FromMilliseconds(20));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (Volatile.Read(ref logger.Failures) < 3)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await Assert.That(connection.IsConnected).IsTrue();
     }
 
     [Test]
@@ -165,4 +186,26 @@ public class SubscriptionKeepAliveTests
 
     private static byte[] Message(string channel, string payload)
         => Encoding.ASCII.GetBytes($"*3\r\n$7\r\nmessage\r\n${channel.Length}\r\n{channel}\r\n${payload.Length}\r\n{payload}\r\n");
+
+    private sealed class ThrowingPingLogger : ILogger
+    {
+        internal int Failures;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name != "SubscriptionPingFailed")
+            {
+                return;
+            }
+
+            Interlocked.Increment(ref Failures);
+
+            throw new InvalidOperationException("Logger failure.");
+        }
+    }
 }

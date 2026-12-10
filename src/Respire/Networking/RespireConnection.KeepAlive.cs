@@ -1,4 +1,5 @@
 using Respire.Commands;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire.Networking;
@@ -71,7 +72,7 @@ internal sealed partial class RespireConnection
                 {
                     // A rejected PING (for example on a retiring connection) proves nothing
                     // either way; check again at the next interval.
-                    _logger?.SubscriptionPingFailed(Host, Port, ex);
+                    _logger.TryLog((Host, Port, ex), static (logger, state) => logger.SubscriptionPingFailed(state.Host, state.Port, state.ex));
                     continue;
                 }
 
@@ -100,9 +101,10 @@ internal sealed partial class RespireConnection
                 }
                 catch (Exception ex)
                 {
-                    // A server error reply still proves the connection is alive.
+                    // The PING failed but the connection is still up, so check again at the next
+                    // interval. A server error reply completes the PING normally and never gets here.
                     _ = ObserveAbandonedPingAsync(ping);
-                    _logger?.SubscriptionPingFailed(Host, Port, ex);
+                    _logger.TryLog((Host, Port, ex), static (logger, state) => logger.SubscriptionPingFailed(state.Host, state.Port, state.ex));
                 }
             }
         }
