@@ -557,7 +557,8 @@ attempt.
 
 The `READONLY` reply that started the replacement still reaches the caller. With a
 [retry policy](../guides/command-retries.md) that selects `READONLY`, the retry waits for the
-replacement and then runs on a new socket; this applies to batches, scripts and functions too.
+replacement and then runs on a new socket; this applies to batches, transactions without `WATCH`,
+scripts and functions too.
 Without one, later commands use the new sockets.
 
 Respire logs the Warning event `ConnectionReplacedAfterReadOnly` (147) for each replacement, and
@@ -575,8 +576,8 @@ Limitations:
   at the same bounded rate.
 - A second failover that follows a replacement within the current wait is handled only once the
   wait ends; until then writes fail with `READONLY`.
-- Dedicated connections (blocking commands, transactions and uploads) are not replaced, and a
-  watched transaction is never retried. Pub/sub connections receive no `READONLY` replies.
+- Dedicated connections (blocking commands, watched transactions and uploads) are not replaced,
+  and a watched transaction is never retried. Pub/sub connections receive no `READONLY` replies.
 - Sentinel and Cluster clients use their own discovery instead: see [Redis Sentinel](#redis-sentinel)
   and [Cluster primary changes](#cluster-primary-changes).
 
