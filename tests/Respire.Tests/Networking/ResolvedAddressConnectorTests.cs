@@ -80,6 +80,22 @@ public class ResolvedAddressConnectorTests
     }
 
     [Test]
+    public async Task CancellationDuringASplitAttemptCarriesTheCallerToken()
+    {
+        using var overall = new CancellationTokenSource();
+
+        var error = await Assert.That(async () => await ResolvedAddressConnector.ConnectAddressesAsync(
+            [Silent, Healthy], 6379, TimeSpan.FromSeconds(30), async (address, token) =>
+            {
+                overall.Cancel();
+                await Task.Delay(Timeout.Infinite, token);
+                throw new InvalidOperationException("Unreachable.");
+            }, overall.Token)).Throws<OperationCanceledException>();
+
+        await Assert.That(error!.CancellationToken).IsEqualTo(overall.Token);
+    }
+
+    [Test]
     public async Task LastAddressFailureIsReportedAfterEarlierAddressesTimeOut()
     {
         using var overall = new CancellationTokenSource(TimeSpan.FromSeconds(30));

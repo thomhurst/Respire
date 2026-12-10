@@ -99,6 +99,13 @@ internal static class ResolvedAddressConnector
                 lastError = new SocketException((int)SocketError.TimedOut,
                     $"Connecting to {addresses[index]}:{port} did not complete within its {attemptTimeout.TotalMilliseconds:0} ms share of the connect timeout.");
             }
+            catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested
+                && error.CancellationToken != cancellationToken)
+            {
+                // The caller's token or the overall deadline fired during this attempt. Report it on the
+                // caller's token, which the connection uses to tell a connect timeout from a caller cancel.
+                throw new OperationCanceledException(error.Message, error, cancellationToken);
+            }
         }
 
         cancellationToken.ThrowIfCancellationRequested();
