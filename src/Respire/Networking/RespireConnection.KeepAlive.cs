@@ -59,9 +59,12 @@ internal sealed partial class RespireConnection
                 try
                 {
                     // No command deadline: canceling the waiter would detach it while its reply
-                    // still owns a FIFO position. The reply deadline below bounds the wait instead.
-                    ping = SendAsync(s_keepAlivePing, CancellationToken.None,
-                        armCommandDeadline: false, commandName: KeepAlivePingName, pinToConnection: true).AsTask();
+                    // still owns a FIFO position. The reply deadline below bounds the wait instead,
+                    // and starts only after admission: waiting for ring capacity behind a slow
+                    // reply is not a missing PING reply.
+                    var reply = await EnqueuePinnedAsync(s_keepAlivePing, CancellationToken.None,
+                        KeepAlivePingName, armCommandDeadline: false).ConfigureAwait(false);
+                    ping = reply.AsTask();
                 }
                 catch (Exception) when (!IsConnected)
                 {

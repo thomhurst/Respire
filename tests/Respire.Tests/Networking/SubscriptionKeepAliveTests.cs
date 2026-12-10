@@ -64,6 +64,46 @@ public class SubscriptionKeepAliveTests
     }
 
     [Test]
+    public async Task PingWaitingForCapacityDoesNotAbortTheConnection()
+    {
+        // With one in-flight slot, a slow SUBSCRIBE reply holds the ring for several intervals.
+        // The PING waits for admission, and its reply deadline starts only once it is sent.
+        await using var server = new FakeRespServer(2, Confirmation("subscribe", "news"));
+        server.ReplyOverride = (_, command) => command switch
+        {
+            "PING" => SubscribedPong,
+            "SUBSCRIBE slow" => Confirmation("subscribe", "slow"),
+            _ => null,
+        };
+        server.DelayCommand("SUBSCRIBE slow", 800);
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Endpoints = { new RespireEndpoint("127.0.0.1", server.Port) },
+            Connections = 1,
+            MaxInflightCommands = 1,
+            SubscriptionPingInterval = TimeSpan.FromMilliseconds(200),
+        });
+        await using var news = await client.SubscribeAsync("news");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (!server.ReceivedCommands.Contains("PING"))
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await using var slow = await client.SubscribeAsync("slow").AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var pings = server.ReceivedCommands.Count(static command => command == "PING");
+
+        while (server.ReceivedCommands.Count(static command => command == "PING") < pings + 2)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await Assert.That(server.ReceivedConnectionIds.Distinct()).Count().IsEqualTo(1);
+    }
+
+    [Test]
     public async Task ErrorReplyToPingKeepsTheConnection()
     {
         // Any reply proves the flow is alive, including a server error.
