@@ -53,8 +53,8 @@ public class ProbabilisticClientTests
 
         await Assert.That(async () => await prefixed.ExecuteAsync(RespireCommands.All.ToArray().Single(command => command.Name == "TS.MGET"), "FILTER", "sensor=1"))
             .Throws<NotSupportedException>();
-        // Core commands have layouts for routing, but only explicitly prefixable layouts may be rewritten.
-        await Assert.That(async () => await prefixed.ExecuteAsync(RespireCommands.All.ToArray().Single(command => command.Name == "GET"), "key"))
+        // Keyless key scans have a routing layout but could reach keys outside the prefix.
+        await Assert.That(async () => await prefixed.ExecuteAsync(RespireCommands.Key.BLESS_SCAN, 0))
             .Throws<NotSupportedException>();
     }
 

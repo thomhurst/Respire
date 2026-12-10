@@ -250,9 +250,10 @@ public class BinaryPrefixTests
             }
         }
 
+        // Keyless key scans could return keys outside the prefix, so catalog execution still rejects them.
         await Assert.That(async () =>
             {
-                using var result = await view.ExecuteAsync(RespireCommands.String.MGET, "key");
+                using var result = await view.ExecuteAsync(RespireCommands.Key.BLESS_SCAN, 0);
             })
             .Throws<NotSupportedException>();
     }

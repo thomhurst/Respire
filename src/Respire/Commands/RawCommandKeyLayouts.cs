@@ -57,6 +57,7 @@ internal static class RawCommandKeyLayouts
     }
 
     // Prefixable marks layouts that name every key position, so key-prefixed views may rewrite them.
+    // Keyless selectors (label queries, key scans) and MIGRATE are not prefixable.
     private readonly record struct Definition(LayoutKind Kind, bool Deferred, MutationKind Mutation, bool Prefixable = false);
 
     // Declared before Layouts: static initializers run in textual order, and CreateLayouts reads this list.
@@ -165,7 +166,8 @@ internal static class RawCommandKeyLayouts
         AddImmediate(LayoutKind.FirstTwo, "BLMOVE", "BLMOVEM", "BRPOPLPUSH");
         // Redis 8.12 sorted-set moves, bitmap ranges and key blessing. Set-member expiry is added below.
         Add(LayoutKind.First, "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET");
-        Add(LayoutKind.None, "BLESS SCAN");
+        // BLESS SCAN names no key but returns keys from every namespace, so it is not prefixable.
+        layouts.Add("BLESS SCAN", CreateDefinition("BLESS SCAN", LayoutKind.None, deferred: true));
         Add(LayoutKind.FirstTwo, "ZMOVE", "ZMOVEMEMBER");
         AddImmediate(LayoutKind.FirstTwo, "BZMOVE");
         AddImmediate(LayoutKind.AllExceptLast, "BLPOP", "BRPOP", "BZPOPMIN", "BZPOPMAX");
@@ -179,12 +181,12 @@ internal static class RawCommandKeyLayouts
         AddPrefixable(LayoutKind.First,
             "TS.GET", "TS.RANGE", "TS.REVRANGE", "TS.INFO", "TS.READ");
         AddPrefixable(LayoutKind.Counted, "TS.NRANGE", "TS.NREVRANGE");
-        AddMutation(LayoutKind.First, MutationKind.LayoutKeys, ["TS.CREATE", "TS.ALTER"], deferred: false, prefixable: true);
+        AddMutation(LayoutKind.First, MutationKind.LayoutKeys, ["TS.CREATE", "TS.ALTER"], deferred: false);
         // Sample writes can update compaction destinations absent from the argument list. Never infer them.
         AddMutation(LayoutKind.First, MutationKind.IndirectKeys,
-            ["TS.ADD", "TS.INCRBY", "TS.DECRBY", "TS.DEL"], deferred: false, prefixable: true);
+            ["TS.ADD", "TS.INCRBY", "TS.DECRBY", "TS.DEL"], deferred: false);
         AddPrefixable(LayoutKind.FirstTwo, "TS.CREATERULE", "TS.DELETERULE");
-        AddMutation(LayoutKind.Triples, MutationKind.IndirectKeys, ["TS.MADD"], deferred: false, prefixable: true);
+        AddMutation(LayoutKind.Triples, MutationKind.IndirectKeys, ["TS.MADD"], deferred: false);
         // Label-filter queries name no keys and return series from every key namespace, so they are
         // routed keylessly and are not prefixable.
         AddImmediate(LayoutKind.None, "TS.MGET", "TS.MRANGE", "TS.MREVRANGE", "TS.QUERYINDEX", "TS.QUERYLABELS");
@@ -197,14 +199,7 @@ internal static class RawCommandKeyLayouts
             "TDIGEST.CREATE", "TDIGEST.RESET", "TDIGEST.ADD", "TDIGEST.MIN", "TDIGEST.MAX", "TDIGEST.QUANTILE", "TDIGEST.CDF", "TDIGEST.RANK", "TDIGEST.REVRANK", "TDIGEST.BYRANK", "TDIGEST.BYREVRANK", "TDIGEST.TRIMMED_MEAN", "TDIGEST.INFO",
             "VADD", "VREM", "VSETATTR");
         AddMutation(LayoutKind.CountedWithDestination, MutationKind.FirstArgument,
-            ["CMS.MERGE", "TDIGEST.MERGE"], deferred: false, prefixable: true);
-        // Generated hash I/O uses catalog commands; each command names exactly one key.
-        // Preserve their existing deferred support while enabling prefix rewriting.
-        foreach (var operation in new[] { "HSET", "HDEL", "HGETALL", "HMGET" })
-        {
-            layouts[operation] = layouts[operation] with { Prefixable = true };
-        }
-
+            ["CMS.MERGE", "TDIGEST.MERGE"], deferred: false);
         // Hash-field expiry commands name exactly one key, so deferred raw queues such as the
         // StackExchange.Redis compatibility batches can route them, and key-prefixed views can rewrite them.
         foreach (var operation in HashFieldExpiryOperations)
@@ -221,19 +216,24 @@ internal static class RawCommandKeyLayouts
 
         return layouts.ToFrozenDictionary(StringComparer.Ordinal);
 
+        // Deferred layouts name every key position, and deferred raw queues already prefix them, so
+        // key-prefixed views rewrite the same keys on immediate catalog execution.
         void Add(LayoutKind kind, params string[] operations)
         {
             foreach (var operation in operations)
             {
-                layouts.Add(operation, CreateDefinition(operation, kind, deferred: true));
+                layouts.Add(operation, CreateDefinition(operation, kind, deferred: true, prefixable: true));
             }
         }
 
+        // Keyless immediate layouts are label queries, and MIGRATE can hold an empty key placeholder.
         void AddImmediate(LayoutKind kind, params string[] operations)
         {
+            var prefixable = kind is not (LayoutKind.None or LayoutKind.Migrate);
+
             foreach (var operation in operations)
             {
-                layouts.Add(operation, CreateDefinition(operation, kind, deferred: false));
+                layouts.Add(operation, CreateDefinition(operation, kind, deferred: false, prefixable));
             }
         }
 
@@ -245,11 +245,11 @@ internal static class RawCommandKeyLayouts
             }
         }
 
-        void AddMutation(LayoutKind kind, MutationKind mutation, string[] operations, bool deferred = true, bool prefixable = false)
+        void AddMutation(LayoutKind kind, MutationKind mutation, string[] operations, bool deferred = true)
         {
             foreach (var operation in operations)
             {
-                layouts.Add(operation, new(kind, deferred, mutation, prefixable));
+                layouts.Add(operation, new(kind, deferred, mutation, Prefixable: true));
             }
         }
     }
@@ -509,7 +509,9 @@ internal static class RawCommandKeyLayouts
                 return new(index + 1, remaining / 2);
             }
 
-            if (args[index].EqualsAsciiIgnoreCase("COUNT") || args[index].EqualsAsciiIgnoreCase("BLOCK"))
+            if (args[index].EqualsAsciiIgnoreCase("COUNT") || args[index].EqualsAsciiIgnoreCase("BLOCK")
+                || args[index].EqualsAsciiIgnoreCase("MAXCOUNT") || args[index].EqualsAsciiIgnoreCase("MAXSIZE")
+                || (group && args[index].EqualsAsciiIgnoreCase("CLAIM")))
             {
                 index += 2;
             }

@@ -113,7 +113,7 @@ Unknown commands and undeclared layouts, including dynamic key discovery such as
 
 ### Key prefixes
 
-- **Catalog descriptors:** a prefixed view rejects them unless the layout is prefixable (names every key position). Prefixable layouts cover RedisJSON key commands (including `JSON.MGET` and `JSON.MSET`); RedisTimeSeries single-key, compaction-rule, and `TS.MADD` commands; `BF.*`, `CF.*`, `CMS.*`, `TOPK.*`, and `TDIGEST.*`; `VADD`/`VREM`/`VSETATTR`; and `HSET`, `HDEL`, `HGETALL`, `HMGET`, `HSETEX`, and `HPEXPIRE`. Label-filter queries such as `TS.MGET` stay rejected, because they could reach keys outside the prefix.
+- **Catalog descriptors:** a prefixed view prefixes every key of a command whose layout is prefixable (names every key position), and rejects the rest. Prefixable layouts cover the key layouts listed under [Cluster key validation](#cluster-key-validation) except `MIGRATE` and `BLESS SCAN`; RedisJSON key commands (including `JSON.MGET` and `JSON.MSET`); RedisTimeSeries single-key, compaction-rule, and `TS.MADD` commands; `BF.*`, `CF.*`, `CMS.*`, `TOPK.*`, and `TDIGEST.*`; and `VADD`/`VREM`/`VSETATTR`. For scripts and functions, only the declared keys are prefixed, so the script must reach keys through `KEYS`. Label-filter queries such as `TS.MGET` and key scans such as `BLESS SCAN` stay rejected, because they could reach keys outside the prefix.
 - **Plain strings** (`ExecuteAsync("GET", ...)`): not rejected, but keys are sent unchanged unless the command is a prefixable `JSON.*`, `TS.*`, `BF.*`, `CF.*`, `CMS.*`, `TOPK.*`, or `TDIGEST.*` command.
 - **Interpolated commands:** keys are always sent unchanged.
 

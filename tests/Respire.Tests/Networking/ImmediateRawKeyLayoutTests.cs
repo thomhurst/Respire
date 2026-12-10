@@ -188,8 +188,9 @@ public class ImmediateRawKeyLayoutTests
         await Assert.That(() => batch.Execute(RespireCommands.KeyDb.KEYDB_MEXISTS, "key"))
             .Throws<NotSupportedException>();
         var prefixed = client.WithKeyPrefix("tenant:");
+        // The prefixed keys land in different slots, so local cross-slot validation sees the physical keys.
         await Assert.That(async () => await prefixed.ExecuteAsync(RespireCommands.String.MGET, "one", "two"))
-            .Throws<NotSupportedException>();
+            .Throws<RespireCrossSlotException>();
 
         var debugMemory = RawCommandKeyLayouts.ValidateClusterKeys("JSON.DEBUG", ["MEMORY", "{tag}:doc", "."]);
         await Assert.That(debugMemory.Known).IsTrue();

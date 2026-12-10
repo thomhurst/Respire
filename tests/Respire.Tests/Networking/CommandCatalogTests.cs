@@ -402,6 +402,70 @@ public class CommandCatalogTests
     }
 
     [Test]
+    public async Task EveryDeferredLayoutIsPrefixableExceptKeylessScans()
+    {
+        var unprefixable = RawCommandKeyLayouts.DeferredOperations
+            .Where(operation => !RawCommandKeyLayouts.HasPrefixableLayout(operation))
+            .ToArray();
+        await Assert.That(unprefixable).IsEquivalentTo(new[] { "BLESS SCAN" });
+    }
+
+    [Test]
+    [Arguments("SET", new[] { 0 })]
+    [Arguments("SADD", new[] { 0 })]
+    [Arguments("MGET", new[] { 0, 1 })]
+    [Arguments("MSET", new[] { 0, 2 })]
+    [Arguments("SMOVE", new[] { 0, 1 })]
+    [Arguments("BITOP", new[] { 1, 2, 3 })]
+    [Arguments("XREAD", new[] { 1, 2 })]
+    [Arguments("BLPOP", new[] { 0, 1, 2 })]
+    public async Task CoreLayoutsPrefixEveryKeyPosition(string name, int[] keys)
+    {
+        RespireValue[] arguments = name switch
+        {
+            "BITOP" => ["AND", "dest", "one", "two"],
+            "XREAD" => ["STREAMS", "one", "two", "0", "0"],
+            "BLPOP" => ["one", "two", "three", "0"],
+            "MSET" => ["one", "value", "two", "value"],
+            _ => ["one", "two"],
+        };
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout(name, arguments, out var layout)).IsTrue();
+        var positions = Enumerable.Range(0, layout.Count).Select(index => layout.Start + index * layout.Stride);
+        await Assert.That(positions).IsEquivalentTo(keys);
+    }
+
+    [Test]
+    public async Task StreamReadLayoutsSkipEveryTypedOption()
+    {
+        RespireValue[] read = ["COUNT", 5, "MAXCOUNT", 10, "MAXSIZE", 4096, "BLOCK", 0, "STREAMS", "one", "two", "0", "0"];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout("XREAD", read, out var readLayout)).IsTrue();
+        await Assert.That((readLayout.Start, readLayout.Count)).IsEqualTo((9, 2));
+
+        RespireValue[] groupRead =
+        [
+            "GROUP", "group", "consumer", "COUNT", 5, "MAXCOUNT", 10, "MAXSIZE", 4096, "BLOCK", 0, "CLAIM", 1000,
+            "NOACK", "STREAMS", "one", ">",
+        ];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout("XREADGROUP", groupRead, out var groupLayout))
+            .IsTrue();
+        await Assert.That((groupLayout.Start, groupLayout.Count)).IsEqualTo((15, 1));
+    }
+
+    [Test]
+    public async Task StreamReadLayoutRejectsGroupOnlyOptionsWithoutGroup()
+        => await Assert.That(() => RawCommandKeyLayouts.TryGetPrefixableLayout(
+                "XREAD", ["CLAIM", 1000, "STREAMS", "one", "0"], out _))
+            .Throws<ArgumentException>();
+
+    [Test]
+    [Arguments("BLESS SCAN")]
+    [Arguments("MIGRATE")]
+    [Arguments("TS.MGET")]
+    [Arguments("TS.QUERYINDEX")]
+    public async Task KeylessSelectorsAndMigrateAreNotPrefixable(string name)
+        => await Assert.That(RawCommandKeyLayouts.HasPrefixableLayout(name)).IsFalse();
+
+    [Test]
     public async Task CompatibleServerExtensionsHaveExactNamesAndProvenance()
     {
         var commands = RespireCommands.All.ToArray();
@@ -718,19 +782,45 @@ public class CommandCatalogTests
     }
 
     [Test]
-    public async Task CatalogCommands_OnKeyPrefixedViews_AreRejectedBeforeSending()
+    public async Task CatalogCommands_OnKeyPrefixedViews_PrefixKnownKeys()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply, FakeRespServer.OkReply, FakeRespServer.OkReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var tenant = client.WithKeyPrefix("tenant:42:");
+
+        using (await tenant.ExecuteAsync(RespireCommands.String.MSET, "one", "1", "two", "2"))
+        {
+        }
+
+        using (await tenant.ExecuteAsync(RespireCommands.Set.SMOVE, "source", "target", "member"))
+        {
+        }
+
+        // Subcommand-normalized descriptors use the subcommand's layout.
+        using (await tenant.ExecuteAsync(RespireCommand.Create("XGROUP"), "DESTROY", "stream", "group"))
+        {
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo([
+            "MSET tenant:42:one 1 tenant:42:two 2",
+            "SMOVE tenant:42:source tenant:42:target member",
+            "XGROUP DESTROY tenant:42:stream group",
+        ], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task CatalogCommands_OnKeyPrefixedViews_RejectUnknownKeyPositionsBeforeSending()
     {
         await using var server = new FakeRespServer();
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         var tenant = client.WithKeyPrefix("tenant:42:");
 
-        await Assert.That(async () => await tenant.ExecuteAsync(RespireCommands.String.GET, "settings"))
+        await Assert.That(async () => await tenant.ExecuteAsync(RespireCommands.Key.BLESS_SCAN, 0))
             .Throws<NotSupportedException>();
         // Subcommand-normalized descriptors report the rejection through the returned task.
-        var pending = tenant.ExecuteAsync(RespireCommand.Create("XGROUP"), "DESTROY", "stream", "group");
+        var pending = tenant.ExecuteAsync(RespireCommand.Create("BLESS"), "SCAN", 0);
         await Assert.That(async () => await pending).Throws<NotSupportedException>();
-        var pendingFireAndForget = tenant.ExecuteFireAndForgetAsync(
-            RespireCommand.Create("XGROUP"), "DESTROY", "stream", "group");
+        var pendingFireAndForget = tenant.ExecuteFireAndForgetAsync(RespireCommand.Create("BLESS"), "SCAN", 0);
         await Assert.That(async () => await pendingFireAndForget).Throws<NotSupportedException>();
         await Assert.That(server.ReceivedCommands).IsEmpty();
     }
