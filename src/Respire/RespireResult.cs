@@ -116,8 +116,9 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
     }
 
     /// <summary>
-    /// The reply as text, or an empty string for aggregates and error elements. For parsers that
-    /// keep structured or error values separately and only need text for scalar fields.
+    /// The reply as text, or an empty string for aggregates and error elements. Only the RediSearch
+    /// reply parsers use this: they keep aggregate and error field values in structured form and
+    /// need lenient text for scalar fields. Every other caller uses <see cref="AsString"/>, which throws.
     /// </summary>
     internal string AsStringOrEmpty() => Value.AsString();
 

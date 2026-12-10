@@ -247,6 +247,51 @@ public class RespireResultTests
     }
 
     [Test]
+    [Arguments("=10\r\ntxt:-12345\r\n", -12345L)]
+    [Arguments("=23\r\ntxt:9223372036854775807\r\n", long.MaxValue)]
+    [Arguments("(42\r\n", 42L)]
+    [Arguments("(-9223372036854775808\r\n", long.MinValue)]
+    public async Task AsInteger_ParsesVerbatimAndBigNumberText(string wire, long expected)
+    {
+        using var result = new RespireResult(ParseReply(wire));
+
+        await Assert.That(result.AsInteger()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("=23\r\ntxt:9223372036854775808\r\n")]
+    [Arguments("=9\r\ntxt:forty\r\n")]
+    [Arguments("(9223372036854775808\r\n")]
+    [Arguments("(-9223372036854775809\r\n")]
+    public async Task AsInteger_ThrowsForOverflowingOrNonIntegerVerbatimAndBigNumberText(string wire)
+    {
+        using var result = new RespireResult(ParseReply(wire));
+
+        await Assert.That(() => result.AsInteger()).ThrowsExactly<InvalidCastException>();
+        await Assert.That(() => result.AsBoolean()).ThrowsExactly<InvalidCastException>();
+    }
+
+    [Test]
+    [Arguments("=5\r\ntxt:1\r\n", true)]
+    [Arguments("=5\r\ntxt:0\r\n", false)]
+    [Arguments("(1\r\n", true)]
+    [Arguments("(0\r\n", false)]
+    public async Task AsBoolean_ReadsVerbatimAndBigNumberIntegerText(string wire, bool expected)
+    {
+        using var result = new RespireResult(ParseReply(wire));
+
+        await Assert.That(result.AsBoolean()).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task AsInteger_AcceptsALeadingPlusSign()
+    {
+        using var result = new RespireResult(RespValue.BulkString("+5"));
+
+        await Assert.That(result.AsInteger()).IsEqualTo(5L);
+    }
+
+    [Test]
     [Arguments("")]
     [Arguments("4.5")]
     [Arguments("42 ")]
@@ -322,6 +367,19 @@ public class RespireResultTests
         await Assert.That(() => array.AsString()).ThrowsExactly<InvalidCastException>();
         await Assert.That(() => nested[0].AsString()).ThrowsExactly<InvalidCastException>();
         await Assert.That(nested[0].ErrorMessage).IsEqualTo("ERR nested");
+    }
+
+    private static RespValue ParseReply(string wire)
+    {
+        var position = 0;
+        var status = RespParser.TryParseValue(System.Text.Encoding.UTF8.GetBytes(wire), ref position, out var reply);
+
+        if (status != RespParseStatus.Done)
+        {
+            throw new InvalidOperationException($"Could not parse the test reply: {status}.");
+        }
+
+        return reply;
     }
 
     private sealed record Payload(string Value);
