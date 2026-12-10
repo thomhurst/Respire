@@ -244,12 +244,29 @@ internal sealed partial class RespireConnectionMultiplexer
         // already accepted its frame or is rerouted by the existing retired-socket path.
         var drain = original.RetireAsync();
         ObservePublishedConnection(slot, replacement);
-        // Fence cache fills that overlapped publication, as with maintenance handoffs.
-        _options.CredentialCacheRetirementFence?.Invoke();
+
+        // The replacement is already published, so a cache fence or metrics observer failure
+        // cannot roll it back and must not turn the worker's result into a failure.
+        try
+        {
+            // Fence cache fills that overlapped publication, as with maintenance handoffs.
+            _options.CredentialCacheRetirementFence?.Invoke();
+        }
+        catch (Exception error)
+        {
+            _logger?.ContinuityFlushObserverFailed(error);
+        }
 
         if (cacheEvictions is { } removed)
         {
-            ClientSideCacheCoordinator.PublishContinuityFlushMetrics(removed);
+            try
+            {
+                ClientSideCacheCoordinator.PublishContinuityFlushMetrics(removed);
+            }
+            catch (Exception error)
+            {
+                _logger?.ContinuityFlushObserverFailed(error);
+            }
         }
 
         return drain;

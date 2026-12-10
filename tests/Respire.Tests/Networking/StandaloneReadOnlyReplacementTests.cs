@@ -165,6 +165,36 @@ public class StandaloneReadOnlyReplacementTests
     }
 
     [Test]
+    public async Task ThrowingCacheObserverDoesNotStopTheReplacementOfEverySocket()
+    {
+        await using var server = FailoverServer(promotedRole: "master", demotedConnections: 3);
+        var fences = 0;
+        await using var multiplexer = await RespireConnectionMultiplexer.CreateAsync(
+            "127.0.0.1", server.Port, connectionCount: 3, options: new RespireConnectionOptions
+            {
+                Protocol = RespireProtocol.Resp2,
+                ReplaceOnReadOnlyReply = true,
+                ConnectionLifetimeTimeProvider = new ManualClock(),
+                CredentialCacheRetirementFence = () =>
+                {
+                    Interlocked.Increment(ref fences);
+                    throw new InvalidOperationException("cache observer");
+                },
+            });
+        var originals = AcceptingConnections(multiplexer);
+        await Assert.That(originals.Count).IsEqualTo(3);
+
+        await WriteRejectedAsync(originals.First());
+        await multiplexer.ReadOnlyReplacement!.WaitAsync(Limit);
+
+        // Each slot's cache fence throws after that slot is published; every slot still moves.
+        var current = AcceptingConnections(multiplexer);
+        await Assert.That(current.Count).IsEqualTo(3);
+        await Assert.That(current.Overlaps(originals)).IsFalse();
+        await Assert.That(Volatile.Read(ref fences)).IsEqualTo(3);
+    }
+
+    [Test]
     public async Task ConcurrentReadOnlyRepliesShareOneAttemptAndOneBackoff()
     {
         var clock = new ManualClock();
