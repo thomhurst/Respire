@@ -53,7 +53,7 @@ internal sealed partial class RespireConnection
                     return;
                 }
 
-                Task<RespValue>? ping = null;
+                Task<RespValue> ping;
 
                 try
                 {
@@ -61,22 +61,36 @@ internal sealed partial class RespireConnection
                     // still owns a FIFO position. The reply deadline below bounds the wait instead.
                     ping = SendAsync(s_keepAlivePing, CancellationToken.None,
                         armCommandDeadline: false, commandName: KeepAlivePingName, pinToConnection: true).AsTask();
+                }
+                catch (Exception) when (!IsConnected)
+                {
+                    // The connection failed for another reason; its owner already recovers.
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // A rejected PING (for example on a retiring connection) proves nothing
+                    // either way; check again at the next interval.
+                    _logger?.SubscriptionPingFailed(Host, Port, ex);
+                    continue;
+                }
+
+                try
+                {
                     using var reply = await ping.WaitAsync(interval, stop).ConfigureAwait(false);
                 }
-                catch (TimeoutException)
+                catch (TimeoutException) when (!ping.IsCompleted)
                 {
-                    _ = ObserveAbandonedPingAsync(ping!);
+                    // Only the reply deadline leaves the PING incomplete; a PING that itself
+                    // faulted with a timeout is handled below like any other failed send.
+                    _ = ObserveAbandonedPingAsync(ping);
                     Abort(new RespireConnectionException(
                         $"Connection to {Host}:{Port} received no PING reply within {interval}."));
                     return;
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
-                    if (ping is not null)
-                    {
-                        _ = ObserveAbandonedPingAsync(ping);
-                    }
-
+                    _ = ObserveAbandonedPingAsync(ping);
                     return;
                 }
                 catch (Exception) when (!IsConnected)
@@ -84,10 +98,11 @@ internal sealed partial class RespireConnection
                     // The connection failed for another reason; its owner already recovers.
                     return;
                 }
-                catch (Exception)
+                catch (Exception ex)
                 {
-                    // A rejected PING (for example on a retiring connection) proves nothing
-                    // either way; check again at the next interval.
+                    // A server error reply still proves the connection is alive.
+                    _ = ObserveAbandonedPingAsync(ping);
+                    _logger?.SubscriptionPingFailed(Host, Port, ex);
                 }
             }
         }

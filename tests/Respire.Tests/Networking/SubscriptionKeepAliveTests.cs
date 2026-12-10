@@ -63,6 +63,25 @@ public class SubscriptionKeepAliveTests
     }
 
     [Test]
+    public async Task ErrorReplyToPingKeepsTheConnection()
+    {
+        // Any reply proves the flow is alive, including a server error.
+        await using var server = new FakeRespServer(2, Confirmation("subscribe", "news"));
+        server.ReplyOverride = (_, command) => command == "PING" ? "-ERR ping not allowed\r\n"u8.ToArray() : null;
+        await using var client = CreateClient(server.Port, TimeSpan.FromMilliseconds(50));
+        await using var subscription = await client.SubscribeAsync("news");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (server.ReceivedCommands.Count(static command => command == "PING") < 5)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        await Assert.That(SubscribeConnections(server)).Count().IsEqualTo(1);
+        await Assert.That(server.ReceivedConnectionIds.Distinct()).Count().IsEqualTo(1);
+    }
+
+    [Test]
     public async Task NullIntervalSendsNoPing()
     {
         await using var server = new FakeRespServer(Confirmation("subscribe", "news"));
