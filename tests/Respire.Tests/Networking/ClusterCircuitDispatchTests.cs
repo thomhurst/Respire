@@ -731,6 +731,51 @@ public class ClusterCircuitDispatchTests
     }
 
     [Test]
+    public async Task PubSubEndpointSkipsOpenPrimaryWhileOtherPrimaryWorks()
+    {
+        await using var healthy = new FakeRespServer(FakeRespServer.PongReply);
+        await using var open = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(TwoPrimarySlots(healthy, open));
+#pragma warning disable RESP010 // Test-owned client isolates endpoint circuit history and pub/sub endpoint selection for this scenario.
+        await using var client = await RespireClient.ConnectAsync(Options(seed));
+#pragma warning restore RESP010
+        Open(client, open);
+
+        // The selection starts at a random primary; 32 draws never starting at the open
+        // primary has probability 2^-32, so the rejection path is exercised.
+        for (var attempt = 0; attempt < 32; attempt++)
+        {
+            var endpoint = await client.Core.Cluster!.GetPubSubEndpointAsync(CancellationToken.None);
+            await Assert.That(endpoint).IsEqualTo(Endpoint(healthy));
+        }
+
+        await Assert.That(open.ReceivedCommands.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task PubSubEndpointReportsOpenCircuitWhenEveryPrimaryIsOpen()
+    {
+        await using var first = new FakeRespServer(FakeRespServer.PongReply);
+        await using var second = new FakeRespServer(FakeRespServer.PongReply);
+        await using var seed = new FakeRespServer(TwoPrimarySlots(first, second));
+#pragma warning disable RESP010 // Test-owned client isolates endpoint circuit history and pub/sub endpoint selection for this scenario.
+        await using var client = await RespireClient.ConnectAsync(Options(seed));
+#pragma warning restore RESP010
+        Open(client, first);
+        Open(client, second);
+
+        var error = await Failure(async () => await client.Core.Cluster!.GetPubSubEndpointAsync(CancellationToken.None));
+
+        await Assert.That(error).IsTypeOf<RespireCircuitOpenException>();
+        await Assert.That(first.ReceivedCommands.Count + second.ReceivedCommands.Count).IsEqualTo(0);
+    }
+
+    private static byte[] TwoPrimarySlots(FakeRespServer first, FakeRespServer second) => Encoding.ASCII.GetBytes(
+        $"*2\r\n" +
+        $"*3\r\n:0\r\n:8191\r\n*2\r\n$9\r\n127.0.0.1\r\n:{first.Port}\r\n" +
+        $"*3\r\n:8192\r\n:16383\r\n*2\r\n$9\r\n127.0.0.1\r\n:{second.Port}\r\n");
+
+    [Test]
     public async Task LiveClusterNodesKeepOpenHistoryBeyondStandaloneIdleLimit()
     {
 #pragma warning disable RESP010 // Test-owned client isolates endpoint circuit history and dispatch admission for this scenario.

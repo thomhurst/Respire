@@ -2077,6 +2077,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
             // and wrap around so subscriber delivery load spreads across the cluster.
             var masters = RoutingSnapshot.Masters;
             var start = masters.Length > 1 ? Random.Shared.Next(masters.Length) : 0;
+            RespireCircuitOpenException? circuitRejection = null;
 
             for (var offset = 0; offset < masters.Length; offset++)
             {
@@ -2091,7 +2092,21 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                 {
                     discovery?.FailedNode(master, error);
                 }
+                catch (RespireCircuitOpenException rejection) when (!cancellationToken.IsCancellationRequested
+                    && discovery?.Exhaustion is null && Volatile.Read(ref _disposed) == 0)
+                {
+                    // The random start can land on a primary whose circuit is open. Try the
+                    // remaining primaries instead of failing while a healthy one is available.
+                    circuitRejection ??= rejection;
+                }
             }
+
+            // The seed fallback may dial the rejected primary, so report the open circuit instead.
+            if (circuitRejection is not null)
+            {
+                ExceptionDispatchInfo.Throw(circuitRejection);
+            }
+
             // Pub/sub endpoint selection has no logical command owner.
             await EnsureConnectedAsync(cancellationToken, discovery, observation: default).ConfigureAwait(false);
             var endpoint = SeedEndpoint;

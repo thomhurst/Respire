@@ -825,7 +825,9 @@ public class ClusterShardedPubSubTests
 
             await using var regular = await hub.SubscribeAsync(RespireSubscriptionKind.Channel, ["ordinary"], new(), CancellationToken.None)
                 .AsTask().WaitAsync(Deadline);
-            await Assert.That(cluster.First.ReceivedCommands.Contains("SUBSCRIBE ordinary")).IsTrue();
+            // Ordinary pub/sub starts at a random primary, so either node may serve it.
+            await Assert.That(cluster.First.ReceivedCommands.Contains("SUBSCRIBE ordinary")
+                || cluster.Second.ReceivedCommands.Contains("SUBSCRIBE ordinary")).IsTrue();
         }
         finally
         {
