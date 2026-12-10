@@ -273,10 +273,7 @@ public partial class JobQueueIntegrationTests
         var info = await admin.Server.InfoAsync("server");
         var line = info.Split('\n').Single(value => value.StartsWith("redis_version:"));
 
-        if (Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]) < new Version(8, 2))
-        {
-            return;
-        }
+        Skip.When(Version.Parse(line["redis_version:".Length..].Trim().Split('-')[0]) < new Version(8, 2), "XACKDEL requires Redis 8.2 or later.");
 
         var queue = Queue(admin);
         await queue.EnqueueFlowAsync("flow", new("parent", "parent") { Children = [new("leaf", "leaf")] });

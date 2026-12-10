@@ -24,7 +24,14 @@ public class GetStringDirectPathTests
     [Arguments(true)]
     public async Task GetStringAsync_UsesStringPendingSourceWhenCacheIsOff(bool viaFacet)
     {
-        Skip.When(RespireTelemetry.IsEnabled, "A telemetry listener disables the uninstrumented fast path.");
+        // With TUnit's HTML reporter disabled, as in CI, no listener should remain. A listener
+        // leaked by another test must fail here rather than silently skip the fast-path check.
+        if (string.Equals(Environment.GetEnvironmentVariable("TUNIT_DISABLE_HTML_REPORTER"), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            await Assert.That(RespireTelemetry.IsEnabled).IsFalse();
+        }
+
+        Skip.When(RespireTelemetry.IsEnabled, "TUnit's HTML reporter attaches a telemetry listener; set TUNIT_DISABLE_HTML_REPORTER=true.");
         await using var server = new FakeRespServer { SuppressReply = command => command.StartsWith("GET", StringComparison.Ordinal) };
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         var connection = client.Core.Multiplexer.GetConnection();

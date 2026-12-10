@@ -113,15 +113,9 @@ public class MultipathTcpTests
     [Arguments(AddressFamily.InterNetworkV6)]
     public async Task LinuxSocketUsesNativeProtocolOrDocumentedFallback(AddressFamily family)
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
+        Skip.When(!OperatingSystem.IsLinux(), "Native Multipath TCP sockets exist only on Linux.");
 
-        if (family == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6)
-        {
-            return;
-        }
+        Skip.When(family == AddressFamily.InterNetworkV6 && !Socket.OSSupportsIPv6, "IPv6 is unavailable on this machine.");
 
         var logger = new CaptureLogger();
         using var socket = MultipathTcpSocket.CreateLinux(family, logger);
@@ -136,10 +130,7 @@ public class MultipathTcpTests
     [Test]
     public async Task LinuxRetriesNextAddressWithFreshNativeSocket()
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
+        Skip.When(!OperatingSystem.IsLinux(), "Native Multipath TCP sockets exist only on Linux.");
 
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -165,10 +156,7 @@ public class MultipathTcpTests
     [Test]
     public async Task UnixSocketTakesPrecedence()
     {
-        if (!Socket.OSSupportsUnixDomainSockets)
-        {
-            return;
-        }
+        Skip.When(!Socket.OSSupportsUnixDomainSockets, "Unix domain sockets are unavailable on this machine.");
 
         var logger = new CaptureLogger();
         var path = Path.Combine(Path.GetTempPath(), $"mptcp-{Guid.NewGuid():N}.sock");
