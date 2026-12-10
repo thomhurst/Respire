@@ -633,14 +633,15 @@ public class DependencyInjectionOptionsTests
     }
 
     [Test]
-    [Arguments(null, 60_000)]
-    [Arguments("", null)]
-    [Arguments("00:00:07", 7_000)]
-    public async Task Configuration_IdleReadWatchdogFollowsConfiguredCommandTimeoutUnlessSet(string? watchdog, int? expected)
+    [Arguments(false, null, 60_000)]
+    [Arguments(true, null, null)]
+    [Arguments(true, "", null)]
+    [Arguments(true, "00:00:07", 7_000)]
+    public async Task Configuration_IdleReadWatchdogFollowsConfiguredCommandTimeoutUnlessSet(bool present, string? watchdog, int? expected)
     {
         var values = new Dictionary<string, string?> { ["CommandTimeout"] = "00:00:20" };
 
-        if (watchdog is not null)
+        if (present)
         {
             values["ConnectionIdleReadTimeout"] = watchdog;
         }

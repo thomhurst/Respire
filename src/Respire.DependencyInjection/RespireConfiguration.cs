@@ -16,7 +16,8 @@ internal static class RespireConfiguration
         var applied = ApplyValues(section, options);
 
         // Assign only a present key, so an unset timeout keeps following the configured CommandTimeout.
-        return section["ConnectionIdleReadTimeout"] is null
+        // A key that is present with a null or empty value disables the watchdog.
+        return GetConfiguredChild(section, "ConnectionIdleReadTimeout") is null
             ? applied
             : applied with { ConnectionIdleReadTimeout = OptionalTimeSpan(section, "ConnectionIdleReadTimeout", fallback: null) };
     }
