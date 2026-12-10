@@ -2072,8 +2072,16 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
         try
         {
-            foreach (var master in RoutingSnapshot.Masters)
+            // Masters is in slot order, so always starting at index 0 would put every
+            // client's pub/sub connection on the slot-0 primary. Start at a random primary
+            // and wrap around so subscriber delivery load spreads across the cluster.
+            var masters = RoutingSnapshot.Masters;
+            var start = masters.Length > 1 ? Random.Shared.Next(masters.Length) : 0;
+
+            for (var offset = 0; offset < masters.Length; offset++)
             {
+                var master = masters[(start + offset) % masters.Length];
+
                 try
                 {
                     await EnsureRouteNodeConnectedAsync(master, cancellationToken, discovery).ConfigureAwait(false);
