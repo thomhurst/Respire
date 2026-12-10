@@ -8,8 +8,7 @@ grep -Fq 'REQUEST_PR_NUMBER: ${{ github.event.pull_request.number || (github.eve
 grep -Fq 'REQUEST_PR_AUTHOR: ${{ github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login) ||' "$workflow"
 grep -Fq 'run: bash .github/scripts/claude-request-permission.sh' "$workflow"
 review_workflow="$script_dir/../workflows/claude-code-review.yml"
-grep -Fq "github.event.pull_request.user.login != 'dependabot[bot]'" "$review_workflow"
-grep -Fq "github.event.pull_request.user.login != 'renovate[bot]'" "$review_workflow"
+grep -Fq 'if [ "$author" = "dependabot[bot]" ] || [ "$author" = "renovate[bot]" ]; then' "$review_workflow"
 ! grep -Fq 'startsWith(github.event.pull_request.head.ref' "$review_workflow"
 test_dir=$(mktemp -d)
 trap 'rm -f "$test_dir/gh" "$test_dir/output" "$test_dir/queries"; rmdir "$test_dir"' EXIT
