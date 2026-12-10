@@ -206,6 +206,8 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
 
         var cursor = "0";
         var affinity = new ReadAffinity();
+        // BLESS SCAN is primary-only, so a replica read policy must not move it.
+        var primaryView = client.PrimaryReadView;
 
         do
         {
@@ -215,9 +217,9 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
                 CollectionScan.CheckCancellation(cancellationToken);
             }
 
-            (string Cursor, string[] Page, int Count) result = await client.ConvertCursorPageAsync(
+            (string Cursor, string[] Page, int Count) result = await primaryView.ConvertCursorPageAsync(
                 "BLESS SCAN",
-                new CmdN(RespireCommands.Key.BLESS_SCAN.Verb, ScanProtectedArguments(cursor, token, countHint)),
+                new ScanProtectedPageCommand(ScanProtectedArguments(cursor, token, countHint)),
                 affinity,
                 cancellationToken,
                 prefix,
@@ -295,5 +297,39 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
         }
 
         return protection;
+    }
+
+    /// <summary>
+    /// One standalone BLESS SCAN page. Its cursor (argument 0) is server-issued, so a continuation is never
+    /// retried or rerouted to another server, such as a primary promoted by failover. The catalog cannot mark
+    /// the command as a cursor read, because that would also make it eligible for replica reads.
+    /// </summary>
+    internal readonly struct ScanProtectedPageCommand(RespireValue[] arguments) : IRespCommand
+    {
+        private readonly CmdN _command = new(RespireCommands.Key.BLESS_SCAN.Verb, arguments);
+
+        public ReadCommandKind ReadKind => ReadCommandKind.CursorRead;
+
+        public int CursorArgumentIndex => 0;
+
+        public RespireCommandRetryCategory RetryCategory => _command.RetryCategory;
+
+        public int GetWriteSizeHint() => _command.GetWriteSizeHint();
+
+        public ClientCacheCommandMetadata GetClientCacheMetadata(string operation)
+            => _command.GetClientCacheMetadata(operation);
+
+        public RespireCacheMutation GetCacheMutation(string operation) => _command.GetCacheMutation(operation);
+
+        public bool TryGetArgument(int index, out RespireValue value) => _command.TryGetArgument(index, out value);
+
+        public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)
+            => _command.TryGetClientCacheKey(operation, out key);
+
+        public bool TryGetPrimaryKey(out RespireValue key) => _command.TryGetPrimaryKey(out key);
+
+        public bool TryGetClusterSlot(out int slot) => _command.TryGetClusterSlot(out slot);
+
+        public void Write(ref RespWriter writer) => _command.Write(ref writer);
     }
 }

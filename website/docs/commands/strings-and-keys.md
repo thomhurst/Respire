@@ -561,7 +561,7 @@ bool removed = await protection.UnprotectAsync("session:42");
 - `ScanProtectedAsync` handles the cursor. Like `ScanAsync`, a key can appear more than once, and keys protected or unprotected during the scan may or may not appear. A null `countHint` uses the server's default. A key-prefixed view returns only keys under its prefix, with the prefix removed.
 - In a Cluster, `ScanProtectedAsync` scans each slot-owning primary in turn. A key that moves to another primary during the scan can be missed or repeated.
 - Batches and transactions expose `Protect`, `Unprotect` and `GetProtection` through `IRespireBatchKeyProtectionCommands` on their `Keys` facet. There is no batch form of the scan.
-- [Command retries](../guides/command-retries.md) treat `BLESS GET` and `BLESS SCAN` as `ReadOnly`. `BLESS SET` and `BLESS CLEAR` are `WriteAccumulating`, so they retry only when `MaxCommandRetryCategory` allows that category: a repeated call reports `false` after the first call changed the flag.
+- [Command retries](../guides/command-retries.md) treat `BLESS GET` and `BLESS SCAN` as `ReadOnly`. Only the first page of `ScanProtectedAsync` is retried: a later page carries a cursor that only the server that issued it understands, so after a failover or a transient error the scan throws and you start it again. `BLESS SET` and `BLESS CLEAR` are `WriteAccumulating`, so they retry only when `MaxCommandRetryCategory` allows that category: a repeated call reports `false` after the first call changed the flag.
 - Servers without `BLESS`, including Redis before 8.12 and Valkey, return an unknown-command error.
 
 ## Resumable Cluster scans
