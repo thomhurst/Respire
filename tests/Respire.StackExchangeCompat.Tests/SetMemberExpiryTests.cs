@@ -169,4 +169,29 @@ public class SetMemberExpiryTests(SetMemberExpiryRedis redis)
         Assert.Equal(new long[] { -1L, -2L }, await times);
         Assert.InRange((await expected.SetMemberGetTimeToLiveAsync("set", ["b"]))[0], 290_000, 300_000);
     }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task SetMemberExpiryCommandsApplyTheKeyPrefix(int protocol)
+    {
+        await using var connection = RespireConnectionMultiplexer.Create(Options(protocol) with { KeyPrefix = "tenant:" });
+        using var control = await ConnectionMultiplexer.ConnectAsync(redis.IsolatedStackExchangeConnectionString);
+        var database = connection.GetDatabase();
+        var expected = control.GetDatabase();
+
+        Assert.True(await database.SetAddAsync("set", ["a", "b"], TimeSpan.FromMinutes(1)));
+        Assert.True(database.SetAdd("set", "c", Expiration.KeepTtl));
+        Assert.True(await expected.SetContainsAsync("tenant:set", "a"));
+        Assert.False(await expected.KeyExistsAsync("set"));
+
+        Assert.Equal([ExpireResult.Success], database.SetMemberExpire("set", ["c"], TimeSpan.FromMinutes(2)));
+        Assert.Equal([ExpireResult.Success],
+            await database.SetMemberExpireAsync("set", ["b"], DateTime.UtcNow.AddMinutes(5)));
+        Assert.Equal([PersistResult.Success], await database.SetMemberPersistAsync("set", ["a"]));
+        Assert.Equal(await expected.SetMemberGetTimeToLiveAsync("tenant:set", ["a"]),
+            await database.SetMemberGetTimeToLiveAsync("set", ["a"]));
+        Assert.Equal(await expected.SetMemberGetExpireDateTimeAsync("tenant:set", ["b", "c"]),
+            database.SetMemberGetExpireDateTime("set", ["b", "c"]));
+    }
 }

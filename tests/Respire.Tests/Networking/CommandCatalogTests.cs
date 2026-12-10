@@ -380,6 +380,27 @@ public class CommandCatalogTests
     }
 
     [Test]
+    [Arguments("SADDEX")]
+    [Arguments("SEXPIRE")]
+    [Arguments("SPEXPIRE")]
+    [Arguments("SEXPIREAT")]
+    [Arguments("SPEXPIREAT")]
+    [Arguments("SPERSIST")]
+    [Arguments("STTL")]
+    [Arguments("SPTTL")]
+    [Arguments("SEXPIRETIME")]
+    [Arguments("SPEXPIRETIME")]
+    public async Task SetMemberExpiryLayoutsDeferAndPrefixOnlyTheSetKey(string name)
+    {
+        RespireValue[] arguments = ["{key}:set", "10", "MEMBERS", "1", "{member}:name"];
+        await Assert.That(RawCommandKeyLayouts.TryGetPrefixableLayout(name, arguments, out var layout)).IsTrue();
+        await Assert.That(layout.Start).IsEqualTo(0);
+        await Assert.That(layout.Count).IsEqualTo(1);
+        await Assert.That(layout.Extra).IsLessThan(0);
+        await Assert.That(RawCommandKeyLayouts.DeferredOperations.Contains(name)).IsTrue();
+    }
+
+    [Test]
     public async Task CompatibleServerExtensionsHaveExactNamesAndProvenance()
     {
         var commands = RespireCommands.All.ToArray();

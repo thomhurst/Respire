@@ -66,6 +66,13 @@ internal static class RawCommandKeyLayouts
         "HPEXPIRETIME", "HGETDEL", "HGETEX", "HSETEX",
     ];
 
+    // Redis 8.12 set-member expiry commands name exactly one key, the set, before their options.
+    internal static readonly string[] SetMemberExpiryOperations =
+    [
+        "SADDEX", "SEXPIRE", "SPEXPIRE", "SEXPIREAT", "SPEXPIREAT", "SPERSIST", "STTL", "SPTTL",
+        "SEXPIRETIME", "SPEXPIRETIME",
+    ];
+
     private static readonly FrozenDictionary<string, Definition> Layouts = CreateLayouts();
 
     // Test-only enumeration keeps COMMAND GETKEYS coverage aligned with the full deferred allowlist.
@@ -156,10 +163,8 @@ internal static class RawCommandKeyLayouts
         AddPrefixable(LayoutKind.None, "JSON.DEBUG HELP");
         // LMOVEM/BLMOVEM are Redis 8.10 commands, with source and destination in the first two positions.
         AddImmediate(LayoutKind.FirstTwo, "BLMOVE", "BLMOVEM", "BRPOPLPUSH");
-        // Redis 8.12 set-member expiry, sorted-set moves, bitmap ranges and key blessing.
-        Add(LayoutKind.First,
-            "SADDEX", "SEXPIRE", "SPEXPIRE", "SEXPIREAT", "SPEXPIREAT", "SPERSIST", "STTL", "SPTTL",
-            "SEXPIRETIME", "SPEXPIRETIME", "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET");
+        // Redis 8.12 sorted-set moves, bitmap ranges and key blessing. Set-member expiry is added below.
+        Add(LayoutKind.First, "BITRANGEINTARRAY", "BLESS SET", "BLESS CLEAR", "BLESS GET");
         Add(LayoutKind.None, "BLESS SCAN");
         Add(LayoutKind.FirstTwo, "ZMOVE", "ZMOVEMEMBER");
         AddImmediate(LayoutKind.FirstTwo, "BZMOVE");
@@ -203,6 +208,13 @@ internal static class RawCommandKeyLayouts
         // Hash-field expiry commands name exactly one key, so deferred raw queues such as the
         // StackExchange.Redis compatibility batches can route them, and key-prefixed views can rewrite them.
         foreach (var operation in HashFieldExpiryOperations)
+        {
+            layouts.Add(operation, CreateDefinition(operation, LayoutKind.First, deferred: true, prefixable: true));
+        }
+
+        // Set-member expiry commands likewise name only the set key, so the StackExchange.Redis
+        // compatibility layer can send them through key-prefixed clients.
+        foreach (var operation in SetMemberExpiryOperations)
         {
             layouts.Add(operation, CreateDefinition(operation, LayoutKind.First, deferred: true, prefixable: true));
         }
