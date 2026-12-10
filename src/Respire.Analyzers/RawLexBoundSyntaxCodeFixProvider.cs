@@ -58,10 +58,18 @@ public sealed class RawLexBoundSyntaxCodeFixProvider : CodeFixProvider
 
     // A named argument of RespireLexRange(string, string) keeps compiling only when its name matches the
     // bound constructor's parameter at the same position, because the fixed call binds to that constructor.
+    // A parenthesized string such as minimum: ("-") still sits in that argument, so walk out of the parentheses.
     private static async Task<SyntaxNode> ReplaceAsync(
         Document document, SyntaxNode root, ExpressionSyntax node, ExpressionSyntax updated, CancellationToken cancellationToken)
     {
-        if (node.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: BaseObjectCreationExpressionSyntax creation } arguments }
+        SyntaxNode outer = node;
+
+        while (outer.Parent is ParenthesizedExpressionSyntax parenthesized)
+        {
+            outer = parenthesized;
+        }
+
+        if (outer.Parent is not ArgumentSyntax { Parent: ArgumentListSyntax { Parent: BaseObjectCreationExpressionSyntax creation } arguments }
             || !arguments.Arguments.Any(static argument => argument.NameColon is not null))
         {
             return root.ReplaceNode(node, updated);
