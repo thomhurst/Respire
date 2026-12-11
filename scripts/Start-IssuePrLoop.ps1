@@ -396,7 +396,7 @@ $surveyStats = [ordered]@{}
 
 function Reset-SurveyStats {
     foreach ($key in 'issues', 'issue-wip', 'issue-deferred', 'issue-locked', 'issue-excluded', 'issue-parent', 'issue-blocked', 'issue-has-pr', 'issue-claimed',
-        'prs', 'pr-deferred', 'pr-locked', 'pr-pending', 'pr-excluded', 'pr-draft') {
+        'prs', 'pr-deferred', 'pr-locked', 'pr-pending', 'pr-excluded', 'pr-draft', 'pr-changed') {
         $surveyStats[$key] = 0
     }
 }
@@ -404,9 +404,10 @@ function Reset-SurveyStats {
 function Format-SurveyStats {
     $s = $surveyStats
     ('issues: {0} open, {1} deferred, {2} locked, {3} excluded by label/assignee/bot, {4} with open sub-issues, {5} blocked, {6} with open PR, {7} claimed, ' +
-        '{14} held by the open-PR limit; PRs: {8} open, {9} deferred, {10} locked, {11} pending checks, {12} needs-human/on-hold, {13} draft') -f `
+        '{14} held by the open-PR limit; PRs: {8} open, {9} deferred, {10} locked, {11} pending checks, {12} needs-human/on-hold, {13} draft, ' +
+        '{15} changed after the survey') -f `
         $s['issues'], $s['issue-deferred'], $s['issue-locked'], $s['issue-excluded'], $s['issue-parent'], $s['issue-blocked'], $s['issue-has-pr'], $s['issue-claimed'],
-        $s['prs'], $s['pr-deferred'], $s['pr-locked'], $s['pr-pending'], $s['pr-excluded'], $s['pr-draft'], $s['issue-wip']
+        $s['prs'], $s['pr-deferred'], $s['pr-locked'], $s['pr-pending'], $s['pr-excluded'], $s['pr-draft'], $s['issue-wip'], $s['pr-changed']
 }
 
 function Invoke-GraphQl([string]$Query, [string[]]$Variables) {
@@ -571,16 +572,35 @@ function Get-MainCandidate {
     }
 }
 
+# `gh pr list` returns at most 100 status checks, comments and reviews per PR, while
+# `gh pr view` returns them all. Benchmark workflows add a skipped check for each of their
+# jobs, so most PRs have more than 100 checks. A truncated survey misses checks past the
+# first 100, and its fingerprint never matches the full one that Select-Item reads after
+# the claim, so the PR would be released as changed on every survey. Re-read a PR with
+# `gh pr view` when any of those lists may be truncated.
+function Test-PrListTruncated($Pr) {
+    @($Pr.statusCheckRollup).Count -ge 100 -or @($Pr.comments).Count -ge 100 -or @($Pr.reviews).Count -ge 100
+}
+
+function Get-OpenPrs {
+    $prs = gh pr list --repo $repoSlug --author '@me' --state open --limit 500 --json $prFields | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0) { throw 'gh pr list failed.' }
+    foreach ($pr in @($prs)) {
+        if (-not (Test-PrListTruncated $pr)) { $pr; continue }
+        $full = gh pr view $pr.number --repo $repoSlug --json $prFields | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) { throw "gh pr view $($pr.number) failed." }
+        $full
+    }
+}
+
 function Get-Candidates {
     $candidates = [Collections.Generic.List[object]]::new()
 
     $main = Get-MainCandidate
     if ($main) { $candidates.Add($main) }
 
-    $prs = gh pr list --repo $repoSlug --author '@me' --state open --limit 500 --json $prFields | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'gh pr list failed.' }
     # An open search can still return a node that already merged.
-    $prs = @($prs | Where-Object state -eq OPEN)
+    $prs = @(Get-OpenPrs | Where-Object state -eq OPEN)
     $surveyStats['prs'] = $prs.Count
     $inFlight = 0
     $prActivity = if (@($prs).Count -gt 0) { Get-PrActivity } else { @{} }
@@ -815,6 +835,7 @@ function Select-Item {
             $release = Invoke-Locks @('release', '-LockName', $item.LockName)
             if ($release.ExitCode -ne 0) { throw "Could not release stale claim $($item.LockName): $($release.Output)" }
             if (-not $current) { throw "Could not refresh PR #$($item.Number) after claiming it." }
+            $surveyStats['pr-changed']++
             continue
         }
         $null = $script:promoted.Remove($item.Number)

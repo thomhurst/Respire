@@ -342,9 +342,10 @@ jobs:
         shell: pwsh
         run: ./scripts/Test-FocusedTests.ps1
 
-      - name: Verify issue loop queue counts, audit retention, and main health
+      - name: Verify issue loop dispatch, queue counts, audit retention, and main health
         shell: pwsh
         run: |
+          ./scripts/Test-IssuePrLoop.ps1
           ./scripts/Test-IssuePrLoopQueueCount.ps1
           ./scripts/Test-IssuePrLoopAuditRetention.ps1
           ./scripts/Test-IssuePrLoopMainHealth.ps1
