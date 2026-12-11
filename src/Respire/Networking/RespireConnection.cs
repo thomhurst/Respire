@@ -244,9 +244,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     internal bool IsFlushLoopWaiting => _flushSignal.IsWaiting;
 
-    // Read-only diagnostic seam; only the flush loop's forced-yield path writes it.
-    internal long FlushForcedYieldCount => Volatile.Read(ref _flushForcedYields);
-
     internal int PendingResponseCount
     {
         get

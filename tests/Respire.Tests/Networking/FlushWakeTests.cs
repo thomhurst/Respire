@@ -107,7 +107,7 @@ public class FlushWakeTests
             }
         }, deadline.Token);
 
-        await Assert.That(connection.FlushForcedYieldCount).IsEqualTo(0);
+        await Assert.That(connection.InspectForTests().FlushForcedYieldCount).IsEqualTo(0);
     }
 
     [Test]
