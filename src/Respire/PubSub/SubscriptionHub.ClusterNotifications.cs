@@ -503,6 +503,11 @@ internal sealed partial class SubscriptionHub
         Volatile.Write(ref node.PendingEpoch, epoch);
         List<(RespireSubscriptionKind Kind, RespireChannel Name)>? rejected = null;
 
+        lock (_gate)
+        {
+            node.ReplayConnection = connection;
+        }
+
         try
         {
             foreach (var (kind, name) in SnapshotNotificationRoutes(node))
@@ -532,6 +537,13 @@ internal sealed partial class SubscriptionHub
             catch (Exception error) { TryLog(error, static (logger, state) => logger.NotificationReplacementCloseFailed(state)); }
 
             throw;
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                node.ReplayConnection = null;
+            }
         }
 
         return (connection, rejected);

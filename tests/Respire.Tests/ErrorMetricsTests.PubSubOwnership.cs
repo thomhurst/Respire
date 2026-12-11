@@ -258,7 +258,7 @@ public partial class ErrorMetricsTests
                 ? new ValueTask((Task)typeof(SubscriptionHub).GetMethod("RestoreRoutesAsync", flags)!
                     .Invoke(hub, [typeof(SubscriptionHub).GetField("_connection", flags)!.GetValue(hub), cancellation.Token])!)
                 : (ValueTask)typeof(SubscriptionHub).GetMethod("UnsubscribePrimaryAsync", flags)!
-                    .Invoke(hub, [primary, (RespireChannel)"one", cancellation.Token])!;
+                    .Invoke(hub, [primary, (RespireChannel)"one", cancellation.Token, false])!;
 
             if (cancelInFlight)
             {
