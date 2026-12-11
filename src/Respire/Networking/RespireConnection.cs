@@ -3564,14 +3564,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             while (true)
             {
-                var wait = _flushSignal.WaitAsync();
-                var parks = !wait.IsCompleted;
-                await wait.ConfigureAwait(false);
+                await _flushSignal.WaitAsync().ConfigureAwait(false);
 
                 // A parked loop released its thread, so whichever thread woke it starts a fresh
                 // run. A pending signal kept the thread, so the consecutive count carries on,
-                // and a run that reached the cap on a drained buffer yields now.
-                if (parks)
+                // and a run that reached the cap on a drained buffer yields now. The signal
+                // records whether the await itself suspended: a signal landing between an
+                // IsCompleted read and the await would keep the thread without parking.
+                if (_flushSignal.ConsumeParked())
                 {
                     synchronousBatches = 0;
                 }
@@ -4567,7 +4567,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// <para>
     /// While delivery runs, the connection has nothing in flight and no receive outstanding. A
     /// continuation that sends a command and then blocks until the reply arrives would wait
-    /// forever, so the flush loop starts the deferred receive before it sends anything.
+    /// forever, so the flush loop makes sure the deferred receive is running before it can
+    /// suspend: it starts the receive right after a send that completes synchronously, or before
+    /// awaiting a send that suspends. Starting it after the send keeps the receive from polling
+    /// an empty socket ahead of the command's bytes.
     /// <see cref="Abort"/> also starts it, so a closed connection still ends the loop. Until one
     /// of these happens, only what the server sends unprompted waits: a maintenance
     /// notification, or the server closing the connection, goes unread while a caller blocks

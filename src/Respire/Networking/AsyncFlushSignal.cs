@@ -25,6 +25,10 @@ internal sealed class AsyncFlushSignal : IValueTaskSource, IThreadPoolWorkItem
 
     private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
     private int _state;
+    // Set only when the waiter registered a continuation, so its await released the thread.
+    // The waiter writes it before suspending and reads it after resuming; the completion
+    // handoff orders both.
+    private bool _parked;
 
     // Read-only diagnostic seam; observing it adds no work to the signaling path.
     internal bool IsWaiting => Volatile.Read(ref _state) == Waiting;
@@ -51,6 +55,18 @@ internal sealed class AsyncFlushSignal : IValueTaskSource, IThreadPoolWorkItem
         }
 
         return new ValueTask(this, _core.Version);
+    }
+
+    /// <summary>
+    /// Single consumer, after its await completes. Returns whether that await suspended and
+    /// released the thread, and clears the record. Reading <see cref="ValueTask.IsCompleted"/>
+    /// before awaiting cannot answer this: a signal can land between that read and the await.
+    /// </summary>
+    public bool ConsumeParked()
+    {
+        var parked = _parked;
+        _parked = false;
+        return parked;
     }
 
     /// <summary>Any thread. Coalesces: signaling an already-signaled instance is a no-op.</summary>
@@ -108,5 +124,10 @@ internal sealed class AsyncFlushSignal : IValueTaskSource, IThreadPoolWorkItem
     ValueTaskSourceStatus IValueTaskSource.GetStatus(short token) => _core.GetStatus(token);
 
     void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token, ValueTaskSourceOnCompletedFlags flags)
-        => _core.OnCompleted(continuation, state, token, flags);
+    {
+        // An awaiter registers only after it found the wait incomplete, and then returns.
+        // A signal that already landed still resumes it from the pool, never inline here.
+        _parked = true;
+        _core.OnCompleted(continuation, state, token, flags);
+    }
 }
