@@ -40,6 +40,8 @@ Capacity follows children actually parsed, not declared counts:
 
 - An incomplete frame with no complete child holds no element array.
 - The first child takes the pool's minimum bucket (16 slots).
+- A frame moved from the fully buffered parser rents one array sized for its completed children,
+  with pool rounding, instead of growing to that size one child at a time.
 - Capacity doubles below 256 slots, then quadruples once at least 256 children complete, capped by
   the declared count, with pool rounding.
 - Growth briefly holds both arrays, transfers completed children, then clears and returns the old one.

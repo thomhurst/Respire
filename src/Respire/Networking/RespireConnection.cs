@@ -3736,8 +3736,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                     if (parser.IsIdle && !RespParser.IsAttributeStart(bufferedData[start]))
                     {
-                        var hasBulkHeader = RespParser.TryPeekBulkHeader(
-                            bufferedData, start, out var bulkType, out var bulkLength, out var headerEnd);
+                        // Skip the header peek call for replies that cannot be bulk strings.
+                        RespireDataType bulkType = default;
+                        long bulkLength = 0;
+                        var headerEnd = 0;
+                        var hasBulkHeader = bufferedData[start] is ((byte)'$' or (byte)'=' or (byte)'!')
+                            && RespParser.TryPeekBulkHeader(
+                                bufferedData, start, out bulkType, out bulkLength, out headerEnd);
 
                         if (hasBulkHeader)
                         {
