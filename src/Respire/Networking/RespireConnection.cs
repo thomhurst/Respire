@@ -1590,7 +1590,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 return false;
             }
 
-            startedBatch = _activeBuffer.Count == 0 && _inflight.Count == 0;
+            startedBatch = _activeBuffer.Count == 0 && _inflight.IsEmptyForProducer();
 
             for (var index = 0; index < commands.Count; index++)
             {
@@ -2880,7 +2880,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     source.BindMutationFence(command.GetMutationFence());
                 }
 
-                startedBatch = _activeBuffer.Count == 0 && _inflight.Count == 0;
+                startedBatch = _activeBuffer.Count == 0 && _inflight.IsEmptyForProducer();
                 _activeBuffer.Append(frame);
 
                 if (_responseTimeout is not null)
@@ -2896,21 +2896,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 {
                     if (!retainRepliesBefore && source.ErrorAttempts != 0)
                     {
-                        _inflight.TryEnqueueDiscard(null, writeStart, source.ErrorAttempts);
+                        _inflight.EnqueueDiscard(null, writeStart, source.ErrorAttempts);
                     }
                     else
                     {
-                        _inflight.TryEnqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
+                        _inflight.Enqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
                     }
                 }
 
                 if (discardedOperation is not null || discardedErrorAttempts != 0)
                 {
-                    _inflight.TryEnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
+                    _inflight.EnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
                 }
                 else
                 {
-                    _inflight.TryEnqueue(source, _producerProgress.EnqueuedBytes);
+                    _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
                 }
 
                 command.OnAccepted();
@@ -2979,7 +2979,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             }
 
             var mark = _activeBuffer.Count;
-            startedBatch = mark == 0 && _inflight.Count == 0;
+            startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
 
             try
             {
@@ -3013,21 +3013,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             {
                 if (!retainRepliesBefore && source.ErrorAttempts != 0)
                 {
-                    _inflight.TryEnqueueDiscard(null, writeStart, source.ErrorAttempts);
+                    _inflight.EnqueueDiscard(null, writeStart, source.ErrorAttempts);
                 }
                 else
                 {
-                    _inflight.TryEnqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
+                    _inflight.Enqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
                 }
             }
 
             if (discardedOperation is not null || discardedErrorAttempts != 0)
             {
-                _inflight.TryEnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
+                _inflight.EnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
             }
             else
             {
-                _inflight.TryEnqueue(source, _producerProgress.EnqueuedBytes);
+                _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
             }
 
             command.OnAccepted();
@@ -3739,16 +3739,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         var hasBulkHeader = RespParser.TryPeekBulkHeader(
                             bufferedData, start, out var bulkType, out var bulkLength, out var headerEnd);
 
+                        // Peek the FIFO head once per top-level bulk string; every completion
+                        // path below consumes exactly this head.
+                        PendingResponse? bulkHead = null;
+
                         if (hasBulkHeader)
                         {
                             ValidateBulkResponseSize(responseBytes + headerEnd - start, bulkLength);
+
+                            if (bulkType == RespireDataType.BulkString && _inflight.TryPeekHead(out var peeked))
+                            {
+                                bulkHead = peeked;
+                            }
                         }
 
-                        if (hasBulkHeader
-                            && bulkType == RespireDataType.BulkString
-                            && _inflight.TryPeek(out var pending)
-                            && pending is BulkStreamPendingResponseSource streamSource
-                            && streamSource.IsFinalReply)
+                        if (bulkHead is BulkStreamPendingResponseSource { IsFinalReply: true } streamSource)
                         {
                             // Publish the active stream before dequeuing it so retirement drain
                             // never observes an empty ring while the payload is still being read.
@@ -3757,11 +3762,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                             try
                             {
-                                if (!_inflight.TryDequeue(out var dequeued)
-                                    || !ReferenceEquals(dequeued, streamSource))
-                                {
-                                    throw new RespireProtocolException("Streaming response order changed unexpectedly.");
-                                }
+                                _inflight.DequeuePeeked();
 
                                 if (bulkLength == -1)
                                 {
@@ -3803,8 +3804,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         }
                         else
                         {
-                            if (hasBulkHeader
-                                && TryCompleteBulkDirect(bufferedData, bulkType, bulkLength, headerEnd, out var frameEnd))
+                            if (bulkHead is not null
+                                && TryCompleteBulkDirect(bufferedData, bulkHead, bulkLength, headerEnd, out var frameEnd))
                             {
                                 start = frameEnd;
                                 responseBytes = 0;
@@ -3873,7 +3874,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             // Only a top-level bulk string belongs to the FIFO head. Nested values,
                             // pushes, attributes, and errors must retain their normal parser semantics.
                             var responseSource = parser.IsIdle && directFill.Type == RespireDataType.BulkString
-                                && _inflight.TryPeek(out var directHead) ? directHead : null;
+                                && _inflight.TryPeekHead(out var directHead) ? directHead : null;
                             var filled = await ReceiveLargeBulkAsync(
                                     receiveBuffer, start, end, directFill.Type, directFill.PayloadLength, responseSource)
                                 .ConfigureAwait(false);
@@ -4436,15 +4437,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// incomplete or malformed frame, or a head source of another type.
     /// </summary>
     private bool TryCompleteBulkDirect(
-        ReadOnlySpan<byte> buffer, RespireDataType type, long payloadLength, int headerEnd, out int frameEnd)
+        ReadOnlySpan<byte> buffer, PendingResponse head, long payloadLength, int headerEnd, out int frameEnd)
     {
         frameEnd = 0;
-
-        if (type != RespireDataType.BulkString || !_inflight.TryPeek(out var head))
-        {
-            return false;
-        }
-
         var stringSource = head as StringPendingResponseSource;
         var bytesSource = stringSource is null ? head as BytesPendingResponseSource : null;
 
@@ -4507,7 +4502,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             frameEnd = headerEnd + length + 2;
         }
 
-        _inflight.TryDequeue(out _);
+        _inflight.DequeuePeeked();
         MarkReplyReceived();
         _completions.Add(head, default);
         return true;
