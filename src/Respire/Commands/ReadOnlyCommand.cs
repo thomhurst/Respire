@@ -58,6 +58,8 @@ internal readonly struct ReadOnlyCommand<TCommand> : IRespCommandWrapper
 
     public bool TryGetPrimaryKey(out RespireValue key) => _command.TryGetPrimaryKey(out key);
 
+    public bool TryGetTraceKey(out RespireValue key) => _command.TryGetTraceKey(out key);
+
     public bool TryGetClusterSlot(out int slot) => _command.TryGetClusterSlot(out slot);
 
     public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)

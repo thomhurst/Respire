@@ -122,7 +122,8 @@ public sealed partial class RespireClient
         {
             if (RespireTelemetry.IsOperationEnabled(operation))
             {
-                telemetry = RespireTelemetry.StartOperation(operation, _core.Endpoint, _core.Options.Database);
+                telemetry = RespireTelemetry.StartOperation(
+                    operation, _core.Endpoint.Host, _core.Endpoint.Port, _core.Options.Database, in command);
             }
         }
         catch (Exception) { /* A tracing listener cannot prevent application dispatch. */ }
@@ -284,7 +285,8 @@ public sealed partial class RespireClient
         {
             if (RespireTelemetry.IsOperationEnabled(operation))
             {
-                telemetry = RespireTelemetry.StartOperation(operation, _core.Endpoint, _core.Options.Database);
+                telemetry = RespireTelemetry.StartOperation(
+                    operation, _core.Endpoint.Host, _core.Endpoint.Port, _core.Options.Database, in command);
             }
         }
         catch (Exception) { /* A tracing listener cannot prevent application dispatch. */ }
@@ -844,6 +846,8 @@ public sealed partial class RespireClient
         public RespireCommandRetryCategory RetryCategory => command.RetryCategory;
 
         public bool TryGetClusterSlot(out int slot) => state.TryGetClusterSlot(out slot);
+
+        public bool TryGetTraceKey(out RespireValue key) => state.TryGetTraceKey(out key);
 
         public bool IsConnectionProtocol => false;
 

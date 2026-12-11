@@ -45,6 +45,8 @@ public sealed partial class RespireClient
 
         public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
 
+        public bool TryGetTraceKey(out RespireValue key) => RespireTracing.TryGetTraceKey(in command, out key);
+
         public bool TryGetClusterSlot(out int slot) => command.TryGetClusterSlot(out slot);
 
         public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)

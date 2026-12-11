@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Respire.Commands;
 using Respire.Internal;
+using Respire.Protocol;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -268,18 +270,264 @@ public class TraceSelectionTests
     }
 
     [Test]
+    public async Task EnrichWithKeyReceivesFirstKeyAsSentAfterEnrich()
+    {
+        var calls = new List<string>();
+        using var configuration = new Configuration(null, (_, name) => calls.Add("enrich " + name),
+            (activity, name, key) =>
+            {
+                var text = System.Text.Encoding.UTF8.GetString(key);
+                calls.Add(name + " " + text);
+                activity.SetTag("app.key.pattern", text.Length == 0 ? null : text.Split(':')[0] + ":*");
+            });
+        await using var server = new FakeRespServer("$-1\r\n"u8.ToArray(), "$-1\r\n"u8.ToArray(),
+            "*2\r\n$-1\r\n$-1\r\n"u8.ToArray(), FakeRespServer.PongReply);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var prefixed = client.WithKeyPrefix("app:");
+        using var capture = new Capture();
+        _ = await client.Strings.GetAsync<string>("user:42");
+        _ = await prefixed.Strings.GetAsync<string>("user:7");
+        _ = await client.Strings.GetManyAsync("first:1", "second:2");
+        await client.PingAsync();
+        await Assert.That(calls.SequenceEqual([
+            "enrich GET", "GET user:42",
+            "enrich GET", "GET app:user:7",
+            "enrich MGET", "MGET first:1",
+            "enrich PING", "PING ",
+        ])).IsTrue();
+        await Assert.That(capture.Activities.Select(activity => activity.GetTagItem("app.key.pattern"))
+            .SequenceEqual(["user:*", "app:*", "first:*", null])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesEmptyKeyForBatchesAndScripts()
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        using var capture = new Capture();
+        Emit("CLIENT LIST");
+        RespireTelemetry.StartOperation("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest")
+            .Complete("EVALSHA", "localhost", 6379, 0, storedProcedureName: "digest");
+        Batch("PIPELINE", ["GET", "SET"]);
+        Batch("MULTI", ["GET", "GET"], endpoint: true);
+        await Assert.That(keys.SequenceEqual(["CLIENT LIST ", "EVALSHA ", "PIPELINE ", "MULTI GET "])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyOmitsRawScriptKeysAndKeepsPrefixedBinaryKeys()
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        await using var server = new FakeRespServer(":1\r\n"u8.ToArray(), ":1\r\n"u8.ToArray(), "$-1\r\n"u8.ToArray(),
+            "$-1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var prefixed = client.WithKeyPrefix("app:");
+        using var capture = new Capture();
+
+        using (await client.ExecuteAsync("EVAL", "return 1", 1, "user:1"))
+        {
+        }
+
+        using (await client.ExecuteAsync("FCALL", "lib", 1, "user:2"))
+        {
+        }
+
+        using (await client.ExecuteAsync("GET", "user:3"))
+        {
+        }
+
+        _ = await prefixed.Strings.GetAsync<string>("bin:4"u8.ToArray());
+        await Assert.That(keys.SequenceEqual(["EVAL ", "FCALL ", "GET user:3", "GET app:bin:4"])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesKeyThroughCommandSnapshots()
+    {
+        var keys = new List<string>();
+        var source = "user:5"u8.ToArray();
+        var command = new Cmd1(Verbs.Get, new RespireValue(source.AsMemory()));
+        var unconfigured = SnapshotCommand.Create(in command);
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        var unlistened = SnapshotCommand.Create(in command);
+        using var capture = new Capture();
+        var snapshot = SnapshotCommand.Create(in command);
+        source[0] = (byte)'x'; // The caller may reuse its buffer once the snapshot exists.
+        RespireTelemetry.StartOperation("GET", "localhost", 6379, 0, in snapshot).Complete("GET", "localhost", 6379, 0);
+        await Assert.That(keys.SequenceEqual(["GET user:5"])).IsTrue();
+        await Assert.That(((IRespCommand)snapshot).TryGetPrimaryKey(out _)).IsFalse();
+        await Assert.That(unconfigured.TryGetTraceKey(out _)).IsFalse();
+        await Assert.That(unlistened.TryGetTraceKey(out _)).IsFalse();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesOwnedKeyThroughBacklogAndRetryWrappers()
+    {
+        var keys = new List<string>();
+        var source = "user:6"u8.ToArray();
+        var command = new Cmd1(Verbs.Get, new RespireValue(source.AsMemory()));
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        using var capture = new Capture();
+        var snapshot = SnapshotCommand.Create(in command);
+        var backlogged = new RespireClient.BacklogCommand<SnapshotCommand>(snapshot, "GET");
+        var borrowedBacklog = new RespireClient.BacklogCommand<Cmd1>(command, "GET");
+        var retry = ImmediateRetryState.Rent(in snapshot);
+
+        try
+        {
+            source[0] = (byte)'x'; // Queued and retried sends can start after the caller reuses its buffer.
+            RespireTelemetry.StartOperation("GET", "localhost", 6379, 0, in backlogged).Complete("GET", "localhost", 6379, 0);
+            RespireTelemetry.StartOperation("GET", "localhost", 6379, 0, in borrowedBacklog).Complete("GET", "localhost", 6379, 0);
+            await Assert.That(retry.TryGetTraceKey(out var retryKey) && retryKey.ToString() == "user:6").IsTrue();
+        }
+        finally
+        {
+            retry.Return();
+        }
+
+        await Assert.That(keys.SequenceEqual(["GET user:6", "GET user:6"])).IsTrue();
+        await Assert.That(retry.TryGetTraceKey(out _)).IsFalse();
+    }
+
+    [Test]
+    [Arguments("retry")]
+    [Arguments("cache")]
+    [Arguments("cache-retry")]
+    public async Task EnrichWithKeyReceivesKeyThroughWrappedDispatch(string shape)
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+        {
+            lock (keys)
+            {
+                keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key));
+            }
+        });
+        var cache = shape.StartsWith("cache", StringComparison.Ordinal);
+        await using var server = new FakeRespServer(FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, received) => received == "HELLO 3" ? "%1\r\n+proto\r\n:3\r\n"u8.ToArray()
+                : received.StartsWith("GET ", StringComparison.Ordinal) ? "$5\r\nvalue\r\n"u8.ToArray() : null,
+        };
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = cache ? RespireProtocol.Resp3 : RespireProtocol.Resp2,
+            Connections = 1,
+            ClientSideCache = cache ? new() : null,
+            RetryPolicy = shape.EndsWith("retry", StringComparison.Ordinal)
+                ? new() { InitialBackoff = TimeSpan.Zero, MaxCommandRetryCategory = RespireCommandRetryCategory.WriteLastWins }
+                : null,
+            Endpoints = [new("127.0.0.1", server.Port)],
+        });
+        using var capture = new Capture();
+        var key = "user:8"u8.ToArray();
+        var read = client.Strings.GetAsync<string>(key);
+        key[0] = (byte)'x'; // The cache-miss snapshot and the retry state own the key once the call returns.
+        await Assert.That(await read).IsEqualTo("value");
+        await client.Strings.SetAsync("user:9", "value");
+        await Assert.That(server.ReceivedCommands).Contains("GET user:8");
+
+        string[] recorded;
+
+        lock (keys)
+        {
+            recorded = [.. keys];
+        }
+
+        await Assert.That(recorded.SequenceEqual(["GET user:8", "SET user:9"])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesOwnedKeyOnHedgedReads()
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+        {
+            lock (keys)
+            {
+                keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key));
+            }
+        });
+        await using var primary = new FakeRespServer(FakeRespServer.OkReply)
+        { SuppressReply = command => command.StartsWith("GET ", StringComparison.Ordinal) };
+        await using var replica = new FakeRespServer("*5\r\n$5\r\nslave\r\n$9\r\n127.0.0.1\r\n:6379\r\n$9\r\nconnected\r\n:0\r\n"u8.ToArray())
+        { SuppressReply = command => command.StartsWith("GET ", StringComparison.Ordinal) };
+#pragma warning disable RESP010 // The scenario owns and disposes its client so routing state cannot leak between tests.
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            Endpoints = [new("127.0.0.1", primary.Port)],
+            ReplicaEndpoints = [new("127.0.0.1", replica.Port)],
+            ReadFrom = RespireReadFrom.ReplicaPreferred,
+            HedgedReads = new() { Delay = TimeSpan.FromMilliseconds(1), MaximumExtraLoadPercent = 100 },
+        });
+#pragma warning restore RESP010
+        using var capture = new Capture();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var read = client.Strings.GetAsync<string>("user:10"u8.ToArray(), deadline.Token).AsTask();
+
+        // The original read goes to the replica; the hedge reaches the primary after the delay.
+        while (!primary.ReceivedCommands.Contains("GET user:10"))
+        {
+            await Task.Delay(1, deadline.Token);
+        }
+
+        await primary.SendRawAsync("$2\r\nok\r\n"u8.ToArray());
+        await Assert.That(await read.WaitAsync(deadline.Token)).IsEqualTo("ok");
+        await Assert.That(replica.ReceivedCommands).Contains("GET user:10");
+
+        string[] recorded;
+
+        lock (keys)
+        {
+            recorded = [.. keys];
+        }
+
+        await Assert.That(recorded.Length).IsGreaterThan(0);
+        await Assert.That(recorded.All(entry => entry == "GET user:10")).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task EnrichWithKeyFailureAndUnrecordedSpansDoNotAffectCommands(bool recorded)
+    {
+        var calls = 0;
+        using var configuration = new Configuration(null, enrichWithKey: (_, _, _) =>
+        {
+            calls++;
+            throw new InvalidOperationException();
+        });
+        await using var server = new FakeRespServer("$3\r\nbar\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        using var capture = new Capture(recorded ? ActivitySamplingResult.AllDataAndRecorded : ActivitySamplingResult.PropagationData);
+        await Assert.That(await client.Strings.GetAsync<string>("foo")).IsEqualTo("bar");
+        await Assert.That(calls).IsEqualTo(recorded ? 1 : 0);
+        await Assert.That(capture.Activities.Single().Status).IsEqualTo(ActivityStatusCode.Unset);
+    }
+
+    [Test]
     public async Task ConfigurationCopiesFilterAndEnrichTogether()
     {
         Func<string, bool> filter = static _ => true;
         Action<Activity, string> enrich = static (_, _) =>
         {
         };
-        using var configuration = new Configuration(filter, enrich);
+        RespireCommandSpanEnricher enrichWithKey = static (_, _, _) =>
+        {
+        };
+        using var configuration = new Configuration(filter, enrich, enrichWithKey);
         var copy = RespireTracing.Configuration;
         await Assert.That(copy.CommandFilter).IsSameReferenceAs(filter);
         await Assert.That(copy.Enrich).IsSameReferenceAs(enrich);
+        await Assert.That(copy.EnrichWithKey).IsSameReferenceAs(enrichWithKey);
         RespireTracing.Configure(new() { CommandFilter = filter });
         await Assert.That(RespireTracing.Configuration.Enrich).IsNull();
+        await Assert.That(RespireTracing.Configuration.EnrichWithKey).IsNull();
     }
 
     private static void Emit(string name, Exception? error = null)
@@ -299,9 +547,10 @@ public class TraceSelectionTests
         private readonly RespireTracingOptions _tracing = RespireTracing.Configuration;
         private readonly RespireMetricsOptions _metrics = RespireMetrics.Configuration;
 
-        public Configuration(Func<string, bool>? filter, Action<Activity, string>? enrich = null)
+        public Configuration(Func<string, bool>? filter, Action<Activity, string>? enrich = null,
+            RespireCommandSpanEnricher? enrichWithKey = null)
         {
-            RespireTracing.Configure(new() { CommandFilter = filter, Enrich = enrich });
+            RespireTracing.Configure(new() { CommandFilter = filter, Enrich = enrich, EnrichWithKey = enrichWithKey });
             RespireMetrics.Configure(new() { Groups = RespireMetricGroups.Command });
         }
 

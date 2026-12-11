@@ -546,6 +546,8 @@ internal static partial class RespireTelemetry
 
     public static bool IsEnabled => Source.HasListeners() || IsMetricEnabled(RespireMetricGroups.Command, OperationDuration);
 
+    internal static bool HasTraceListeners => Source.HasListeners();
+
     internal static bool IsOperationEnabled(string operation)
         => Source.HasListeners() || IsCommandMetricEnabled(operation);
 
@@ -789,6 +791,35 @@ internal static partial class RespireTelemetry
             IsCommandTraceEnabled(operation),
             connection.OperationMetricDatabase == database ? connection.OperationMetricNamespace : null);
 
+    /// <summary>Starts a single-command operation whose span enrichment receives the command's first key.</summary>
+    internal static OperationScope StartOperation<TCommand>(string operation, RespireConnection connection, int database,
+        in TCommand command, string? storedProcedureName = null, OperationStart? started = null)
+        where TCommand : struct, IRespCommand
+    {
+        var scope = StartOperationCore(operation, connection.Host, connection.Port, database, null, storedProcedureName,
+            started?.Timestamp ?? 0, started?.MetricEnabled ?? IsCommandMetricEnabled(operation),
+            IsCommandTraceEnabled(operation),
+            connection.OperationMetricDatabase == database ? connection.OperationMetricNamespace : null,
+            enrich: false);
+        EnrichWithCommand(scope, operation, in command);
+        return scope;
+    }
+
+    /// <summary>Starts a single-command operation whose span enrichment receives the command's first key.</summary>
+    internal static OperationScope StartOperation<TCommand>(string operation, string? host, int port, int database,
+        in TCommand command, OperationStart? started = null)
+        where TCommand : struct, IRespCommand
+    {
+        var scope = StartOperationCore(operation, host, port, database, null, null,
+            started?.Timestamp ?? 0, started?.MetricEnabled ?? IsCommandMetricEnabled(operation),
+            IsCommandTraceEnabled(operation), enrich: false);
+        EnrichWithCommand(scope, operation, in command);
+        return scope;
+    }
+
+    /// <summary>Starts an operation whose key enrichment receives an empty key.</summary>
+    /// <remarks>Use it for keyless, multi-command or script spans; a single-command dispatch site that holds its
+    /// command passes it to the generic overload so <see cref="RespireTracingOptions.EnrichWithKey"/> gets the key.</remarks>
     public static OperationScope StartOperation(
         string operation,
         string? host,
@@ -800,9 +831,18 @@ internal static partial class RespireTelemetry
         => StartOperationCore(operation, host, port, database, batchSize, storedProcedureName,
             started?.Timestamp ?? 0, started?.MetricEnabled ?? IsCommandMetricEnabled(operation), IsCommandTraceEnabled(operation));
 
+    private static void EnrichWithCommand<TCommand>(OperationScope scope, string operation, in TCommand command)
+        where TCommand : struct, IRespCommand
+    {
+        if (scope.Activity is { } activity)
+        {
+            RespireTracing.EnrichCommand(activity, operation, in command);
+        }
+    }
+
     private static OperationScope StartOperationCore(string operation, string? host, int port, int database,
         int? batchSize, string? storedProcedureName, long started, bool metricEnabled, bool traceEnabled,
-        string? databaseNamespace = null)
+        string? databaseNamespace = null, bool enrich = true)
     {
         if (!traceEnabled && !metricEnabled)
         {
@@ -848,7 +888,7 @@ internal static partial class RespireTelemetry
                 activityName, ActivityKind.Client, default(ActivityContext), tags: tags,
                 startTime: started == 0 ? default : DateTimeOffset.UtcNow - Stopwatch.GetElapsedTime(started));
 
-            if (activity is not null)
+            if (enrich && activity is not null)
             {
                 RespireTracing.EnrichCommand(activity, operation);
             }
@@ -989,6 +1029,8 @@ internal static partial class RespireTelemetry
 
     internal readonly struct OperationScope(Activity? activity, long startTimestamp)
     {
+        internal Activity? Activity => activity;
+
         internal void UpdateServerEndpoint(string host, int port)
         {
             if (activity is null)

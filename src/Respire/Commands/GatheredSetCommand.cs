@@ -30,6 +30,8 @@ internal readonly struct GatheredSetCommand(SetCommand command, ArraySegment<byt
 
     public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
 
+    public bool TryGetTraceKey(out RespireValue key) => RespireTracing.TryGetTraceKey(in command, out key);
+
     public bool TryGetClusterSlot(out int slot) => command.TryGetClusterSlot(out slot);
 
     public void ValidateAdmission()

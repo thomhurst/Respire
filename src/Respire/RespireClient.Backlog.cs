@@ -234,6 +234,7 @@ public sealed partial class RespireClient
         private readonly SnapshotCommand _snapshot;
         private readonly RespireValue[] _arguments;
         private readonly RespireValue _primaryKey;
+        private readonly RespireValue _traceKey;
         private readonly ClientCacheCommandKey _cacheKey;
         private readonly bool _hasPrimaryKey;
         private readonly bool _hasCacheKey;
@@ -245,6 +246,7 @@ public sealed partial class RespireClient
             _arguments = SnapshotArguments(in command);
             _hasPrimaryKey = command.TryGetPrimaryKey(out var primaryKey);
             _primaryKey = _hasPrimaryKey ? primaryKey.Snapshot() : default;
+            _traceKey = RespireTracing.SnapshotTraceKey(in command);
             _hasCacheKey = command.TryGetClientCacheKey(operation, out var cacheKey);
             _cacheKey = _hasCacheKey ? cacheKey.Snapshot() : default;
         }
@@ -285,6 +287,12 @@ public sealed partial class RespireClient
         {
             key = _primaryKey;
             return _hasPrimaryKey;
+        }
+
+        public bool TryGetTraceKey(out RespireValue key)
+        {
+            key = _traceKey;
+            return !key.IsNull;
         }
 
         public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)

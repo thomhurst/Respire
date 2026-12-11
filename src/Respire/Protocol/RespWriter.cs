@@ -567,6 +567,11 @@ internal interface IRespCommand
         return false;
     }
 
+    /// <summary>Returns the first key passed to span enrichment.</summary>
+    /// <remarks>Only tracing reads this. A snapshot that keeps its key for tracing alone overrides it, so the
+    /// key does not change routing or cache invalidation.</remarks>
+    bool TryGetTraceKey(out RespireValue key) => TryGetPrimaryKey(out key);
+
     /// <summary>
     /// Supplies a Redis Cluster hash slot when the command has a routing key. Custom commands
     /// may override this using <see cref="RespireKey.ClusterSlot"/>; the default lets a cluster
@@ -626,6 +631,11 @@ internal interface IRespCommandWrapper : IMutationAdmissionCommand
     new CancellationToken GetResponseCancellationToken(CancellationToken admissionToken);
 
     new void OnAccepted();
+
+    /// <summary>Returns the wrapped command's span enrichment key.</summary>
+    /// <remarks>Required so a wrapper cannot silently fall back to its own primary key, which a snapshot leaves empty.
+    /// A wrapper that can be dispatched after the caller's storage is reused must return an owned key.</remarks>
+    new bool TryGetTraceKey(out RespireValue key);
 }
 
 /// <summary>Explicitly carries a mutation fence; ordinary commands need no boxed default call.</summary>

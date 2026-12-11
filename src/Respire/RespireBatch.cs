@@ -1824,6 +1824,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
 
+        public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
+
         public bool TryGetClusterSlot(out int slot) => snapshot.TryGetClusterSlot(out slot);
     }
 }

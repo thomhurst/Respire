@@ -4814,6 +4814,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => _command.GetClientCacheMetadata(operation);
 
+        // The span belongs to the final command; the prelude is connection setup.
+        public bool TryGetTraceKey(out RespireValue key) => _command.TryGetTraceKey(out key);
+
         public void ValidateAdmission() => _command.ValidateAdmission();
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)

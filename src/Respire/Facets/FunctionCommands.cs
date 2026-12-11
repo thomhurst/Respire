@@ -396,6 +396,8 @@ internal sealed class FunctionCommands(RespireClient client) : IRespireFunctionC
 
         public bool TryGetClusterSlot(out int slot) => command.TryGetClusterSlot(out slot);
 
+        public bool TryGetTraceKey(out RespireValue key) => RespireTracing.TryGetTraceKey(in command, out key);
+
         public void Write(ref RespWriter writer) => command.Write(ref writer);
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken) => callerToken;

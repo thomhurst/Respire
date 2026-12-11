@@ -14,7 +14,7 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
     int cursorArgumentIndex = -1, ClientCacheCommandMetadata cacheMetadata = default,
     RespireCacheMutation cacheMutation = RespireCacheMutation.Unknown,
     RespireCommandRetryCategory retryCategory = RespireCommandRetryCategory.Never,
-    bool hasOpaqueCursor = false) : IRespCommand
+    bool hasOpaqueCursor = false, RespireValue traceKey = default) : IRespCommand
 {
     public static SnapshotCommand Create<TCommand>(in TCommand command, bool captureCacheMetadata = true)
         where TCommand : struct, IRespCommand
@@ -30,7 +30,7 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
             return new SnapshotCommand(buffer.WrittenMemory.ToArray(), slot, command.ReadKind, command.CursorArgumentIndex,
                 captureCacheMetadata ? command.GetClientCacheMetadata(string.Empty) : default,
                 captureCacheMetadata ? command.GetCacheMutation(string.Empty) : RespireCacheMutation.Unknown,
-                command.RetryCategory, command.HasOpaqueCursor);
+                command.RetryCategory, command.HasOpaqueCursor, RespireTracing.SnapshotTraceKey(in command));
         }
         finally
         {
@@ -59,6 +59,12 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
     public int GetWriteSizeHint() => frame.Length;
 
     public void Write(ref RespWriter writer) => writer.WriteRaw(frame);
+
+    public bool TryGetTraceKey(out RespireValue key)
+    {
+        key = traceKey;
+        return !traceKey.IsNull;
+    }
 }
 
 // Generic command shapes: an array header, the pre-encoded verb, then N bulk-string arguments.

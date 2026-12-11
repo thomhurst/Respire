@@ -29,6 +29,8 @@ internal readonly struct ProtocolCommand<TCommand>(TCommand command) : IRespComm
 
     public void ValidateAdmission() => command.ValidateAdmission();
 
+    public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
+
     public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
         => command.GetResponseCancellationToken(admissionToken);
 

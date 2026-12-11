@@ -119,7 +119,8 @@ RespireTracing.Configure(new RespireTracingOptions
 The callback receives the span and the command name. It runs on the calling code's execution
 context, so ambient values such as `AsyncLocal<T>` and the parent `Activity` are available.
 
-- Respire never passes keys or values to the callback. Derive tags from your own context.
+- `Enrich` never receives keys or values. Derive tags from your own context, or use
+  `EnrichWithKey` below when a tag depends on the key.
 - The callback runs once per span, when the span starts and after Respire sets its own
   attributes. Tags you add are not visible to samplers.
 - It runs only when a listener records the span. Unsampled, filtered and propagation-only
@@ -129,10 +130,50 @@ context, so ambient values such as `AsyncLocal<T>` and the parent `Activity` are
   runs once for the whole batch.
 - The callback must be fast, nonblocking and thread-safe, and must not stop or dispose the
   span. An exception is ignored; it does not affect the span, the command or metrics.
-- `Enrich` and `CommandFilter` are configured together. `Configure` replaces both, so pass
-  both when you use both.
+- `CommandFilter`, `Enrich` and `EnrichWithKey` are configured together. `Configure`
+  replaces all of them, so pass every one you use.
 - Enrichment covers the same command spans as filtering. Maintenance notification spans and
   the `Respire.Streaming` source are not enriched.
+
+#### Enrichment with the key
+
+Use `EnrichWithKey` when a tag depends on the key, for example a sanitized key pattern such
+as `user:*` for `user:42`:
+
+```csharp
+RespireTracing.Configure(new RespireTracingOptions
+{
+    EnrichWithKey = static (activity, command, firstKey) =>
+    {
+        var separator = firstKey.IndexOf((byte)':');
+
+        if (separator > 0)
+        {
+            activity.SetTag("app.key.pattern", System.Text.Encoding.UTF8.GetString(firstKey[..separator]) + ":*");
+        }
+    },
+});
+```
+
+The callback receives the command's first key as UTF-8 bytes, as it is sent to the server.
+Respire never records the key itself; your callback decides what, if anything, to derive
+from it.
+
+- With a key prefix (`WithKeyPrefix` or `RespireOptions.KeyPrefix`), the key includes the
+  prefix, because that is the key the server sees.
+- For a multi-key command such as `MGET` or `DEL`, the key is the first key, the one cluster
+  routing uses.
+- The key is empty for keyless commands such as `PING`, for pipelines and transactions, for
+  scripts and functions (including raw `EVAL` and `FCALL` commands), and for pub/sub spans.
+- The bytes are only valid during the call. Copy anything you keep.
+- It follows the same rules as `Enrich`: it runs once per recorded span, after `Enrich` when
+  both are set, and an exception is ignored. Respire reads the key only when a listener
+  records the span and `EnrichWithKey` is set, so there is no cost otherwise.
+- Some sends outlive your key buffer: client-side cache misses, hedged reads, retried commands
+  and commands queued while a connection reconnects. For these, Respire copies the key when the
+  command is queued, but only while `EnrichWithKey` is set and a listener is attached. If you
+  set `EnrichWithKey` or attach a listener after such a command was queued, its span gets an
+  empty key.
 
 ### Cancelled commands
 
