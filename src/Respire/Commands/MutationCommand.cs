@@ -14,15 +14,15 @@ internal readonly struct MutationCommand<TCommand>(TCommand command,
 
     public int GetWriteSizeHint() => command.GetWriteSizeHint();
 
-    public void OnAccepted() => command.OnAccepted();
+    public void OnAccepted() => CommandDispatchAdmission<TCommand>.OnAccepted(in command);
 
-    public void ValidateAdmission() => command.ValidateAdmission();
+    public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
     public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
-        => command.GetResponseCancellationToken(admissionToken);
+        => CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, admissionToken);
 
     public CancellationToken GetRedirectCancellationToken(CancellationToken callerToken)
-        => command.GetRedirectCancellationToken(callerToken);
+        => CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in command, callerToken);
 
     public ClientSideCacheCoordinator.MutationFence GetMutationFence() => fence;
 

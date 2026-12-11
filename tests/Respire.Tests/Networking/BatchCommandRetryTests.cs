@@ -771,7 +771,7 @@ public class BatchCommandRetryTests
         return listener;
     }
 
-    private readonly struct CancelOnAcceptedCommand(CancellationTokenSource caller) : IRespCommand
+    private readonly struct CancelOnAcceptedCommand(CancellationTokenSource caller) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 

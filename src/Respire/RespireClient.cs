@@ -4019,7 +4019,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         RespireServerException error, RespireReadFrom readFrom, CancellationToken cancellationToken,
         Action<Exception>? onRetry = null, RespireTelemetry.ErrorObservation observation = default, CommandDeadline deadline = default)
         where TCommand : struct, IRespCommand
-        => SendClusterAsync(operation, _core.Cluster!, command, command.GetRedirectCancellationToken(cancellationToken),
+        => SendClusterAsync(operation, _core.Cluster!, command, CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in command, cancellationToken),
             initialConnection: source, firstAttempt: 1, initialRejection: error, readFromOverride: readFrom,
             cursorReadFromOverride: EffectiveReadFrom, onRetry: onRetry, observation: observation, retryDeadline: deadline);
 
@@ -4176,7 +4176,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 }
 
                 _core.ClientCache?.FlushForContinuityLoss();
-                command.ValidateAdmission();
+                CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
                 cluster.RecordRejection(ref discovery, connection, initialRejection);
                 RecordRetryError(initialRejection, Math.Max(0, errorAttempts - 1), scriptTelemetry, onRetry, observation, new(connection.Host, connection.Port));
                 discoveryPending = true;
@@ -4283,8 +4283,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                     _core.ClientCache?.FlushForContinuityLoss();
                     // An accepted reply may outlive admission. Check before redirect discovery
                     // so a failed topology query cannot replace an expired retry budget.
-                    command.ValidateAdmission();
-                    var redirectToken = command.GetRedirectCancellationToken(cancellationToken);
+                    CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
+                    var redirectToken = CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in command, cancellationToken);
 
                     if (redirectToken != cancellationToken)
                     {
@@ -6547,14 +6547,14 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         public void OnAccepted()
         {
-            command.OnAccepted();
+            CommandDispatchAdmission<TCommand>.OnAccepted(in command);
             execution.RecordAccepted();
         }
 
-        public void ValidateAdmission() => command.ValidateAdmission();
+        public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
-            => command.GetResponseCancellationToken(admissionToken);
+            => CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, admissionToken);
 
         public int CursorArgumentIndex => command.CursorArgumentIndex;
 

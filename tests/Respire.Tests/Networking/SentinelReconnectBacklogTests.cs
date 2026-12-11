@@ -47,7 +47,7 @@ public partial class SentinelRoutingTests
     }
 
     private readonly struct BorrowedBacklogCommand(byte[] key, BacklogCallbacks callbacks,
-        CancellationToken responseToken) : IRespCommand
+        CancellationToken responseToken) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 

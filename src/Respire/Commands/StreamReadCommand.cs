@@ -35,6 +35,47 @@ internal readonly struct StreamReadCommand(RespireValue[] keys, RespireStreamId[
 
     public bool TryGetClusterSlot(out int slot) => keys[0].TryGetClusterSlot(out slot);
 
+    public int GetWriteSizeHint()
+    {
+        var integerOption = CommandWriteSizeHint.Bulk(20);
+        var length = CommandWriteSizeHint.HeaderLength
+            + (group is null ? CommandOptionFrames.XREAD.Length : CommandOptionFrames.XREADGROUP.Length)
+            + (count.HasValue ? CommandOptionFrames.COUNT.Length + integerOption : 0)
+            + (maxCount.HasValue ? CommandOptionFrames.MAXCOUNT.Length + integerOption : 0)
+            + (maxSize.HasValue ? CommandOptionFrames.MAXSIZE.Length + integerOption : 0)
+            + (blockMilliseconds.HasValue ? CommandOptionFrames.BLOCK.Length + integerOption : 0)
+            + (claimMinIdleMilliseconds.HasValue ? CommandOptionFrames.CLAIM.Length + integerOption : 0)
+            + (noAck ? CommandOptionFrames.NOACK.Length : 0)
+            + CommandOptionFrames.STREAMS.Length;
+
+        if (group is not null)
+        {
+            length = CommandWriteSizeHint.For(checked(length + CommandOptionFrames.GROUP.Length),
+                ((RespireValue)group).GetWriteSizeHint(), ((RespireValue)consumer!).GetWriteSizeHint());
+        }
+
+        length = CommandWriteSizeHint.Add(length, keys);
+
+        if (length == 0)
+        {
+            return 0;
+        }
+
+        foreach (var id in ids)
+        {
+            var idLength = ((RespireValue)id.Value).GetWriteSizeHint();
+
+            if (idLength < 0)
+            {
+                return 0;
+            }
+
+            length = checked(length + idLength);
+        }
+
+        return length;
+    }
+
     public void Write(ref RespWriter writer)
     {
         writer.WriteArrayHeader(2 + keys.Length * 2 + (count.HasValue ? 2 : 0) + (blockMilliseconds.HasValue ? 2 : 0)

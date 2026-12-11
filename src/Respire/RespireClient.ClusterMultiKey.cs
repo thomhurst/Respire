@@ -267,7 +267,7 @@ public sealed partial class RespireClient
         }
         finally
         {
-            command.OnAccepted();
+            CommandDispatchAdmission<TCommand>.OnAccepted(in command);
         }
     }
 

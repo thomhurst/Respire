@@ -27,6 +27,25 @@ internal readonly struct VectorCommand(Verb verb, RespireValue key, ReadOnlyMemo
 
     public bool TryGetClusterSlot(out int slot) => CommandRouting.TryGetClusterSlot(verb, 0, key, out slot);
 
+    public int GetWriteSizeHint()
+    {
+        var length = CommandWriteSizeHint.Add(CommandWriteSizeHint.For(verb, key.GetWriteSizeHint()), before);
+        length = CommandWriteSizeHint.Add(length, after);
+
+        if (length == 0)
+        {
+            return 0;
+        }
+
+        // A component's bulk bound also covers the writer's formatted-scalar reservation.
+        var components = encoding == RespireVectorEncoding.Fp32
+            ? checked(CommandOptionFrames.FP32.Length + CommandWriteSizeHint.Bulk(checked(vector.Length * sizeof(float))))
+            : checked(CommandOptionFrames.VALUES.Length + CommandWriteSizeHint.Bulk(20)
+                + checked(vector.Length * CommandWriteSizeHint.Bulk(16)));
+
+        return checked(length + components);
+    }
+
     public void Write(ref RespWriter writer)
     {
         writer.WriteArrayHeader(verb.Tokens + 1 + before.Length + after.Length +

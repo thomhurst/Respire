@@ -22,6 +22,7 @@ public class CommandAdmissionTests
         var protocol = new ProtocolCommand<Cmd>(new Cmd(Verbs.ReadOnly));
         var fence = cache.BeforeCommand("SET", new Cmd2(Verbs.Set, "allocation-key", "value"));
         var write = new MutationCommand<Cmd2>(new Cmd2(Verbs.Set, "allocation-key", "value"), fence);
+        var raw = new DynamicCommand(["GET", "allocation-key"], 1);
 
         try
         {
@@ -29,17 +30,26 @@ public class CommandAdmissionTests
             _ = MeasureDispatchAdmission(cache, in read);
             _ = MeasureDispatchAdmission(cache, in write);
             _ = MeasureDispatchAdmission(cache, in protocol);
+            _ = MeasureAdmissionHooks(in read);
+            _ = MeasureAdmissionHooks(in raw);
+            _ = MeasureAdmissionHooks(in write);
             _ = MeasureAllocatingControl();
             var measured = AllocationMeasurement.WithoutConcurrentGc(() => (
                 Disabled: MeasureDispatchAdmission(null, in read),
                 Read: MeasureDispatchAdmission(cache, in read),
                 Write: MeasureDispatchAdmission(cache, in write),
                 Protocol: MeasureDispatchAdmission(cache, in protocol),
+                ReadHooks: MeasureAdmissionHooks(in read),
+                RawHooks: MeasureAdmissionHooks(in raw),
+                WrapperHooks: MeasureAdmissionHooks(in write),
                 Control: MeasureAllocatingControl()));
             await Assert.That(measured.Disabled).IsEqualTo(0);
             await Assert.That(measured.Read).IsEqualTo(0);
             await Assert.That(measured.Write).IsEqualTo(0);
             await Assert.That(measured.Protocol).IsEqualTo(0);
+            await Assert.That(measured.ReadHooks).IsEqualTo(0);
+            await Assert.That(measured.RawHooks).IsEqualTo(0);
+            await Assert.That(measured.WrapperHooks).IsEqualTo(0);
             await Assert.That(measured.Control).IsGreaterThan(0);
         }
         finally { cache.CompleteMutation(in fence); }
@@ -54,6 +64,23 @@ public class CommandAdmissionTests
         for (var iteration = 0; iteration < 1024; iteration++)
         {
             cache?.ValidateDispatchAdmission(in command);
+        }
+
+        return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static long MeasureAdmissionHooks<TCommand>(in TCommand command)
+        where TCommand : struct, IRespCommand
+    {
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        for (var iteration = 0; iteration < 1024; iteration++)
+        {
+            CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
+            _ = CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, CancellationToken.None);
+            _ = CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in command, CancellationToken.None);
+            _ = CommandDispatchAdmission<TCommand>.GetMutationFence(in command);
         }
 
         return GC.GetAllocatedBytesForCurrentThread() - before;
@@ -80,7 +107,7 @@ public class CommandAdmissionTests
         public CancellationToken ResponseToken;
     }
 
-    private readonly struct AdmissionCommand(AdmissionState state, int sizeHint = 0) : IRespCommand
+    private readonly struct AdmissionCommand(AdmissionState state, int sizeHint = 0) : ICustomAdmissionCommand
     {
         public int GetWriteSizeHint() => sizeHint;
 
@@ -115,6 +142,22 @@ public class CommandAdmissionTests
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly) is not null))
         {
             await Assert.That(typeof(IMutationAdmissionCommand).IsAssignableFrom(command)).IsTrue();
+        }
+
+        // Dispatch skips admission hooks on unmarked commands, so an unmarked override would never run.
+        string[] admissionHooks = [nameof(IRespCommand.ValidateAdmission), nameof(IRespCommand.OnAccepted),
+            nameof(IRespCommand.GetResponseCancellationToken), nameof(IRespCommand.GetRedirectCancellationToken)];
+        var customAdmission = commands
+            .Concat(typeof(CommandAdmissionTests).Assembly.GetTypes().Where(type =>
+                type.IsValueType && typeof(IRespCommand).IsAssignableFrom(type)))
+            .Where(type => admissionHooks.Any(hook => type.GetMethod(hook,
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly) is not null))
+            .ToArray();
+        await Assert.That(customAdmission.Length).IsGreaterThanOrEqualTo(3);
+
+        foreach (var command in customAdmission)
+        {
+            await Assert.That(typeof(ICustomAdmissionCommand).IsAssignableFrom(command)).IsTrue();
         }
 
         var wrappers = commands.Where(type =>

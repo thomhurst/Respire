@@ -615,7 +615,7 @@ internal interface IStreamingRespCommand : IRespCommand
 /// Requires wrappers to choose admission, response cancellation, and acceptance behavior explicitly.
 /// Ordinary commands retain the defaults on <see cref="IRespCommand"/>.
 /// </summary>
-internal interface IRespCommandWrapper : IMutationAdmissionCommand
+internal interface IRespCommandWrapper : IMutationAdmissionCommand, ICustomAdmissionCommand
 {
     new bool IsConnectionProtocol
     {
@@ -636,6 +636,15 @@ internal interface IRespCommandWrapper : IMutationAdmissionCommand
     /// <remarks>Required so a wrapper cannot silently fall back to its own primary key, which a snapshot leaves empty.
     /// A wrapper that can be dispatched after the caller's storage is reused must return an owned key.</remarks>
     new bool TryGetTraceKey(out RespireValue key);
+}
+
+/// <summary>
+/// Marks a command that overrides <see cref="IRespCommand.ValidateAdmission"/>, <see cref="IRespCommand.OnAccepted"/>,
+/// <see cref="IRespCommand.GetResponseCancellationToken"/> or <see cref="IRespCommand.GetRedirectCancellationToken"/>.
+/// Dispatch skips these hooks for unmarked commands, so their default implementations are never boxed.
+/// </summary>
+internal interface ICustomAdmissionCommand : IRespCommand
+{
 }
 
 /// <summary>Explicitly carries a mutation fence; ordinary commands need no boxed default call.</summary>

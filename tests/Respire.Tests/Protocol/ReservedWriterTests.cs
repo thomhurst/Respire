@@ -117,6 +117,86 @@ public class ReservedWriterTests
     }
 
     [Test]
+    [Arguments(0)]
+    [Arguments(1)]
+    [Arguments(2)]
+    [Arguments(3)]
+    [Arguments(4)]
+    [Arguments(5)]
+    [Arguments(6)]
+    [Arguments(7)]
+    [Arguments(8)]
+    [Arguments(9)]
+    public async Task VectorSortedSetStreamAndLargeTextBoundsFitWithoutGrowth(int shape)
+    {
+        RespireValue key = RespireValue.Prefixed(new KeyPrefix("tenant:\uD800"), "\uDC00-é", default);
+        var vector = Enumerable.Range(0, 3072)
+            .Select(
+                index => (index % 3) switch
+                {
+                    0 => float.MinValue,
+                    1 => -float.Epsilon,
+                    _ => 1f / (index + 3)
+                }
+            )
+            .ToArray();
+        var limit = RespireConnection.ScratchRetainLimit;
+        IRespCommand command = shape switch
+        {
+            0 => new VectorCommand(RespireCommands.VectorSet.VADD.Verb, key, vector, RespireVectorEncoding.Fp32,
+                ["REDUCE", 128], ["member", "CAS", "EF", 200]),
+            1 => new VectorCommand(RespireCommands.VectorSet.VADD.Verb, key, vector, RespireVectorEncoding.Values,
+                ["REDUCE", 128], ["member", "CAS"]),
+            2 => new VectorCommand(RespireCommands.VectorSet.VSIM.Verb, key, vector.AsMemory(0, 3),
+                RespireVectorEncoding.Values, [], []),
+            3 => new SortedSetAddCommand(key, RespireSortedSetAddOptions.Nx | RespireSortedSetAddOptions.Ch,
+                "é😀", double.MinValue, increment: true),
+            4 => new SortedSetAddCommand(key, RespireSortedSetAddOptions.Xx | RespireSortedSetAddOptions.Gt
+                | RespireSortedSetAddOptions.Lt | RespireSortedSetAddOptions.Ch, default, 0,
+                pairs: [double.MaxValue, "a\uD800z", -double.Epsilon, key]),
+            5 => new StreamReadCommand([key], ["0-0"], null, null),
+            6 => new StreamReadCommand([key, "other"], ["$", "1-2"], int.MaxValue, long.MinValue, long.MaxValue,
+                long.MinValue, "grøup", "consümer😀", noAck: true, claimMinIdleMilliseconds: long.MaxValue),
+            7 => new Cmd2(Verbs.Set, "key", new string('a', limit + 1)),
+            8 => new Cmd2(Verbs.Set, "key", new string('é', limit) + "😀\uD800"),
+            _ => new Cmd2(Verbs.Set, "key", RespireValue.Prefixed(new KeyPrefix("tenant:\uD800"),
+                "\uDC00" + new string('a', limit), default)),
+        };
+        var sizeHint = command.GetWriteSizeHint();
+        await Assert.That(sizeHint).IsGreaterThan(0);
+
+        if (shape is 1 or >= 7)
+        {
+            // These frames must take the connection's direct path rather than grow and discard scratch.
+            await Assert.That(sizeHint).IsGreaterThan(limit);
+        }
+
+        var buffer = new WriteBuffer(sizeHint + 16);
+
+        try
+        {
+            var leadingLength = buffer.Capacity - sizeHint;
+            buffer.Append(Enumerable.Repeat((byte)0xA5, leadingLength).ToArray());
+            MemoryMarshal.TryGetArray(buffer.WrittenMemory, out var before);
+            var writer = new RespWriter(buffer, sizeHint);
+            command.Write(ref writer);
+            writer.Complete();
+            MemoryMarshal.TryGetArray(buffer.WrittenMemory, out var after);
+            await Assert.That(after.Array).IsSameReferenceAs(before.Array);
+            await Assert.That(buffer.Count - leadingLength).IsLessThanOrEqualTo(sizeHint);
+            var position = leadingLength;
+            await Assert.That(RespParser.TryParseValue(buffer.WrittenMemory.Span, ref position, out var reply))
+                .IsEqualTo(RespParseStatus.Done);
+
+            using (reply)
+            {
+                await Assert.That(position).IsEqualTo(buffer.Count);
+            }
+        }
+        finally { buffer.Release(); }
+    }
+
+    [Test]
     public async Task ScalarAndBinaryArgumentsFitTheirBounds()
     {
         RespireValue[] arguments = ["", "é😀\uD800", new byte[] { 0, 255, 13, 10 },

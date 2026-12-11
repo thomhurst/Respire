@@ -1,3 +1,4 @@
+using Respire.Commands;
 using Respire.Internal;
 using Respire.Protocol;
 
@@ -51,7 +52,7 @@ internal sealed partial class RespireConnection
             return false;
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
         ScheduleFlush(startedBatch);
         return true;
     }

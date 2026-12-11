@@ -299,7 +299,7 @@ public class ClusterReadyReplyTests
         await Assert.That(server.ReceivedCommands.Any(command => command.EndsWith(" ready", StringComparison.Ordinal))).IsFalse();
     }
 
-    private readonly struct AdmissionCommand(Verb verb, Action admit) : IRespCommand
+    private readonly struct AdmissionCommand(Verb verb, Action admit) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => verb.ReadKind;
 

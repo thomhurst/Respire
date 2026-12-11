@@ -71,7 +71,7 @@ internal sealed partial class RespireConnection
             }
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
         ScheduleFlush(startedBatch);
         return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, deadline);
     }

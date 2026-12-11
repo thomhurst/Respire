@@ -186,7 +186,7 @@ public class CommandDurationTests
         await Assert.That(server.ReceivedCommands.Any(command => command.StartsWith("GET "))).IsFalse();
     }
 
-    private readonly struct AdmissionFailureCommand(Exception error) : IRespCommand
+    private readonly struct AdmissionFailureCommand(Exception error) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 

@@ -562,9 +562,11 @@ internal sealed class FakeRespServer : IAsyncDisposable
                         }
                     }
                     catch (SocketException error) when (!_cts.IsCancellationRequested
-                        && error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
+                        && error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted
+                            or SocketError.Shutdown)
                     {
-                        // The peer closed while a (possibly delayed) reply was pending.
+                        // The peer closed while a (possibly delayed) reply was pending. macOS reports a send
+                        // after the peer's reset as EPIPE, which .NET maps to Shutdown.
                         _peerClosed.TrySetResult();
                         return;
                     }

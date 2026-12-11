@@ -63,7 +63,7 @@ public class FlushWakeTests
         await Assert.That(await first.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo("PONG");
     }
 
-    private readonly struct PausedProducer(TaskCompletionSource published, ManualResetEventSlim release) : IRespCommand
+    private readonly struct PausedProducer(TaskCompletionSource published, ManualResetEventSlim release) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 

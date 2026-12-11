@@ -28,6 +28,55 @@ internal readonly struct SortedSetAddCommand(
 
     public bool TryGetClusterSlot(out int slot) => key.TryGetClusterSlot(out slot);
 
+    public int GetWriteSizeHint()
+    {
+        var length = CommandWriteSizeHint.For(Verbs.ZAdd, key.GetWriteSizeHint());
+
+        if (length == 0)
+        {
+            return 0;
+        }
+
+        length = checked(length + OptionsLength(options) + (increment ? CommandOptionFrames.INCR.Length : 0));
+
+        // The single pair writes its score as a double, which the 32-byte bound covers.
+        return pairs is not null
+            ? CommandWriteSizeHint.Add(length, pairs)
+            : CommandWriteSizeHint.For(length, CommandWriteSizeHint.Bulk(32), member.GetWriteSizeHint());
+    }
+
+    private static int OptionsLength(RespireSortedSetAddOptions options)
+    {
+        var length = 0;
+
+        if ((options & RespireSortedSetAddOptions.Nx) != 0)
+        {
+            length += CommandOptionFrames.NX.Length;
+        }
+
+        if ((options & RespireSortedSetAddOptions.Xx) != 0)
+        {
+            length += CommandOptionFrames.XX.Length;
+        }
+
+        if ((options & RespireSortedSetAddOptions.Gt) != 0)
+        {
+            length += CommandOptionFrames.GT.Length;
+        }
+
+        if ((options & RespireSortedSetAddOptions.Lt) != 0)
+        {
+            length += CommandOptionFrames.LT.Length;
+        }
+
+        if ((options & RespireSortedSetAddOptions.Ch) != 0)
+        {
+            length += CommandOptionFrames.CH.Length;
+        }
+
+        return length;
+    }
+
     public void Write(ref RespWriter writer)
     {
         // Each validated option bit writes exactly one token below. Count verb/key, optional INCR,
