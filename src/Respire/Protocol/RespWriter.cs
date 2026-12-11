@@ -567,6 +567,11 @@ internal interface IRespCommand
         return false;
     }
 
+    /// <summary>Returns the first key passed to span enrichment.</summary>
+    /// <remarks>Only tracing reads this. A snapshot that keeps its key for tracing alone overrides it, so the
+    /// key does not change routing or cache invalidation.</remarks>
+    bool TryGetTraceKey(out RespireValue key) => TryGetPrimaryKey(out key);
+
     /// <summary>
     /// Supplies a Redis Cluster hash slot when the command has a routing key. Custom commands
     /// may override this using <see cref="RespireKey.ClusterSlot"/>; the default lets a cluster

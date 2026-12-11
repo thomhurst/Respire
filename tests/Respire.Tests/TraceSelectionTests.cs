@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Respire.Commands;
 using Respire.Internal;
+using Respire.Protocol;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -310,6 +312,52 @@ public class TraceSelectionTests
         Batch("PIPELINE", ["GET", "SET"]);
         Batch("MULTI", ["GET", "GET"], endpoint: true);
         await Assert.That(keys.SequenceEqual(["CLIENT LIST ", "EVALSHA ", "PIPELINE ", "MULTI GET "])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyOmitsRawScriptKeysAndKeepsPrefixedBinaryKeys()
+    {
+        var keys = new List<string>();
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        await using var server = new FakeRespServer(":1\r\n"u8.ToArray(), ":1\r\n"u8.ToArray(), "$-1\r\n"u8.ToArray(),
+            "$-1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var prefixed = client.WithKeyPrefix("app:");
+        using var capture = new Capture();
+
+        using (await client.ExecuteAsync("EVAL", "return 1", 1, "user:1"))
+        {
+        }
+
+        using (await client.ExecuteAsync("FCALL", "lib", 1, "user:2"))
+        {
+        }
+
+        using (await client.ExecuteAsync("GET", "user:3"))
+        {
+        }
+
+        _ = await prefixed.Strings.GetAsync<string>("bin:4"u8.ToArray());
+        await Assert.That(keys.SequenceEqual(["EVAL ", "FCALL ", "GET user:3", "GET app:bin:4"])).IsTrue();
+    }
+
+    [Test]
+    public async Task EnrichWithKeyReceivesKeyThroughCommandSnapshots()
+    {
+        var keys = new List<string>();
+        var source = "user:5"u8.ToArray();
+        var command = new Cmd1(Verbs.Get, new RespireValue(source.AsMemory()));
+        var unconfigured = SnapshotCommand.Create(in command);
+        using var configuration = new Configuration(null, enrichWithKey: (_, name, key) =>
+            keys.Add(name + " " + System.Text.Encoding.UTF8.GetString(key)));
+        var snapshot = SnapshotCommand.Create(in command);
+        source[0] = (byte)'x'; // The caller may reuse its buffer once the snapshot exists.
+        using var capture = new Capture();
+        RespireTelemetry.StartOperation("GET", "localhost", 6379, 0, in snapshot).Complete("GET", "localhost", 6379, 0);
+        await Assert.That(keys.SequenceEqual(["GET user:5"])).IsTrue();
+        await Assert.That(((IRespCommand)snapshot).TryGetPrimaryKey(out _)).IsFalse();
+        await Assert.That(unconfigured.TryGetTraceKey(out _)).IsFalse();
     }
 
     [Test]

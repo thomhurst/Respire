@@ -54,7 +54,7 @@ public sealed class RespireTracingOptions
     /// <remarks>
     /// Follows the same rules as <see cref="Enrich"/> and runs after it when both are set. The key is the command's
     /// first routing key as sent to the server, so it includes any key prefix. It is empty for keyless commands,
-    /// pipelines, transactions, scripts and pub/sub spans. Respire never records the key itself; the callback decides
+    /// pipelines, transactions, scripts, functions and pub/sub spans. Respire never records the key itself; the callback decides
     /// what, if anything, to derive from it. The key is read only when a listener records the span and this callback is set.
     /// </remarks>
     public RespireCommandSpanEnricher? EnrichWithKey
@@ -100,6 +100,8 @@ public static class RespireTracing
     private static RespireTracingOptions Current => Volatile.Read(ref _options);
 
     internal static Func<string, bool>? CommandFilter => Current.CommandFilter;
+
+    internal static bool HasKeyEnrichment => Current.EnrichWithKey is not null;
 
     internal static bool IncludesCommand(Func<string, bool>? filter, string operation)
     {
@@ -152,7 +154,8 @@ public static class RespireTracing
         {
             ReadOnlySpan<byte> key = default;
 
-            if (command.TryGetPrimaryKey(out var primaryKey) && !primaryKey.IsNull)
+            // Scripts and functions report an empty key whether they run through a helper or a raw command.
+            if (!IsScriptOperation(operation) && command.TryGetTraceKey(out var primaryKey) && !primaryKey.IsNull)
             {
                 if (primaryKey.TryGetByteMemory(out var memory))
                 {
@@ -176,6 +179,9 @@ public static class RespireTracing
             }
         }
     }
+
+    private static bool IsScriptOperation(string operation)
+        => operation is "EVAL" or "EVALSHA" or "EVAL_RO" or "EVALSHA_RO" or "FCALL" or "FCALL_RO";
 
     private static void Enrich(Action<Activity, string>? enrich, Activity activity, string operation)
     {

@@ -815,6 +815,9 @@ internal static partial class RespireTelemetry
         return scope;
     }
 
+    /// <summary>Starts an operation whose key enrichment receives an empty key.</summary>
+    /// <remarks>Use it for keyless, multi-command or script spans; a single-command dispatch site that holds its
+    /// command passes it to the generic overload so <see cref="RespireTracingOptions.EnrichWithKey"/> gets the key.</remarks>
     public static OperationScope StartOperation(
         string operation,
         string? host,

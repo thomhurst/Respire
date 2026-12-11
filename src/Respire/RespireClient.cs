@@ -6565,6 +6565,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
 
+        public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
+
         public bool TryGetClusterSlot(out int slot) => command.TryGetClusterSlot(out slot);
 
         public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)

@@ -96,6 +96,8 @@ public sealed partial class RespireClient
 
         public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
 
+        public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
+
         public bool TryGetClientCacheKey(string operation, out ClientCacheCommandKey key)
             => command.TryGetClientCacheKey(operation, out key);
 

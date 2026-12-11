@@ -164,7 +164,7 @@ from it.
 - For a multi-key command such as `MGET` or `DEL`, the key is the first key, the one cluster
   routing uses.
 - The key is empty for keyless commands such as `PING`, for pipelines and transactions, for
-  scripts, and for pub/sub spans.
+  scripts and functions (including raw `EVAL` and `FCALL` commands), and for pub/sub spans.
 - The bytes are only valid during the call. Copy anything you keep.
 - It follows the same rules as `Enrich`: it runs once per recorded span, after `Enrich` when
   both are set, and an exception is ignored. Respire reads the key only when a listener
