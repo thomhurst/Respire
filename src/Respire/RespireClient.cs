@@ -3822,6 +3822,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             key = request.PrimaryKey.AsValue();
             return true;
         }
+
+        // The physical-key metadata can differ from the key on the wire; report the snapshot's key like other paths.
+        public bool TryGetTraceKey(out RespireValue key) => snapshot.TryGetTraceKey(out key);
     }
 
     private sealed class CacheQueryRedirect(ClientSideCacheCoordinator cache, ClientSideCacheCoordinator.QueryReadToken token)

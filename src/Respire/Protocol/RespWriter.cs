@@ -631,6 +631,11 @@ internal interface IRespCommandWrapper : IMutationAdmissionCommand
     new CancellationToken GetResponseCancellationToken(CancellationToken admissionToken);
 
     new void OnAccepted();
+
+    /// <summary>Returns the wrapped command's span enrichment key.</summary>
+    /// <remarks>Required so a wrapper cannot silently fall back to its own primary key, which a snapshot leaves empty.
+    /// A wrapper that can be dispatched after the caller's storage is reused must return an owned key.</remarks>
+    new bool TryGetTraceKey(out RespireValue key);
 }
 
 /// <summary>Explicitly carries a mutation fence; ordinary commands need no boxed default call.</summary>

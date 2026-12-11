@@ -30,7 +30,7 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
             return new SnapshotCommand(buffer.WrittenMemory.ToArray(), slot, command.ReadKind, command.CursorArgumentIndex,
                 captureCacheMetadata ? command.GetClientCacheMetadata(string.Empty) : default,
                 captureCacheMetadata ? command.GetCacheMutation(string.Empty) : RespireCacheMutation.Unknown,
-                command.RetryCategory, command.HasOpaqueCursor, SnapshotTraceKey(in command));
+                command.RetryCategory, command.HasOpaqueCursor, RespireTracing.SnapshotTraceKey(in command));
         }
         finally
         {
@@ -65,12 +65,6 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
         key = traceKey;
         return !traceKey.IsNull;
     }
-
-    // The snapshot drops the command, so keep its key for span enrichment, owned like the frame.
-    // Copy it only when key enrichment is configured.
-    private static RespireValue SnapshotTraceKey<TCommand>(in TCommand command)
-        where TCommand : struct, IRespCommand
-        => RespireTracing.HasKeyEnrichment && command.TryGetTraceKey(out var key) ? key.Snapshot() : default;
 }
 
 // Generic command shapes: an array header, the pre-encoded verb, then N bulk-string arguments.

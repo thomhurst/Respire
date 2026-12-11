@@ -546,6 +546,8 @@ internal static partial class RespireTelemetry
 
     public static bool IsEnabled => Source.HasListeners() || IsMetricEnabled(RespireMetricGroups.Command, OperationDuration);
 
+    internal static bool HasTraceListeners => Source.HasListeners();
+
     internal static bool IsOperationEnabled(string operation)
         => Source.HasListeners() || IsCommandMetricEnabled(operation);
 

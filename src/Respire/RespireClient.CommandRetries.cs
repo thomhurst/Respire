@@ -847,6 +847,8 @@ public sealed partial class RespireClient
 
         public bool TryGetClusterSlot(out int slot) => state.TryGetClusterSlot(out slot);
 
+        public bool TryGetTraceKey(out RespireValue key) => state.TryGetTraceKey(out key);
+
         public bool IsConnectionProtocol => false;
 
         public void ValidateAdmission() => command.ValidateAdmission();

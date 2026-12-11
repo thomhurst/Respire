@@ -346,6 +346,8 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
 
         public bool TryGetPrimaryKey(out RespireValue key) => _command.TryGetPrimaryKey(out key);
 
+        public bool TryGetTraceKey(out RespireValue key) => RespireTracing.TryGetTraceKey(in _command, out key);
+
         public bool TryGetClusterSlot(out int slot) => _command.TryGetClusterSlot(out slot);
 
         public void Write(ref RespWriter writer) => _command.Write(ref writer);

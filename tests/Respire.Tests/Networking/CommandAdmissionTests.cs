@@ -136,6 +136,9 @@ public class CommandAdmissionTests
             await Assert.That(wrapper.GetMethod(nameof(IRespCommand.GetCacheMutation),
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 .IsNotNull();
+            await Assert.That(wrapper.GetMethod(nameof(IRespCommand.TryGetTraceKey),
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                .IsNotNull();
             await Assert.That(wrapper.GetMethod(nameof(IRespCommand.GetClientCacheMetadata),
                 BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
                 .IsNotNull();

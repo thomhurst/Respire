@@ -13,6 +13,7 @@ internal sealed class ImmediateRetryState
     private static readonly ObjectPool<ImmediateRetryState, PoolPolicy> Pool = new(256);
     private readonly WriteBuffer _buffer = new(256);
     private int? _slot;
+    private RespireValue _traceKey;
 
     internal RespireCommandRetryCategory Category
     {
@@ -35,6 +36,7 @@ internal sealed class ImmediateRetryState
         {
             state.Category = command.RetryCategory;
             state._slot = command.TryGetClusterSlot(out var slot) ? slot : null;
+            state._traceKey = RespireTracing.SnapshotTraceKey(in command);
             var writer = new RespWriter(state._buffer, command.GetWriteSizeHint());
             command.Write(ref writer);
             writer.Complete();
@@ -51,6 +53,13 @@ internal sealed class ImmediateRetryState
     {
         slot = _slot.GetValueOrDefault();
         return _slot.HasValue;
+    }
+
+    // Attempts can start after the caller reuses its key buffer, for example from the reconnect backlog.
+    internal bool TryGetTraceKey(out RespireValue key)
+    {
+        key = _traceKey;
+        return !key.IsNull;
     }
 
     internal void Accepted()
@@ -72,6 +81,7 @@ internal sealed class ImmediateRetryState
         _buffer.Release();
         Category = default;
         _slot = null;
+        _traceKey = default;
         IsRetry = false;
         AcceptedAttempt = false;
         Retries = 0;

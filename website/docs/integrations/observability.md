@@ -169,6 +169,11 @@ from it.
 - It follows the same rules as `Enrich`: it runs once per recorded span, after `Enrich` when
   both are set, and an exception is ignored. Respire reads the key only when a listener
   records the span and `EnrichWithKey` is set, so there is no cost otherwise.
+- Some sends outlive your key buffer: client-side cache misses, hedged reads, retried commands
+  and commands queued while a connection reconnects. For these, Respire copies the key when the
+  command is queued, but only while `EnrichWithKey` is set and a listener is attached. If you
+  set `EnrichWithKey` or attach a listener after such a command was queued, its span gets an
+  empty key.
 
 ### Cancelled commands
 

@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Diagnostics;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire;
@@ -56,6 +57,9 @@ public sealed class RespireTracingOptions
     /// first routing key as sent to the server, so it includes any key prefix. It is empty for keyless commands,
     /// pipelines, transactions, scripts, functions and pub/sub spans. Respire never records the key itself; the callback decides
     /// what, if anything, to derive from it. The key is read only when a listener records the span and this callback is set.
+    /// Sends that can start after the caller's key buffer is reused (cache misses, hedged reads, retries and reconnect
+    /// backlogs) copy the key when queued, only while this callback is set and a listener exists; a span for such a
+    /// send that was queued earlier gets an empty key.
     /// </remarks>
     public RespireCommandSpanEnricher? EnrichWithKey
     {
@@ -101,7 +105,24 @@ public static class RespireTracing
 
     internal static Func<string, bool>? CommandFilter => Current.CommandFilter;
 
-    internal static bool HasKeyEnrichment => Current.EnrichWithKey is not null;
+    /// <summary>
+    /// Copies a command's span enrichment key into owned storage for a command that outlives the caller's buffers,
+    /// or returns a null value when there is no listener or no <see cref="RespireTracingOptions.EnrichWithKey"/> callback.
+    /// </summary>
+    /// <remarks>
+    /// Whether the span is sampled is unknown until it starts, and the caller may reuse its key buffer first, so
+    /// the copy cannot wait for a recorded span. A listener or callback added after the copy point sees an empty key.
+    /// </remarks>
+    internal static RespireValue SnapshotTraceKey<TCommand>(in TCommand command)
+        where TCommand : struct, IRespCommand
+        => Current.EnrichWithKey is not null && RespireTelemetry.HasTraceListeners && command.TryGetTraceKey(out var key)
+            ? key.Snapshot()
+            : default;
+
+    /// <summary>Reads a wrapped command's span enrichment key, including the interface default for a concrete struct.</summary>
+    internal static bool TryGetTraceKey<TCommand>(in TCommand command, out RespireValue key)
+        where TCommand : struct, IRespCommand
+        => command.TryGetTraceKey(out key);
 
     internal static bool IncludesCommand(Func<string, bool>? filter, string operation)
     {
@@ -168,9 +189,9 @@ public static class RespireTracing
                 }
             }
 
-            enrichWithKey(activity, operation, key);
+            EnrichWithKey(enrichWithKey, activity, operation, key);
         }
-        catch (Exception) { } // Diagnostics must not change command outcomes.
+        catch (Exception) { } // Reading the key must not change command outcomes either.
         finally
         {
             if (rented is not null)
