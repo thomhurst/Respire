@@ -16,15 +16,18 @@ before it measures anything.
 
 ## Run on GitHub Actions
 
-The `benchmark-valkey-glide.yml` workflow runs on Linux with .NET 11 and a
-`valkey/valkey:9.0` container on localhost. Start it in one of two ways:
+The `benchmark-valkey-glide.yml` workflow runs on `ubicloud-standard-8` (8 vCPUs /
+4 physical AMD EPYC cores) with .NET 11 and a `valkey/valkey:9.0` container on
+`127.0.0.1:6379` (`--network host`, persistence disabled, pinned to a dedicated
+physical core while the client runs on the remaining cores). Start it in one of
+two ways:
 
 ```sh
-# Measure a pull request head (short job)
+# Measure a pull request head (default job)
 gh pr edit <number> --add-label run-valkey-glide-benchmarks
 
 # Manual run with a chosen filter and job preset
-gh workflow run benchmark-valkey-glide.yml -f job=medium -f filter='*'
+gh workflow run benchmark-valkey-glide.yml -f job=default -f filter='*'
 ```
 
 To measure a later push, remove the label and add it again. Results go to the

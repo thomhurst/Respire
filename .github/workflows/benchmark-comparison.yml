@@ -19,9 +19,9 @@ on:
         required: false
         default: '*'
       job:
-        description: 'BenchmarkDotNet job preset (medium matches the scheduled run)'
+        description: 'BenchmarkDotNet job preset (default matches the scheduled run)'
         required: false
-        default: medium
+        default: default
         type: choice
         options:
           - dry
@@ -30,9 +30,9 @@ on:
           - medium
           - long
       runs:
-        description: 'Independent runs, each on its own runner (docs publish the median ratio)'
+        description: 'Independent runs, each on its own runner (1 on dedicated hardware; use 3 or 5 for multi-run checks)'
         required: false
-        default: '3'
+        default: '1'
         type: choice
         options:
           - '1'
@@ -50,29 +50,19 @@ permissions:
 jobs:
   comparison-benchmarks:
     name: Benchmark (${{ matrix.framework }}, run ${{ matrix.round }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 360
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 60
     env:
       STACKEXCHANGE_REDIS_BENCHMARK_VERSION: ${{ inputs.stackexchange-version || 'repository' }}
+      REDIS_IMAGE: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
 
     strategy:
       fail-fast: false
       matrix:
         framework: [net11.0]
-        # Each run gets its own runner VM. A single shared runner can shift a ratio by several
-        # percent, so the docs publish the median ratio across runs instead of one run.
-        round: ${{ fromJSON(inputs.runs == '1' && '[1]' || inputs.runs == '5' && '[1,2,3,4,5]' || '[1,2,3]') }}
-
-    services:
-      redis:
-        image: mirror.gcr.io/library/redis:8.12
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
+        # Dedicated 4-physical-core runners default to 1 run to keep paid runtime short;
+        # manual dispatches can still request 3 or 5 runs across separate runners.
+        round: ${{ fromJSON(inputs.runs == '3' && '[1,2,3]' || inputs.runs == '5' && '[1,2,3,4,5]' || '[1]') }}
 
     steps:
       # Load infrastructure from the workflow revision, independently of benchmark source revisions.
@@ -102,12 +92,43 @@ jobs:
           dotnet-version: |
             11.0.x
 
+      - name: Assign disjoint server and client CPUs
+        run: python3 .github/scripts/split_benchmark_cpus.py --github-env
+
+      - name: Configure host and start pinned Redis
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          cpuset_args=()
+          if [ -n "${SERVER_CPUS:-}" ]; then
+            cpuset_args=(--cpuset-cpus "$SERVER_CPUS")
+          fi
+          docker run -d --name redis --network host --ulimit nofile=65536:65536 \
+            "${cpuset_args[@]}" "$REDIS_IMAGE" \
+            redis-server \
+            --bind 127.0.0.1 \
+            --port 6379 \
+            --protected-mode no \
+            --save "" \
+            --appendonly no \
+            --dynamic-hz no \
+            --slowlog-log-slower-than -1 \
+            --tcp-backlog 511 \
+            --maxclients 10000
+          for _ in $(seq 1 30); do
+            if docker exec redis redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo '::error::Redis did not answer PING within 30 seconds'
+          docker logs redis
+          exit 1
+
       - name: Build benchmarks
         run: dotnet build benchmarks/Respire.ComparisonBenchmarks -c Release -f ${{ matrix.framework }}
 
       - name: Record dependency and rig metadata
-        env:
-          REDIS_CONTAINER_ID: ${{ job.services.redis.id }}
         run: |
           artifacts=benchmarks/Respire.ComparisonBenchmarks/BenchmarkDotNet.Artifacts
           mkdir -p "$artifacts"
@@ -116,11 +137,14 @@ jobs:
             echo "Commit: $GITHUB_SHA"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "Requested StackExchange.Redis: $STACKEXCHANGE_REDIS_BENCHMARK_VERSION"
-            echo "Runner image: $ImageOS $ImageVersion"
-            echo 'Redis endpoint: localhost:6379 (Docker port mapping, no TLS)'
-            docker inspect "$REDIS_CONTAINER_ID" --format 'Redis image: {{.Config.Image}}'
-            docker inspect "$REDIS_CONTAINER_ID" --format 'Redis image ID: {{.Image}}'
-            docker exec "$REDIS_CONTAINER_ID" redis-server --version
+            echo "Runner: ubicloud-standard-8 (${RUNNER_NAME:-unknown})"
+            echo "Runner OS: $(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-unknown}" || printf '%s' "${ImageOS:-unknown} ${ImageVersion:-}")"
+            echo "Server CPUs: ${SERVER_CPUS:-unpinned}"
+            echo "Client CPUs: ${CLIENT_CPUS:-unpinned}"
+            echo 'Redis endpoint: 127.0.0.1:6379 (--network host, persistence disabled, no TLS)'
+            docker inspect redis --format 'Redis image: {{.Config.Image}}'
+            docker inspect redis --format 'Redis image ID: {{.Image}}'
+            docker exec redis redis-server --version
             uname -a
             lscpu
             dotnet --info
@@ -130,19 +154,25 @@ jobs:
       - name: Run comparison benchmarks
         working-directory: benchmarks/Respire.ComparisonBenchmarks
         env:
-          REDIS_HOST: localhost
+          REDIS_HOST: 127.0.0.1
           REDIS_PORT: 6379
           BENCH_FILTER: ${{ github.event.inputs.filter || '*' }}
-          # The scheduled/default manual run uses medium; dry validates setup only.
-          BENCH_JOB: ${{ github.event.inputs.job || (github.event_name == 'schedule' && 'medium' || 'short') }}
+          # The scheduled/default manual run uses default; dry validates setup only.
+          BENCH_JOB: ${{ github.event.inputs.job || 'default' }}
         run: |
-          dotnet run -c Release -f ${{ matrix.framework }} --no-build -- \
-            --filter "$BENCH_FILTER" \
-            --job "$BENCH_JOB" \
-            --launchCount 2 \
-            --statisticalTest 5% \
-            --exporters json markdown \
+          cmd=(
+            dotnet run -c Release -f ${{ matrix.framework }} --no-build --
+            --filter "$BENCH_FILTER"
+            --job "$BENCH_JOB"
+            --statisticalTest 5%
+            --exporters json markdown
             --artifacts ./BenchmarkDotNet.Artifacts
+          )
+          if [ -n "${CLIENT_CPUS:-}" ] && command -v taskset >/dev/null 2>&1; then
+            taskset -c "$CLIENT_CPUS" "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
 
       - name: Publish results to job summary
         if: always()
@@ -175,13 +205,16 @@ jobs:
           path: benchmarks/Respire.ComparisonBenchmarks/BenchmarkDotNet.Artifacts/
           retention-days: 90
 
+      - name: Stop Redis container
+        if: always()
+        run: docker rm -f redis || true
+
   publish-to-docs:
     name: Publish benchmark documentation
     needs: comparison-benchmarks
     # Docs are refreshed only from full, higher-iteration runs: the weekly scheduled run,
     # or a manual dispatch using the repository baseline, default filter and a
-    # measurement job longer than short and more than one run. Version-specific runs are
-    # reviewed separately.
+    # measurement job longer than short. Version-specific runs are reviewed separately.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
@@ -189,8 +222,7 @@ jobs:
         github.event.inputs.filter == '*' &&
         (inputs.stackexchange-version == 'repository' || inputs.stackexchange-version == '') &&
         github.event.inputs.job != 'dry' &&
-        github.event.inputs.job != 'short' &&
-        inputs.runs != '1'))
+        github.event.inputs.job != 'short'))
     runs-on: ubuntu-latest
 
     permissions:

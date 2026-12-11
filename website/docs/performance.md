@@ -10,9 +10,9 @@ socket writes automatically, and most commands allocate little or nothing per ca
 
 ## Results against StackExchange.Redis
 
-These figures come from BenchmarkDotNet runs on .NET 10, on a 4-core GitHub-hosted Linux runner
-talking to a local Redis 8.10 container. Each comparison is between clients in the same run.
-For the full, weekly-refreshed tables, see [Benchmarks](./benchmarks).
+These figures come from BenchmarkDotNet runs on .NET 10, on a 4-vCPU (2 physical cores)
+GitHub-hosted Linux runner talking to a local Redis 8.10 container. Each comparison is between
+clients in the same run. For the full, weekly-refreshed tables, see [Benchmarks](./benchmarks).
 
 **Concurrent and pipelined reads.** When many GETs are in flight at once, Respire completes
 them faster:
