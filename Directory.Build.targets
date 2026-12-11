@@ -14,6 +14,18 @@
     <Features>$(Features);runtime-async=on</Features>
   </PropertyGroup>
 
+  <!-- BenchmarkDotNet builds a generated project under benchmarks/Respire.Benchmarks/.bdn/<id>, empties
+       it before every run, and passes ArtifactsPath into it as a global property. Every project it
+       references would then compile again from scratch on each run, once per comparison phase.
+       Dropping ArtifactsPath at the project references of the benchmark project and of the generated
+       one lets them resolve to their normal bin/obj outputs, which an earlier
+       `dotnet build -c Release` of the benchmark project leaves up to date. -->
+  <ItemDefinitionGroup Condition="$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)').StartsWith('$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', 'benchmarks'))'))">
+    <ProjectReference>
+      <UndefineProperties>%(UndefineProperties);ArtifactsPath</UndefineProperties>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+
   <!-- NuGet gathers the referenced projects' actual PackageVersion values immediately
        before GenerateNuspec. Pin shipping friends and packages that explicitly opt
        into lockstep versions, leaving other dependencies with their normal ranges. -->

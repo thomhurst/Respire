@@ -13,6 +13,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   inflight-comparison:
     if: github.event.label.name == 'run-inflight-benchmarks'

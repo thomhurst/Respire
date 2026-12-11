@@ -99,6 +99,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   compare:
     name: Compare (${{ matrix.framework }})
@@ -253,20 +258,54 @@ jobs:
               paths.append(path)
           paths[1].parent.mkdir(parents=True, exist_ok=True)
           shutil.copyfile(*paths)
+      - name: Build both pinned sources once
+        shell: python
+        run: |
+          import os, subprocess
+          from pathlib import Path
+          # Restore one source at a time so the two restores cannot race on the shared NuGet
+          # cache, then compile both at once. Every phase below runs with --no-build, and
+          # Directory.Build.targets keeps BenchmarkDotNet's per-phase build of its generated
+          # project on these outputs instead of recompiling every referenced project.
+          project = 'benchmarks/Respire.Benchmarks'
+          for source in ('baseline', 'candidate'):
+              with Path(f'build-{source}.log').open('w') as log:
+                  subprocess.run(['dotnet', 'restore', project], cwd=source,
+                                 stdout=log, stderr=subprocess.STDOUT, check=True)
+          builds = {}
+          for source in ('baseline', 'candidate'):
+              log = Path(f'build-{source}.log').open('a')
+              builds[source] = (log, subprocess.Popen(
+                  ['dotnet', 'build', project, '-c', 'Release', '-f', os.environ['FRAMEWORK'],
+                   '--no-restore', '--disable-build-servers'],
+                  cwd=source, stdout=log, stderr=subprocess.STDOUT))
+          failed = []
+          for source, (log, process) in builds.items():
+              if process.wait() != 0:
+                  failed.append(source)
+              log.close()
+          for source in failed:
+              print(f'::error::The {source} source did not build with the candidate fixture; see build-{source}.log.')
+          assert not failed, 'Build failed: ' + ', '.join(failed)
       - name: Validate and measure against bracketing controls
         shell: python
         run: |
           import os, subprocess
           from pathlib import Path
           workspace = Path(os.environ['GITHUB_WORKSPACE'])
+          # Medium normally starts two processes per case. One gives the same 15 measured
+          # iterations at half the cost; an improvement gate keeps two, because it needs the
+          # narrower confidence interval that the extra samples give.
+          launches = ['--launchCount', '2' if os.environ['IMPROVEMENT_METHODS'] else '1']
           for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
               source = 'candidate' if phase.startswith('candidate') else 'baseline'
               job = 'Dry' if phase.endswith('validation') else os.environ['BENCH_JOB']
               with Path(f'{phase}.log').open('w') as log:
                   subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=source, stdout=log, check=True)
                   subprocess.run(['dotnet', 'run', '--project', 'benchmarks/Respire.Benchmarks',
-                                  '-c', 'Release', '-f', os.environ['FRAMEWORK'], '--',
+                                  '-c', 'Release', '-f', os.environ['FRAMEWORK'], '--no-build', '--',
                                   '--filter', os.environ['BENCH_FILTER'], '--job', job,
+                                  *(launches if job == 'Medium' else []),
                                   '--exporters', 'json', 'markdown',
                                   '--artifacts', str(workspace / 'results' / phase)],
                                  cwd=source, stdout=log, stderr=subprocess.STDOUT, check=True)
