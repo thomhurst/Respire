@@ -247,7 +247,8 @@ internal sealed partial class RespireConnection
             var firstPayload = GetFirstStreamedPayload(command, payloadReader, firstChunk, out var completesFrame);
             var requestWriteStart = 0L;
             var write = AppendStreamingFrame(command, includeStart: true, in firstPayload,
-                completesFrame ? source : null, ref requestWriteStart, out var startedBatch, writeObservation);
+                completesFrame ? source : null, ref requestWriteStart, out var startedBatch, writeObservation,
+                completionCancellation: effectiveCancellation, completionDeadline: timeoutCancellation);
 
             if (!completesFrame)
             {
@@ -264,7 +265,8 @@ internal sealed partial class RespireConnection
                 effectiveCancellation.ThrowIfCancellationRequested();
                 var finalPayload = GetFinalStreamedPayload(command, payloadReader);
                 write = AppendStreamingFrame(command, includeStart: false, in finalPayload, source,
-                    ref requestWriteStart, out startedBatch);
+                    ref requestWriteStart, out startedBatch, completionCancellation: effectiveCancellation,
+                    completionDeadline: timeoutCancellation);
             }
 
             phase = StreamedSetPhase.ResponseQueued;
@@ -864,7 +866,8 @@ internal sealed partial class RespireConnection
     private Task AppendStreamingFrame(
         in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
         PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
-        CommandWriteObservation? writeObservation = null)
+        CommandWriteObservation? writeObservation = null, CancellationToken completionCancellation = default,
+        StreamDeadlineCancellation? completionDeadline = null)
     {
         lock (_writeGate)
         {
@@ -900,6 +903,11 @@ internal sealed partial class RespireConnection
 
                 if (endSource is not null)
                 {
+                    // Copying a sequence can run caller code (a custom MemoryManager) that outlasts
+                    // the deadline or observes cancellation. Recheck before the trailer and reply are
+                    // published; the rollback below removes this call's appends. Only the flags are
+                    // read: an armed deadline timer sets them, and nothing here takes another lock.
+                    ThrowIfStreamCompletionCancelled(completionCancellation, completionDeadline);
                     var writer = new RespWriter(_activeBuffer, StreamedSetCommand.GetEndWriteSizeHint());
                     command.WriteEnd(ref writer);
                     writer.Complete();
@@ -946,5 +954,16 @@ internal sealed partial class RespireConnection
 
             return _activeBuffer.WriteCompletion;
         }
+    }
+
+    private static void ThrowIfStreamCompletionCancelled(
+        CancellationToken cancellation, StreamDeadlineCancellation? deadline)
+    {
+        if (deadline is { IsCancellationRequested: true })
+        {
+            deadline.Token.ThrowIfCancellationRequested();
+        }
+
+        cancellation.ThrowIfCancellationRequested();
     }
 }

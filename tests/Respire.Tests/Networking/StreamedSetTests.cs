@@ -920,6 +920,32 @@ public sealed class StreamedSetTests
     }
 
     [Test]
+    public async Task CancellationDuringFinalPayloadCopyQueuesNoFrame()
+    {
+        await using var server = new CountingSetServer();
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, new()
+        {
+            Protocol = RespireProtocol.Resp2,
+        });
+        using var cancellation = new CancellationTokenSource();
+        // The whole payload is the final chunk, so its copy shares one write-gate hold with the
+        // header and trailer. Caller code that runs during that copy can outlast the deadline or
+        // observe cancellation, and the frame must then be rolled back instead of completed.
+        using var payloadMemory = new CancelOnAccessMemoryManager(cancellation);
+        var command = new StreamedSetCommand(
+            (RespireValue)"copy-cancel", new ReadOnlySequence<byte>(payloadMemory.Memory), default, RespireSetWhen.Always);
+
+        var error = await Assert.That(async () => await connection.SendCheckedAsync(in command, cancellation.Token, commandName: "SET"))
+            .Throws<OperationCanceledException>();
+        using var ping = await connection.SendCheckedAsync(new Cmd(new Verb("PING")), commandName: "PING");
+
+        await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
+        await Assert.That(payloadMemory.AccessCount).IsGreaterThan(1);
+        await Assert.That(ping.AsString()).IsEqualTo("PONG");
+        await Assert.That(server.Commands).IsEquivalentTo(new[] { "PING" });
+    }
+
+    [Test]
     public async Task StreamedSetSupportsCommandTimeoutsLongerThanTimerRange()
     {
         await using var server = new CountingSetServer();
@@ -3031,6 +3057,35 @@ public sealed class StreamedSetTests
             => Interlocked.Increment(ref _accessCount) == 1
                 ? _bytes
                 : throw new InvalidOperationException("Test memory access failure.");
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+        }
+    }
+
+    private sealed class CancelOnAccessMemoryManager(CancellationTokenSource cancellation) : MemoryManager<byte>
+    {
+        private readonly byte[] _bytes = [1, 2, 3, 4];
+        private int _accessCount;
+
+        internal int AccessCount => Volatile.Read(ref _accessCount);
+
+        public override Span<byte> GetSpan()
+        {
+            // MemoryManager.Memory reads the span once for its length; later reads copy the payload.
+            if (Interlocked.Increment(ref _accessCount) > 1)
+            {
+                cancellation.Cancel();
+            }
+
+            return _bytes;
+        }
 
         public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
 
