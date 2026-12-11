@@ -467,7 +467,8 @@ public class FakeTransactionParityTests(Redis7ReferenceContainer fixture)
             "ARCOUNT", "ARGET", "ARGETRANGE", "ARGREP", "ARINFO", "ARLASTITEMS", "ARLEN",
             "ARMGET", "ARNEXT", "AROP", "ARSCAN",
             "HIMPORT PREPARE", "HIMPORT DISCARD", "HIMPORT DISCARDALL",
-            "SUBSCRIBE", "UNSUBSCRIBE", "PUBLISH", "XREAD",
+            "SUBSCRIBE", "UNSUBSCRIBE", "PSUBSCRIBE", "PUNSUBSCRIBE", "SSUBSCRIBE", "SUNSUBSCRIBE",
+            "PUBLISH", "SPUBLISH", "PUBSUB", "XREAD",
             // Group cursor/PEL changes do not invalidate WATCH, unlike XGROUP CREATE ... MKSTREAM.
             "XREADGROUP", "XACK", "XPENDING", "XINFO", "XAUTOCLAIM",
             // These vectors use built-in worker scripts, which do not modify stream contents.
