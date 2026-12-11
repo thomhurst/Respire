@@ -1,4 +1,5 @@
 using Respire.Commands;
+using Respire.Infrastructure;
 using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
@@ -150,7 +151,8 @@ public sealed partial class RespireClient
         // These routes can retry or clean up after native inspection. They retain the
         // generation-bound owner, including the logical cache mutation fence.
         var core = _core;
-        RespireEndpoint? endpoint = null;
+        // The endpoint is read only when selection fails, so a successful dispatch skips it.
+        RespireConnectionMultiplexer? selecting = null;
 
         try
         {
@@ -164,13 +166,13 @@ public sealed partial class RespireClient
             }
 
             ObjectDisposedException.ThrowIf(core.Disposed, this);
-            endpoint = multiplexer.ActiveConnectionEndpoint;
+            selecting = multiplexer;
             connection = (UsesPrimaryBacklog ? SelectPrimaryBacklogConnection(default) : multiplexer.GetConnection())!;
             return connection is not null;
         }
         catch (Exception error)
         {
-            RespireTelemetry.RecordError(error, internallyHandled: false, endpoint: endpoint);
+            RespireTelemetry.RecordError(error, internallyHandled: false, endpoint: selecting?.ActiveConnectionEndpoint);
             throw;
         }
     }

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
+using System.Diagnostics.CodeAnalysis;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Respire.Commands;
 using Respire.Internal;
@@ -40,9 +42,12 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     private readonly ConcurrentDictionary<RetiredClientIdentity, byte> _retiredServerClientIds = new();
     private readonly Lock _stateNotificationGate = new();
     private readonly Queue<StateNotification> _stateNotifications = [];
-    private uint _next;
-    private int _disposed;
-    private int _retired;
+    // Every selection advances this shared round-robin cursor. It lives on its own cache
+    // line so the increments do not invalidate the read-mostly fields that dispatch reads.
+    private readonly SelectionCursor _rotation = new();
+    // Connected, retired and disposed flags in one field, so steady-state selection reads one
+    // volatile value instead of three. Flags are only ever added.
+    private int _lifecycleState;
     private bool _retirementDrained;
     // Cold lifecycle transitions share this gate; normal selection reads only volatile state.
     // A reconnect reserves ownership before starting so shutdown also awaits unpublished work.
@@ -57,8 +62,18 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     private int _trackServerClientIds;
     private RespireServerException? _correctionOrderingFailure;
     private volatile bool _correctionOrderingReady;
-    private volatile bool _connected;
     private bool _publishingStateNotifications;
+
+    private const int ConnectedState = 1;
+    private const int RetiredState = 2;
+    private const int DisposedState = 4;
+
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private sealed class SelectionCursor
+    {
+        [FieldOffset(64)]
+        internal uint Next;
+    }
 
     public string Host
     {
@@ -72,9 +87,19 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
 
     public int ConnectionCount => _connections.Length;
 
-    internal bool IsRetired => Volatile.Read(ref _retired) != 0;
+    internal bool IsRetired => (Volatile.Read(ref _lifecycleState) & RetiredState) != 0;
 
-    private bool IsOperational => !IsRetired && Volatile.Read(ref _disposed) == 0;
+    private bool IsDisposed => (Volatile.Read(ref _lifecycleState) & DisposedState) != 0;
+
+    // Disposal also sets the retired flag, so this excludes both.
+    private bool IsOperational => !IsRetired;
+
+    // The next round-robin start; tests use it to pin which slot the next selection takes.
+    internal uint SelectionRotation
+    {
+        get => Volatile.Read(ref _rotation.Next);
+        set => Volatile.Write(ref _rotation.Next, value);
+    }
 
     internal bool HasPendingCorrectionFences => !_retiredServerClientIds.IsEmpty;
 
@@ -83,7 +108,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     // Published only after accepted work drained and every failed-socket identity was collected.
     internal bool RetirementDrained => Volatile.Read(ref _retirementDrained);
 
-    internal bool IsInitialized => _connected;
+    internal bool IsInitialized => (Volatile.Read(ref _lifecycleState) & ConnectedState) != 0;
 
     internal bool HasReliableCorrectionOrdering => _correctionOrderingReady;
 
@@ -283,7 +308,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     {
         get
         {
-            if (Volatile.Read(ref _disposed) != 0 || IsRetired || !_connected)
+            if (Volatile.Read(ref _lifecycleState) != ConnectedState)
             {
                 return false;
             }
@@ -325,7 +350,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
 
     internal bool HasConnection(Func<RespireConnection, bool> predicate)
     {
-        if (Volatile.Read(ref _disposed) != 0 || IsRetired || !_connected)
+        if (Volatile.Read(ref _lifecycleState) != ConnectedState)
         {
             return false;
         }
@@ -394,7 +419,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     {
         ThrowIfUnavailable();
 
-        if (_connected)
+        if (IsInitialized)
         {
             return;
         }
@@ -422,7 +447,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
         {
             ThrowIfUnavailable();
 
-            if (_connected)
+            if (IsInitialized)
             {
                 return;
             }
@@ -453,7 +478,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                         Volatile.Write(ref _connections[i], connections[i]);
                     }
 
-                    _connected = true;
+                    Interlocked.Or(ref _lifecycleState, ConnectedState);
                 }
 
                 for (var i = 0; i < connections.Length; i++)
@@ -494,7 +519,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     public RespireConnection GetConnection()
         => _connections.Length == 1
             ? GetSingleConnection()
-            : GetConnection(Interlocked.Increment(ref _next));
+            : GetConnection(Interlocked.Increment(ref _rotation.Next));
 
     // A ready-only read may yield to its bounded backlog before ROLE validation. Return
     // the actual rotation ticket so that this handoff does not skip the unvalidated socket.
@@ -507,13 +532,13 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
             return GetSingleConnection();
         }
 
-        var start = Interlocked.Increment(ref _next);
+        var start = Interlocked.Increment(ref _rotation.Next);
         rotation = start;
         return GetConnection(start, preferredZone);
     }
 
     internal void RestoreReadSelectionRotation(uint rotation)
-        => Interlocked.CompareExchange(ref _next, unchecked(rotation - 1), rotation);
+        => Interlocked.CompareExchange(ref _rotation.Next, unchecked(rotation - 1), rotation);
 
     // Diagnostics must not schedule reconnects or initialize an unused connection slot.
     internal RespireConnection? GetExistingHealthConnection()
@@ -550,20 +575,15 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
             return GetSingleConnection();
         }
 
-        var start = affinity is { } value ? unchecked((uint)value) : Interlocked.Increment(ref _next);
+        var start = affinity is { } value ? unchecked((uint)value) : Interlocked.Increment(ref _rotation.Next);
         return GetConnection(start, zone);
     }
 
     private RespireConnection GetConnection(uint startIndex, string? preferredZone = null)
     {
-        ThrowIfUnavailable();
-
-        if (!_connected)
+        if (Volatile.Read(ref _lifecycleState) != ConnectedState)
         {
-            throw new RespireConnectionException(
-                $"Not connected to {ActiveConnectionEndpoint}. Use RespireClient.ConnectAsync to establish a connection before use, " +
-                "and check the endpoint, network reachability, TLS settings, and credentials if connection setup fails.")
-            { Endpoint = ActiveConnectionEndpoint };
+            ThrowNotSelectable();
         }
 
         RespireConnection? fallback = null;
@@ -597,32 +617,57 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
             return fallback;
         }
 
-        ThrowIfUnavailable();
-        ThrowIfRecoveryExhausted();
-        throw new RespireConnectionException($"No healthy connections to {ActiveConnectionEndpoint}. Check connection state notifications and the reconnect policy.") { Endpoint = ActiveConnectionEndpoint };
+        ThrowNoHealthyConnection();
+        return null;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private RespireConnection GetSingleConnection()
     {
-        ThrowIfUnavailable();
-
-        if (!_connected)
+        if (Volatile.Read(ref _lifecycleState) == ConnectedState
+            && Volatile.Read(ref _connections[0]) is { IsAcceptingCommands: true } connection)
         {
-            throw new RespireConnectionException(
-                $"Not connected to {ActiveConnectionEndpoint}. Use RespireClient.ConnectAsync to establish a connection before use, " +
-                "and check the endpoint, network reachability, TLS settings, and credentials if connection setup fails.")
-            { Endpoint = ActiveConnectionEndpoint };
+            return connection;
         }
 
-        var connection = Volatile.Read(ref _connections[0]);
+        return GetSingleConnectionSlow();
+    }
 
-        if (connection is { IsAcceptingCommands: true })
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private RespireConnection GetSingleConnectionSlow()
+    {
+        if (Volatile.Read(ref _lifecycleState) != ConnectedState)
+        {
+            ThrowNotSelectable();
+        }
+
+        // A replacement may have been published since the inlined read.
+        if (Volatile.Read(ref _connections[0]) is { IsAcceptingCommands: true } connection)
         {
             return connection;
         }
 
         ScheduleReconnect(0);
+        ThrowNoHealthyConnection();
+        return null;
+    }
+
+    // Throws the disposed or retired exception first, then the not-connected one.
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowNotSelectable()
+    {
+        ThrowIfUnavailable();
+        throw new RespireConnectionException(
+            $"Not connected to {ActiveConnectionEndpoint}. Use RespireClient.ConnectAsync to establish a connection before use, " +
+            "and check the endpoint, network reachability, TLS settings, and credentials if connection setup fails.")
+        { Endpoint = ActiveConnectionEndpoint };
+    }
+
+    [DoesNotReturn]
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ThrowNoHealthyConnection()
+    {
         ThrowIfUnavailable();
         ThrowIfRecoveryExhausted();
         throw new RespireConnectionException($"No healthy connections to {ActiveConnectionEndpoint}. Check connection state notifications and the reconnect policy.") { Endpoint = ActiveConnectionEndpoint };
@@ -691,7 +736,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                     {
                         await connection.EnsureServerClientIdAsync(cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (IsConnectionLoss(ex) && Volatile.Read(ref _disposed) == 0)
+                    catch (Exception ex) when (IsConnectionLoss(ex) && !IsDisposed)
                     {
                         RecordRetiredConnectionIdentity(connection);
                         ScheduleReconnect(slot);
@@ -714,7 +759,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                     {
                         await ValidateClientKillPermissionAsync(connection, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (IsConnectionLoss(ex) && Volatile.Read(ref _disposed) == 0)
+                    catch (Exception ex) when (IsConnectionLoss(ex) && !IsDisposed)
                     {
                         RecordRetiredConnectionIdentity(connection);
                         var slot = FindSlot(connection);
@@ -819,7 +864,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     {
         ThrowIfUnavailable();
 
-        if (!_connected)
+        if (!IsInitialized)
         {
             // Never connected: nothing can be buffered anywhere, so there is nothing to order
             // against and nothing to correct.
@@ -1050,7 +1095,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     /// <remarks>Success clears the obligations; the original retirement task keeps its failure.</remarks>
     internal async ValueTask FenceRetiredConnectionsAsync(CancellationToken cancellationToken = default)
     {
-        if (Volatile.Read(ref _disposed) != 0)
+        if (IsDisposed)
         {
             throw new CorrectionFenceDisposedException();
         }
@@ -1059,7 +1104,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
 
         try
         {
-            if (Volatile.Read(ref _disposed) != 0)
+            if (IsDisposed)
             {
                 throw new CorrectionFenceDisposedException();
             }
@@ -1681,7 +1726,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ThrowIfUnavailable()
     {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        ObjectDisposedException.ThrowIf(IsDisposed, this);
 
         if (IsRetired)
         {
@@ -1723,7 +1768,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
             {
                 lock (_maintenanceHandlersGate)
                 {
-                    Volatile.Write(ref _retired, 1);
+                    Interlocked.Or(ref _lifecycleState, RetiredState);
                 }
 
                 publish = QueueLifecycleNotificationUnderLock(new StateNotification(null, RespireConnectionState.Disconnected, null));
@@ -1861,7 +1906,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                 {
                     await FenceRetiredConnectionsAsync(_abortCancellation.Token).ConfigureAwait(false);
                 }
-                catch (CorrectionFenceDisposedException error) when (Volatile.Read(ref _disposed) != 0)
+                catch (CorrectionFenceDisposedException error) when (IsDisposed)
                 {
                     throw new OperationCanceledException(
                         "Disposal prevented retirement from fencing failed Redis connections.", error, _abortCancellation.Token);
@@ -1983,8 +2028,7 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
                 lock (_maintenanceHandlersGate)
                 {
                     var boundary = ClusterSlotMutationClock.Next();
-                    Volatile.Write(ref _disposed, 1);
-                    Volatile.Write(ref _retired, 1);
+                    Interlocked.Or(ref _lifecycleState, DisposedState | RetiredState);
                     CloseMaintenanceHandlerEpoch(boundary);
                 }
 

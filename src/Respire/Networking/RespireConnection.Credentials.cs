@@ -76,7 +76,7 @@ internal sealed partial class RespireConnection
         {
             ThrowIfRetired();
 
-            if (_dead)
+            if (IsDead)
             {
                 throw new RespireConnectionException($"Connection to {Host}:{Port} is closed.") { Endpoint = new(Host, Port) };
             }

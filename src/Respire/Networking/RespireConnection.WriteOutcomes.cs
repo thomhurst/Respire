@@ -167,7 +167,7 @@ internal sealed partial class RespireConnection
             // Abort and sender selection share this gate. An unselected active buffer cannot
             // be sent after Abort. A selected buffer may already have entered an ambiguous
             // socket/TLS write, even when its successful-byte counter has not advanced.
-            return _dead && claimed <= start
+            return IsDead && claimed <= start
                 ? CommandWriteOutcome.DefinitelyUnwritten
                 : CommandWriteOutcome.EffectMayHaveReachedServer;
         }

@@ -94,9 +94,7 @@ public class AvailabilityZoneRoutingTests
         }
         // Model the post-selection MOVING boundary. The next ordinary selection picks a
         // remote socket, while another local socket remains eligible on the same owner.
-        typeof(Respire.Infrastructure.RespireConnectionMultiplexer)
-            .GetField("_next", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
-            .SetValue(owner, unchecked((uint)(remote.MultiplexerSlot - 1)));
+        owner.SelectionRotation = unchecked((uint)(remote.MultiplexerSlot - 1));
         var command = new Respire.Commands.Cmd1(Respire.Commands.Verbs.Get, "key");
         var read = ReadAsync();
         Task retirement = Task.CompletedTask;
@@ -192,8 +190,6 @@ public class AvailabilityZoneRoutingTests
         var owner = selected.Multiplexer!;
         var remote = Enumerable.Range(0, 4).Select(owner.GetConnection)
             .First(connection => connection.AvailabilityZone == "remote");
-        var cursor = typeof(Respire.Infrastructure.RespireConnectionMultiplexer)
-            .GetField("_next", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
         var retired = 0;
         Task retirement = Task.CompletedTask;
         using var listener = new System.Diagnostics.ActivityListener
@@ -211,9 +207,9 @@ public class AvailabilityZoneRoutingTests
                 // Telemetry starts after endpoint/socket selection and before enqueue. Reproduce
                 // that exact retirement boundary without changing the live multiplexer owner.
                 var current = owner.GetConnectionForZone("local",
-                    mode == 1 ? slot : unchecked((int)(uint)cursor.GetValue(owner)!));
+                    mode == 1 ? slot : unchecked((int)owner.SelectionRotation));
                 retirement = current.RetireAsync();
-                cursor.SetValue(owner, unchecked((uint)(remote.MultiplexerSlot - 1)));
+                owner.SelectionRotation = unchecked((uint)(remote.MultiplexerSlot - 1));
             },
         };
         System.Diagnostics.ActivitySource.AddActivityListener(listener);
