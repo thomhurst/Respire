@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Net.Sockets;
 using System.Diagnostics;
 using Respire.Commands;
@@ -12,8 +13,13 @@ namespace Respire.Networking;
 /// </summary>
 internal sealed class WriteBuffer
 {
+    private readonly int _initialCapacity;
     private byte[] _array;
     private int _count;
+    // GC-owned storage on the Pinned Object Heap, retained for the buffer's lifetime. Growth
+    // moves to pooled unpinned arrays, so a spike never pins a large array permanently.
+    private byte[]? _pinnedArray;
+    private OversizedBufferTrim _trim;
     private TaskCompletionSource? _writeCompletion;
     private List<BorrowedPayload>? _borrowedPayloads;
     private List<ArraySegment<byte>>? _sendSegments;
@@ -92,11 +98,15 @@ internal sealed class WriteBuffer
     /// <summary>Consumes actual socket progress without losing an unsent suffix of any segment.</summary>
     internal static void ConsumeSentSegments(List<ArraySegment<byte>> segments, int sent)
     {
-        while (segments.Count != 0 && sent >= segments[0].Count)
+        var consumed = 0;
+
+        while (consumed < segments.Count && sent >= segments[consumed].Count)
         {
-            sent -= segments[0].Count;
-            segments.RemoveAt(0);
+            sent -= segments[consumed].Count;
+            consumed++;
         }
+
+        segments.RemoveRange(0, consumed);
 
         if (sent != 0)
         {
@@ -142,9 +152,17 @@ internal sealed class WriteBuffer
     private void InvalidateWriters() => _writerGuard.Invalidate();
 #endif
 
-    public WriteBuffer(int initialCapacity)
+    /// <param name="initialCapacity">Capacity that the buffer returns to after a transient spike.</param>
+    /// <param name="pinned">
+    /// Pre-pin the retained storage so a Windows socket send skips allocating a native pin handle
+    /// on every batch. Use it only for buffers sent directly on a socket.
+    /// </param>
+    public WriteBuffer(int initialCapacity, bool pinned = false)
     {
-        _array = RespirePools.WriteBuffers.Rent(initialCapacity);
+        _initialCapacity = initialCapacity;
+        _array = pinned
+            ? _pinnedArray = GC.AllocateUninitializedArray<byte>(initialCapacity, pinned: true)
+            : RespirePools.WriteBuffers.Rent(initialCapacity);
     }
 
     /// <summary>Bytes in this buffer's owned array; gathered payloads have separate storage.</summary>
@@ -171,7 +189,11 @@ internal sealed class WriteBuffer
             }
 
 #endif
-            return _array.AsMemory(0, _count);
+            // A pinned array alone is insufficient: ordinary AsMemory still allocates a native
+            // GCHandle in Memory.Pin. The pre-pinned flag survives every Memory.Slice operation.
+            return ReferenceEquals(_array, _pinnedArray)
+                ? MemoryMarshal.CreateFromPinnedArray(_array, 0, _count)
+                : _array.AsMemory(0, _count);
         }
     }
 
@@ -241,7 +263,12 @@ internal sealed class WriteBuffer
 
     public void Reset()
     {
-        ReleaseBorrowedPayloads();
+        // Serialization scratch resets per command and never borrows payloads.
+        if (_borrowedPayloads is not null)
+        {
+            ReleaseBorrowedPayloads();
+        }
+
         _count = 0;
 #if DEBUG
         _writerGuard.MarkPublished();
@@ -253,6 +280,45 @@ internal sealed class WriteBuffer
     {
         ReleaseBorrowedPayloads();
         Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
+    }
+
+    /// <summary>
+    /// Completes a sent buffer's waiters and readies it for reuse. Only the flush loop calls this,
+    /// while it still owns the buffer, so storage left by a transient spike can be released.
+    /// </summary>
+    public void CompleteFlush()
+    {
+        CompleteWrite();
+        var flushed = _count;
+        _count = 0;
+
+#if DEBUG
+        _writerGuard.MarkPublished();
+        InvalidateWriters();
+#endif
+
+        if (_pinnedArray is null
+            ? OversizedBufferTrim.IsOversized(_array.Length, _initialCapacity)
+            : !ReferenceEquals(_array, _pinnedArray))
+        {
+            TrimAfterFlush(flushed);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void TrimAfterFlush(int flushed)
+    {
+        if (!_trim.ShouldTrim(flushed, _initialCapacity))
+        {
+            return;
+        }
+
+        var oversized = _array;
+        _array = _pinnedArray ?? RespirePools.WriteBuffers.Rent(_initialCapacity);
+        RespirePools.WriteBuffers.Return(oversized);
+#if DEBUG
+        InvalidateWriters();
+#endif
     }
 
     public void FailWrite(Exception exception)
@@ -291,7 +357,13 @@ internal sealed class WriteBuffer
 
         var newArray = RespirePools.WriteBuffers.Rent(newSize);
         _array.AsSpan(0, _count).CopyTo(newArray);
-        RespirePools.WriteBuffers.Return(_array);
+
+        // The retained pinned array is GC-owned and must never enter the unpinned pool.
+        if (!ReferenceEquals(_array, _pinnedArray))
+        {
+            RespirePools.WriteBuffers.Return(_array);
+        }
+
         _array = newArray;
 #if DEBUG
         InvalidateWriters();
@@ -304,7 +376,9 @@ internal sealed class WriteBuffer
         _gatheredSend?.Dispose();
         _gatheredSend = null;
         var array = _array;
+        var pooled = !ReferenceEquals(array, _pinnedArray);
         _array = [];
+        _pinnedArray = null;
         _count = 0;
 
 #if DEBUG
@@ -312,7 +386,7 @@ internal sealed class WriteBuffer
         InvalidateWriters();
 
 #endif
-        if (array.Length > 0)
+        if (pooled && array.Length > 0)
         {
             RespirePools.WriteBuffers.Return(array);
         }

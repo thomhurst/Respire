@@ -439,8 +439,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         _completions.AdaptiveDispatchEnabled = options.ContinuationDispatch == RespireContinuationDispatch.Adaptive;
         _sourcePool = new PendingResponsePool(options.CompletionSourcePoolSize, _runContinuationsAsynchronously);
         _streamPayloadPool = options.StreamPayloadPool ?? ArrayPool<byte>.Shared;
-        _activeBuffer = new WriteBuffer(options.WriteBufferSize);
-        _spareBuffer = new WriteBuffer(options.WriteBufferSize);
+        // Pre-pin direct socket sends on Windows, matching the receive buffer.
+        var pinWrites = OperatingSystem.IsWindows() && _stream is null;
+        _activeBuffer = new WriteBuffer(options.WriteBufferSize, pinWrites);
+        _spareBuffer = new WriteBuffer(options.WriteBufferSize, pinWrites);
         _responseTimeout = options.ResponseTimeout;
         _gatheredWriteTimeout = options.EffectiveGatheredWriteStallTimeout;
         _commandTimeout = options.CommandTimeout;
@@ -3689,8 +3691,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         CompleteGatheredWriteWatch();
                     }
 
-                    sending.CompleteWrite();
-                    sending.Reset();
+                    sending.CompleteFlush();
                     sending = null;
 
                     if (IsRetired)
@@ -3745,6 +3746,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var receiveBuffer = ReceiveBuffer.Rent(_receiveBufferSize, pinned: OperatingSystem.IsWindows() && _stream is null);
         var buffer = receiveBuffer.Array;
+        var receiveTrim = new OversizedBufferTrim();
         // Return to the bulk-header path after top-level RESP3 attributes, including
         // fragmented metadata, before the parser consumes a streamed payload.
         var parser = new RespParseState(DirectFillThreshold, stopAfterAttributes: true);
@@ -3936,6 +3938,18 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 // Make room, then receive.
                 if (start == end)
                 {
+                    // Every buffered byte is parsed and delivered values own their bytes, so
+                    // storage that one large reply grew can return to the configured size.
+                    if (OversizedBufferTrim.IsOversized(buffer.Length, _receiveBufferSize)
+                        && parser.IsIdle
+                        && receiveTrim.ShouldTrim(end, _receiveBufferSize))
+                    {
+                        var smaller = receiveBuffer.Shrink(_receiveBufferSize);
+                        receiveBuffer.Return();
+                        receiveBuffer = smaller;
+                        buffer = receiveBuffer.Array;
+                    }
+
                     start = 0;
                     end = 0;
                 }
