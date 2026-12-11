@@ -683,11 +683,17 @@ public class DispatchResponseObservationTests
         // coverage collector or background work left by the suite. Own the process
         // as well as the region; never retry or ignore a lost region in this child.
         var pending = new ValueTask<BurstResult>[10000];
+        var replies = new BurstReply[pending.Length];
+
+        for (var index = 0; index < replies.Length; index++)
+        {
+            replies[index] = new BurstReply();
+        }
 
         for (var index = 0; index < 4; index++)
         {
-            _ = MeasureBurst(pending, false);
-            _ = MeasureBurst(pending, true);
+            _ = MeasureBurst(pending, replies, false);
+            _ = MeasureBurst(pending, replies, true);
         }
 
         var measured = AllocationMeasurement.WithoutConcurrentGc(() =>
@@ -717,7 +723,7 @@ public class DispatchResponseObservationTests
                 ExhaustBurstRegionBudget();
             }
 
-            return (MeasureBurst(pending, mode == "allocating"), MeasureBurst(pending, true));
+            return (MeasureBurst(pending, replies, mode == "allocating"), MeasureBurst(pending, replies, true));
         });
         Console.WriteLine($"Burst: {measured.Item1} bytes; positive control: {measured.Item2} bytes.");
 
@@ -737,13 +743,25 @@ public class DispatchResponseObservationTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long MeasureBurst(ValueTask<BurstResult>[] pending, bool control)
+    private static long MeasureBurst(ValueTask<BurstResult>[] pending, BurstReply[] replies, bool control)
     {
         var before = GC.GetAllocatedBytesForCurrentThread();
 
+        // Keep every reply pending until all dispatches have started, so the burst holds
+        // pending.Length live dispatch owners instead of reusing one completed owner.
         for (var index = 0; index < pending.Length; index++)
         {
-            pending[index] = DispatchResponseSource<BurstResult>.Run(42, static (value, _) => new(new BurstResult(value)));
+            pending[index] = DispatchResponseSource<BurstResult>.Run(replies[index], static (reply, _) => reply.Start());
+
+            if (pending[index].IsCompleted)
+            {
+                throw new InvalidOperationException("Dispatch completed before its reply.");
+            }
+        }
+
+        for (var index = 0; index < pending.Length; index++)
+        {
+            replies[index].Complete(42);
         }
 
         for (var index = 0; index < pending.Length; index++)
@@ -763,6 +781,27 @@ public class DispatchResponseObservationTests
     }
 
     private readonly record struct BurstResult(int Value);
+
+    // A reusable pending reply, allocated before measurement.
+    private sealed class BurstReply : IValueTaskSource<BurstResult>
+    {
+        private ManualResetValueTaskSourceCore<BurstResult> _core;
+
+        public ValueTask<BurstResult> Start()
+        {
+            _core.Reset();
+            return new(this, _core.Version);
+        }
+
+        public void Complete(int value) => _core.SetResult(new BurstResult(value));
+
+        public BurstResult GetResult(short token) => _core.GetResult(token);
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags) => _core.OnCompleted(continuation, state, token, flags);
+    }
 
     [Test]
     [NotInParallel]
