@@ -87,7 +87,7 @@ internal sealed partial class RespireConnection
         string operation)
         where TCommand : struct, IRespCommand
     {
-        var started = RespireTelemetry.CaptureOperationStart(operation);
+        var started = RespireTelemetry.CaptureCommandDurationStart(operation);
         var source = StringPendingResponseSource.Rent(operation,
             duration: new RespireTelemetry.DurationObservation(this, started),
             runContinuationsAsynchronously: _runContinuationsAsynchronously);
@@ -116,7 +116,7 @@ internal sealed partial class RespireConnection
         string operation)
         where TCommand : struct, IRespCommand
     {
-        var started = RespireTelemetry.CaptureOperationStart(operation);
+        var started = RespireTelemetry.CaptureCommandDurationStart(operation);
         var source = BytesPendingResponseSource.Rent(operation,
             duration: new RespireTelemetry.DurationObservation(this, started),
             runContinuationsAsynchronously: _runContinuationsAsynchronously);
@@ -146,7 +146,7 @@ internal sealed partial class RespireConnection
         ResponseConverter<TState, TResult> converter, bool transferOwnership)
         where TCommand : struct, IRespCommand
     {
-        var started = RespireTelemetry.CaptureOperationStart(operation);
+        var started = RespireTelemetry.CaptureCommandDurationStart(operation);
         var source = ConvertedPendingResponseSource<TState, TResult>.Rent(state, converter, transferOwnership, operation,
             duration: new RespireTelemetry.DurationObservation(this, started),
             runContinuationsAsynchronously: _runContinuationsAsynchronously);
