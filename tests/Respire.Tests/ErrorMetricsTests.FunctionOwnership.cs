@@ -238,7 +238,7 @@ public partial class ErrorMetricsTests
             await Task.Delay(1, deadline.Token);
         }
 
-        var observation = (ErrorObservation.FinalOwner)typeof(DispatchResponseSource<T>).GetField("_owner", flags)!.GetValue(source)!;
+        var observation = (ErrorObservation.FinalOwner)typeof(DispatchObservationOwner).GetField("_owner", flags)!.GetValue(source)!;
         await Assert.That(observation.IsEmpty).IsTrue();
         return await pending;
     }

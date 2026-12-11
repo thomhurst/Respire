@@ -141,23 +141,29 @@ internal sealed class BytesPendingResponseSource : PendingResponse, IValueTaskSo
 
     protected override void ResetAndReturn() => Pool.Return(this);
 
+    // Runs after consumption and again on pool reset; write only fields that still hold state.
     private void Clear()
     {
-        try
+        if (_hasDirectResult)
         {
-            DisposeResponse(ref _response, ref _hasResponse);
-        }
-        finally
-        {
-            _response = default;
             _directResult = null;
-            _hasResponse = false;
             _hasDirectResult = false;
-            _observeErrors = false;
+        }
+
+        if (!_observation.IsEmpty)
+        {
             _observation = default;
-            // Keep the operation until the receive reference releases a canceled reply.
+        }
+
+        if (_duration.IsActive)
+        {
             _duration = default;
         }
+
+        _observeErrors = false;
+        // DisposeResponse drops ownership before disposal can throw, so it runs last.
+        DisposeResponse(ref _response, ref _hasResponse);
+        // Keep the operation until the receive reference releases a canceled reply.
     }
 
     private readonly struct PoolPolicy : IPooledObjectPolicy<BytesPendingResponseSource>

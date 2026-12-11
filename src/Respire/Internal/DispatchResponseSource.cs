@@ -46,11 +46,13 @@ internal static class DispatchResponseSource
         finally { current.Value = previous; }
     }
 
+    // Void routes own their response directly; wrapping them in a boolean source would add
+    // two pooled async state machines and two continuation hops to every command.
     internal static ValueTask Run<TState>(TState state,
         Func<TState, RespireTelemetry.ErrorObservation, ValueTask> send)
-        => Complete(DispatchResponseSource<bool>.Run((State: state, Send: send),
-            static (state, observation) => Await(state.Send(state.State, observation))));
+        => VoidDispatchResponseSource.Run(state, send);
 
+    // Facet routes that still adapt void responses to a boolean owner.
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
     internal static async ValueTask<bool> Await(ValueTask response)
@@ -69,51 +71,42 @@ internal static class DispatchResponseSource
 /// Owns a logical dispatch before preflight and through its final response and cleanup.
 /// ErrorObservation storage is acquired only when dispatch encounters a failure.
 /// </summary>
-internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult>, IDispatchObservation
+internal abstract class DispatchObservationOwner : IDispatchObservation
 {
-    // Retained caller responses can outlive native completion across a 50 x 200 burst.
-    internal const int MaxPoolSize = 10000;
-    private static readonly ObjectPool<DispatchResponseSource<TResult>, Policy> Pool = new(MaxPoolSize);
     private readonly Lock _gate = new();
     private readonly Action _continue;
     private Action<object?>? _continuation;
     private object? _continuationState;
-    private ValueTask<TResult> _response;
     private ErrorObservation.FinalOwner _owner;
     private RespireEndpoint? _endpoint;
     private long _generation;
-    private short _version;
+    // Set under the gate whenever _owner holds a lease, so retry-free dispatches read
+    // their attempt count without taking the gate.
+    private int _hasFailureOwner;
     private bool _closed;
 
-    private DispatchResponseSource() => _continue = InvokeContinuation;
+    private protected DispatchObservationOwner() => _continue = InvokeContinuation;
 
-    // Facet entries can contain spans, so begin ownership without capturing their
-    // arguments in a delegate. Construction finishes synchronously before Attach.
-    internal static DispatchResponseSource<TResult> Start()
+    private protected short Version
     {
-        var source = Pool.Rent();
-
-        lock (source._gate)
-        {
-            source._generation = unchecked(source._generation + 1);
-            source._closed = false;
-        }
-
-        return source;
+        get; set;
     }
 
     internal RespireTelemetry.ErrorObservation Observation => new(this, _generation);
 
-    internal ValueTask<TResult> Attach(ValueTask<TResult> response)
+    private protected void Begin()
     {
-        _response = response;
-        return new(this, _version);
+        lock (_gate)
+        {
+            _generation = unchecked(_generation + 1);
+            _closed = false;
+        }
     }
 
     internal void Fail(Exception error)
     {
         Finish(error);
-        Pool.Return(this);
+        ReturnToPool();
     }
 
     // Detached recovery has no caller-facing failure. Its handled observations are
@@ -121,32 +114,19 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
     internal void CompleteInternal()
     {
         Finish(null);
-        Pool.Return(this);
+        ReturnToPool();
     }
 
-    internal static ValueTask<TResult> Run<TState>(TState state,
-        Func<TState, RespireTelemetry.ErrorObservation, ValueTask<TResult>> send)
-    {
-        var source = Start();
-        var observation = source.Observation;
-        ValueTask<TResult> response;
-
-        try
-        {
-            response = send(state, observation);
-        }
-        catch (Exception error)
-        {
-            source.Fail(error);
-            throw;
-        }
-        // Borrowers can run during send, but the caller cannot access this response until
-        // Run returns. Publish the native response before exposing its ValueTask.
-        return source.Attach(response);
-    }
+    private protected abstract void ReturnToPool();
 
     int IDispatchObservation.Attempts(long generation)
     {
+        // Without a failure owner every generation reports zero attempts.
+        if (Volatile.Read(ref _hasFailureOwner) == 0)
+        {
+            return 0;
+        }
+
         lock (_gate)
         {
             return generation == _generation && !_closed ? _owner.RetryAttempts : 0;
@@ -174,7 +154,7 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
 
             if (_owner.IsEmpty)
             {
-                _owner = ErrorObservation.StartFailure();
+                StartFailureOwner(0);
             }
 
             borrower = _owner.Borrow();
@@ -222,7 +202,7 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
 
             if (_owner.IsEmpty)
             {
-                _owner = ErrorObservation.StartFailure(attempts);
+                StartFailureOwner(attempts);
             }
             else
             {
@@ -242,14 +222,21 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
 
             if (_owner.IsEmpty)
             {
-                _owner = ErrorObservation.StartFailure();
+                StartFailureOwner(0);
             }
 
             _owner.RecordRetry();
         }
     }
 
-    private void Finish(Exception? error)
+    // Caller holds _gate.
+    private void StartFailureOwner(int attempts)
+    {
+        _owner = ErrorObservation.StartFailure(attempts);
+        Volatile.Write(ref _hasFailureOwner, 1);
+    }
+
+    private protected void Finish(Exception? error)
     {
         ErrorObservation.FinalOwner owner;
         RespireEndpoint? endpoint;
@@ -259,11 +246,20 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
             _closed = true;
             owner = _owner;
             _owner = default;
+            Volatile.Write(ref _hasFailureOwner, 0);
             endpoint = _endpoint;
             _endpoint = null;
         }
 
         ErrorObservation.FinishFinal(owner, error, endpoint: endpoint);
+    }
+
+    private protected Action SetContinuation(Action<object?> continuation, object? state)
+    {
+        System.Diagnostics.Debug.Assert(_continuation is null);
+        _continuation = continuation;
+        _continuationState = state;
+        return _continue;
     }
 
     private void InvokeContinuation()
@@ -275,6 +271,76 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
         // The caller can consume and recycle this source inline. Access no fields afterwards.
         continuation(state);
     }
+
+    private protected void ValidateToken(short token)
+    {
+        // Once rented again, the 16-bit ValueTask version is the stale awaiter's
+        // only guard. ValueTask's single-consumption contract still applies at wraparound.
+        if (token != Version || _closed)
+        {
+            throw new InvalidOperationException("The dispatch response has already been consumed.");
+        }
+    }
+
+}
+
+/// <inheritdoc cref="DispatchObservationOwner"/>
+internal sealed class DispatchResponseSource<TResult> : DispatchObservationOwner, IValueTaskSource<TResult>
+{
+    // Retained caller responses can outlive native completion across a 50 x 200 burst.
+    internal const int MaxPoolSize = 10000;
+    private static readonly ObjectPool<DispatchResponseSource<TResult>, Policy> Pool = new(MaxPoolSize);
+    private ValueTask<TResult> _response;
+
+    private DispatchResponseSource()
+    {
+    }
+
+    // Facet entries can contain spans, so begin ownership without capturing their
+    // arguments in a delegate. Construction finishes synchronously before Attach.
+    internal static DispatchResponseSource<TResult> Start()
+    {
+        var source = Pool.Rent();
+        source.Begin();
+        return source;
+    }
+
+    internal ValueTask<TResult> Attach(ValueTask<TResult> response)
+    {
+        // A synchronously successful response (a cache hit, a buffered reply) has nothing left
+        // to observe: finish now and hand the caller the response itself.
+        if (response.IsCompletedSuccessfully)
+        {
+            CompleteInternal();
+            return response;
+        }
+
+        _response = response;
+        return new(this, Version);
+    }
+
+    internal static ValueTask<TResult> Run<TState>(TState state,
+        Func<TState, RespireTelemetry.ErrorObservation, ValueTask<TResult>> send)
+    {
+        var source = Start();
+        var observation = source.Observation;
+        ValueTask<TResult> response;
+
+        try
+        {
+            response = send(state, observation);
+        }
+        catch (Exception error)
+        {
+            source.Fail(error);
+            throw;
+        }
+        // Borrowers can run during send, but the caller cannot access this response until
+        // Run returns. Publish the native response before exposing its ValueTask.
+        return source.Attach(response);
+    }
+
+    private protected override void ReturnToPool() => Pool.Return(this);
 
     TResult IValueTaskSource<TResult>.GetResult(short token)
     {
@@ -296,51 +362,34 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
     ValueTaskSourceStatus IValueTaskSource<TResult>.GetStatus(short token)
     {
         ValidateToken(token);
-
-        if (_response.IsCompletedSuccessfully)
-        {
-            return ValueTaskSourceStatus.Succeeded;
-        }
-        // Pending replies need no cancellation/fault probes. Completion can race the first check.
+        // Pending replies, the common case, cost one inner status probe.
         if (!_response.IsCompleted)
         {
             return ValueTaskSourceStatus.Pending;
         }
 
-        if (_response.IsCanceled)
+        if (_response.IsCompletedSuccessfully)
         {
-            return ValueTaskSourceStatus.Canceled;
+            return ValueTaskSourceStatus.Succeeded;
         }
 
-        return _response.IsFaulted ? ValueTaskSourceStatus.Faulted : ValueTaskSourceStatus.Succeeded;
+        return _response.IsCanceled ? ValueTaskSourceStatus.Canceled : ValueTaskSourceStatus.Faulted;
     }
 
     void IValueTaskSource<TResult>.OnCompleted(Action<object?> continuation, object? state, short token,
         ValueTaskSourceOnCompletedFlags flags)
     {
         ValidateToken(token);
-        System.Diagnostics.Debug.Assert(_continuation is null);
-        _continuation = continuation;
-        _continuationState = state;
+        var next = SetContinuation(continuation, state);
         var awaiter = _response.ConfigureAwait((flags & ValueTaskSourceOnCompletedFlags.UseSchedulingContext) != 0).GetAwaiter();
 
         if ((flags & ValueTaskSourceOnCompletedFlags.FlowExecutionContext) != 0)
         {
-            awaiter.OnCompleted(_continue);
+            awaiter.OnCompleted(next);
         }
         else
         {
-            awaiter.UnsafeOnCompleted(_continue);
-        }
-    }
-
-    private void ValidateToken(short token)
-    {
-        // Once rented again, the 16-bit ValueTask version is the stale awaiter's
-        // only guard. ValueTask's single-consumption contract still applies at wraparound.
-        if (token != _version || _closed)
-        {
-            throw new InvalidOperationException("The dispatch response has already been consumed.");
+            awaiter.UnsafeOnCompleted(next);
         }
     }
 
@@ -350,7 +399,127 @@ internal sealed class DispatchResponseSource<TResult> : IValueTaskSource<TResult
 
         public bool TryReset(DispatchResponseSource<TResult> source)
         {
-            source._version = unchecked((short)(source._version + 1));
+            source.Version = unchecked((short)(source.Version + 1));
+            source._response = default;
+            return true;
+        }
+    }
+}
+
+/// <summary>
+/// Dispatch owner for commands without a result. Wraps the native <see cref="ValueTask"/>
+/// directly so a void command pays for one caller-facing source, not a boolean adapter chain.
+/// </summary>
+internal sealed class VoidDispatchResponseSource : DispatchObservationOwner, IValueTaskSource
+{
+    private static readonly ObjectPool<VoidDispatchResponseSource, Policy> Pool =
+        new(DispatchResponseSource<bool>.MaxPoolSize);
+    private ValueTask _response;
+
+    private VoidDispatchResponseSource()
+    {
+    }
+
+    internal static VoidDispatchResponseSource Start()
+    {
+        var source = Pool.Rent();
+        source.Begin();
+        return source;
+    }
+
+    internal ValueTask Attach(ValueTask response)
+    {
+        if (response.IsCompletedSuccessfully)
+        {
+            CompleteInternal();
+            return response;
+        }
+
+        _response = response;
+        return new(this, Version);
+    }
+
+    internal static ValueTask Run<TState>(TState state,
+        Func<TState, RespireTelemetry.ErrorObservation, ValueTask> send)
+    {
+        var source = Start();
+        var observation = source.Observation;
+        ValueTask response;
+
+        try
+        {
+            response = send(state, observation);
+        }
+        catch (Exception error)
+        {
+            source.Fail(error);
+            throw;
+        }
+        // Borrowers can run during send, but the caller cannot access this response until
+        // Run returns. Publish the native response before exposing its ValueTask.
+        return source.Attach(response);
+    }
+
+    private protected override void ReturnToPool() => Pool.Return(this);
+
+    void IValueTaskSource.GetResult(short token)
+    {
+        ValidateToken(token);
+        Exception? failure = null;
+
+        try
+        {
+            _response.GetAwaiter().GetResult();
+        }
+        catch (Exception error) { failure = error; throw; }
+        finally
+        {
+            Finish(failure);
+            Pool.Return(this);
+        }
+    }
+
+    ValueTaskSourceStatus IValueTaskSource.GetStatus(short token)
+    {
+        ValidateToken(token);
+
+        if (!_response.IsCompleted)
+        {
+            return ValueTaskSourceStatus.Pending;
+        }
+
+        if (_response.IsCompletedSuccessfully)
+        {
+            return ValueTaskSourceStatus.Succeeded;
+        }
+
+        return _response.IsCanceled ? ValueTaskSourceStatus.Canceled : ValueTaskSourceStatus.Faulted;
+    }
+
+    void IValueTaskSource.OnCompleted(Action<object?> continuation, object? state, short token,
+        ValueTaskSourceOnCompletedFlags flags)
+    {
+        ValidateToken(token);
+        var next = SetContinuation(continuation, state);
+        var awaiter = _response.ConfigureAwait((flags & ValueTaskSourceOnCompletedFlags.UseSchedulingContext) != 0).GetAwaiter();
+
+        if ((flags & ValueTaskSourceOnCompletedFlags.FlowExecutionContext) != 0)
+        {
+            awaiter.OnCompleted(next);
+        }
+        else
+        {
+            awaiter.UnsafeOnCompleted(next);
+        }
+    }
+
+    private readonly struct Policy : IPooledObjectPolicy<VoidDispatchResponseSource>
+    {
+        public VoidDispatchResponseSource Create() => new();
+
+        public bool TryReset(VoidDispatchResponseSource source)
+        {
+            source.Version = unchecked((short)(source.Version + 1));
             source._response = default;
             return true;
         }

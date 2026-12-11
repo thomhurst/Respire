@@ -522,13 +522,46 @@ public class DispatchResponseObservationTests
     {
         var native = new CountedResponseSource();
         var response = DispatchResponseSource<int>.Run(native, static (source, _) => new(source, 0));
+        // Attach probes once for a synchronous success; a pending reply stays wrapped.
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        native.StatusCalls = 0;
         await Assert.That(response.IsCompleted).IsFalse();
-        await Assert.That(native.StatusCalls).IsEqualTo(2);
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
         native.StatusCalls = 0;
         native.Status = ValueTaskSourceStatus.Succeeded;
         await Assert.That(response.IsCompletedSuccessfully).IsTrue();
-        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        await Assert.That(native.StatusCalls).IsEqualTo(2);
         await Assert.That(await response).IsEqualTo(42);
+    }
+
+    [Test]
+    public async Task VoidRunWrapsTheNativeResponseInOneSource()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var native = new CountedResponseSource();
+        var response = DispatchResponseSource.Run(native, static (source, _) => new ValueTask(source, 0));
+        var outer = typeof(ValueTask).GetField("_obj", flags)!.GetValue(response);
+        await Assert.That(outer is VoidDispatchResponseSource).IsTrue();
+        var inner = (ValueTask)typeof(VoidDispatchResponseSource).GetField("_response", flags)!.GetValue(outer)!;
+        await Assert.That(ReferenceEquals(typeof(ValueTask).GetField("_obj", flags)!.GetValue(inner), native)).IsTrue();
+        native.StatusCalls = 0;
+        await Assert.That(response.IsCompleted).IsFalse();
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        native.Status = ValueTaskSourceStatus.Succeeded;
+        await Assert.That(response.IsCompletedSuccessfully).IsTrue();
+        await response;
+    }
+
+    [Test]
+    public async Task SynchronousSuccessReturnsTheNativeResponse()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var typed = DispatchResponseSource<int>.Run(7, static (value, _) => new ValueTask<int>(value));
+        await Assert.That(typeof(ValueTask<int>).GetField("_obj", flags)!.GetValue(typed)).IsNull();
+        await Assert.That(await typed).IsEqualTo(7);
+        var untyped = DispatchResponseSource.Run(0, static (_, _) => ValueTask.CompletedTask);
+        await Assert.That(typeof(ValueTask).GetField("_obj", flags)!.GetValue(untyped)).IsNull();
+        await untyped;
     }
 
     [Test]
@@ -1054,13 +1087,17 @@ public class DispatchResponseObservationTests
         internal bool Converted;
     }
 
-    private sealed class CountedResponseSource : IValueTaskSource<int>
+    private sealed class CountedResponseSource : IValueTaskSource<int>, IValueTaskSource
     {
         internal ValueTaskSourceStatus Status;
         internal int StatusCalls;
         internal bool CompleteAfterFirstQuery;
 
         public int GetResult(short token) => 42;
+
+        void IValueTaskSource.GetResult(short token)
+        {
+        }
 
         public ValueTaskSourceStatus GetStatus(short token)
         {

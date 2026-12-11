@@ -585,9 +585,19 @@ internal static partial class RespireTelemetry
             }
         }
 
+        /// <summary>Whether this observation still holds state that a pooled owner must clear.</summary>
+        internal readonly bool IsActive => _connection is not null || _timestamp != 0 || _suppressRetirement;
+
         /// <summary>Consumes the observation once and isolates listener failures from the command outcome.</summary>
         internal void Complete(string? operation, Exception? error = null)
         {
+            // Without metrics or retirement suppression, the observation is already empty:
+            // skip the struct copy and zeroing on every command.
+            if (!IsActive)
+            {
+                return;
+            }
+
             var connection = _connection;
             var timestamp = _timestamp;
             var completed = _completedTimestamp;
