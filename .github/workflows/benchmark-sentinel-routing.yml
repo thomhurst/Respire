@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   select:
     if: github.event.label.name == 'run-sentinel-benchmarks' || github.event.label.name == 'run-ready-strategy-benchmarks'
@@ -165,7 +170,7 @@ jobs:
               cd "$source"
               git rev-parse HEAD
               dotnet run --project benchmarks/Respire.Benchmarks -c Release -f "$FRAMEWORK" -- \
-                --filter '*SentinelReadyRoutingBenchmarks*' --job "$job" --exporters json markdown \
+                --filter '*SentinelReadyRoutingBenchmarks*' --job "$job" --launchCount 1 --exporters json markdown \
                 --artifacts "$GITHUB_WORKSPACE/results/$phase"
             ) > "$GITHUB_WORKSPACE/$phase.log" 2>&1
           done

@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   report-tests:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark-value-codecs'

@@ -32,6 +32,12 @@ Zero-allocation assertions must use `AllocationMeasurement.WithoutConcurrentGc` 
 
 Benchmark workflows (`.github/workflows/benchmark-*.yml`) run on net11.0 only, to save runner minutes. Do not add a net10.0 matrix leg or a `10.0.x` SDK install to a benchmark workflow, and do not write net10.0-only benchmark gates. net10.0 correctness coverage belongs in `ci.yml`, `test-full-net10.yml` and `stress-tests.yml`.
 
+Keep benchmark builds cheap:
+
+- A benchmark workflow that installs .NET sets `RunAnalyzers: 'false'` in its top-level `env`; `scripts/workflows/BenchmarkWorkflowPolicy.py` enforces this. Analyzers do not change the measured assemblies, and the environment variable also reaches BenchmarkDotNet's build of its generated project.
+- `Directory.Build.targets` keeps that generated-project build on the normal `bin/obj` outputs. Build the benchmark project once per source (or let the first `dotnet run` build it), and do not pass build properties to only some phases: a property that differs from the first build makes every phase recompile the product.
+- Measure `Medium` with `--launchCount 1` unless the workflow fails on confidence intervals (an improvement or acceptance gate) or reads per-launch data (`LaunchIndex`, per-process counters). One launch keeps the 15 measured iterations at half the cost; a gate on intervals keeps two. `benchmark-compare.yml` chooses this from `improvement-methods`.
+
 ## Running benchmarks
 
 Pull request benchmark workflows start only when someone adds their label. They have no path triggers, so ordinary PR pushes do not run them. Run a benchmark only when you change a hot path and want to check its performance. To start one, add the workflow's label to the pull request, for example `gh pr edit <number> --add-label run-transport-benchmarks`. The run measures the pull request as it is when you add the label. To measure a later push, remove the label and add it again. Choose the benchmark that covers the code you changed, and report the result in the PR description. Do not add `paths`, `push`, `opened` or `synchronize` triggers to a benchmark workflow. A new benchmark workflow gets its own `run-<name>-benchmarks` label and a `pull_request: types: [labeled]` trigger. Create the label with `gh label create` if it does not exist.

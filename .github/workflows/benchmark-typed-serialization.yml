@@ -18,6 +18,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   compare:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-typed-serialization-benchmarks'
@@ -104,7 +109,7 @@ jobs:
               cd "$source"
               git rev-parse HEAD
               dotnet run --project benchmarks/Respire.Benchmarks -c Release -f "$FRAMEWORK" -- \
-                --filter '*TypedSerializationBenchmarks*' --job "$job" --exporters json markdown \
+                --filter '*TypedSerializationBenchmarks*' --job "$job" --launchCount 1 --exporters json markdown \
                 --artifacts "$GITHUB_WORKSPACE/results/$phase"
             ) > "$GITHUB_WORKSPACE/$phase.log" 2>&1
             python - "$GITHUB_WORKSPACE/results/$phase" <<'PY'
@@ -130,7 +135,7 @@ jobs:
           cd candidate
           for job in Dry Short; do
             dotnet run --project benchmarks/Respire.Benchmarks -c Release -f "$FRAMEWORK" -- \
-              --filter '*BinarySerializerBenchmarks*' --job "$job" --exporters json markdown \
+              --filter '*BinarySerializerBenchmarks*' --job "$job" --launchCount 1 --exporters json markdown \
               --artifacts "$GITHUB_WORKSPACE/results/serializers-$job" \
               > "$GITHUB_WORKSPACE/serializers-$job.log" 2>&1
           done

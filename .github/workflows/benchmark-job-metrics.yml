@@ -11,6 +11,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   compare:
     if: github.event.label.name == 'run-job-metrics-benchmarks'
@@ -44,7 +49,7 @@ jobs:
                   subprocess.run(['git', 'rev-parse', 'HEAD'], stdout=log, check=True)
                   subprocess.run(['dotnet', 'run', '--project', 'benchmarks/Respire.Benchmarks',
                                   '-c', 'Release', '-f', 'net11.0', '--',
-                                  '--filter', '*JobMetricsBenchmarks*', '--job', job,
+                                  '--filter', '*JobMetricsBenchmarks*', '--job', job, '--launchCount', '1',
                                   '--exporters', 'json', 'markdown',
                                   '--artifacts', str(Path('results', phase).resolve())],
                                  stdout=log, stderr=subprocess.STDOUT, check=True)

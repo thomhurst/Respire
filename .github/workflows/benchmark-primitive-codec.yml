@@ -11,6 +11,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   compare:
     if: github.event.label.name == 'run-primitive-codec-benchmarks'
@@ -74,7 +79,7 @@ jobs:
               cd "$source"
               git rev-parse HEAD
               dotnet run --project benchmarks/Respire.ComparisonBenchmarks -c Release -f net11.0 -- \
-                --filter '*CommonOperationsBenchmarks.Respire_GetLong' --job Medium --exporters json markdown \
+                --filter '*CommonOperationsBenchmarks.Respire_GetLong' --job Medium --launchCount 1 --exporters json markdown \
                 --artifacts "$GITHUB_WORKSPACE/numeric-results/$phase"
             ) > "$GITHUB_WORKSPACE/numeric-$phase.log" 2>&1
           done

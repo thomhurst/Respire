@@ -11,6 +11,11 @@ concurrency:
   group: utf8-decoder-${{ github.event.pull_request.number }}-${{ github.event.label.name }}
   cancel-in-progress: true
 
+env:
+  # Analyzers do not change the measured assemblies and are most of the compile time. As an
+  # environment variable this also reaches BenchmarkDotNet's build of its generated project.
+  RunAnalyzers: 'false'
+
 jobs:
   compare:
     if: github.event.label.name == 'run-utf8-decoder-benchmarks'

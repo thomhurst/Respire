@@ -77,6 +77,28 @@ jobs:
     def test_no_cancellation_group_needs_no_label_scope(self):
         self.assertEqual(check_workflow("on: {pull_request: {types: [labeled]}}\njobs: {}\n"), [])
 
+    def test_dotnet_workflow_must_turn_analyzers_off(self):
+        workflow = """
+on: {pull_request: {types: [labeled]}}
+jobs:
+  compare:
+    steps:
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+"""
+        errors = check_workflow(workflow)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("RunAnalyzers", errors[0])
+        self.assertEqual(check_workflow("env: {RunAnalyzers: 'false'}\n" + workflow), [])
+        self.assertEqual(len(check_workflow("env: {RunAnalyzers: 'true'}\n" + workflow)), 1)
+
+    def test_workflow_without_dotnet_needs_no_analyzer_setting(self):
+        self.assertEqual(check_workflow("""
+on: {pull_request: {types: [labeled]}}
+jobs:
+  compare:
+    uses: ./.github/workflows/benchmark-compare.yml
+"""), [])
+
 
 if __name__ == "__main__":
     unittest.main()
