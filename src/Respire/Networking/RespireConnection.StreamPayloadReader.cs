@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
 
 namespace Respire.Networking;
 
@@ -9,7 +10,8 @@ internal sealed partial class RespireConnection
     /// write buffer before starting another fill. Retry and disposal both observe the entire fill,
     /// including synchronous source work and every asynchronous short read.
     /// </summary>
-    internal sealed class StreamPayloadReader(Stream source, long length, ArrayPool<byte>? pool = null) : IDisposable
+    internal sealed class StreamPayloadReader(Stream source, long length, ArrayPool<byte>? pool = null)
+        : IDisposable, IThreadPoolWorkItem
     {
         private readonly ArrayPool<byte> _pool = pool ?? ArrayPool<byte>.Shared;
         private readonly Lock _bufferOwnershipGate = new();
@@ -25,11 +27,16 @@ internal sealed partial class RespireConnection
         private long _remaining = length;
         private ReadOnlyMemory<byte> _consumedPrefix;
         private Exception? _unknownPositionReadError;
+        // At most one fill is active, so one continuation slot carries each fill's pool hop.
+        private Action? _poolContinuation;
 
         // Read only after awaiting the fill task (including its failure), which publishes all state.
         internal bool IsComplete => _remaining == 0;
 
         internal ReadOnlyMemory<byte> ConsumedPrefix => _consumedPrefix;
+
+        // After a successful fill, the bytes it filled; the next StartRead reuses this memory.
+        internal ReadOnlyMemory<byte> CompletedChunk => _consumedPrefix;
 
         internal Exception? UnknownPositionReadError => _unknownPositionReadError;
 
@@ -72,8 +79,46 @@ internal sealed partial class RespireConnection
             }
         }
 
-        private Task<ReadOnlyMemory<byte>> StartBackgroundFill(byte[] chunk, CancellationToken cancellationToken)
-            => Task.Run(() => ReadChunkAsync(chunk, cancellationToken).AsTask(), CancellationToken.None);
+        // A derived stream's ReadAsync may block before it returns, so the fill starts on the
+        // thread pool. Hopping inside the fill costs only its own task; Task.Run also allocated a
+        // closure, its delegate, the run task and an unwrap promise for every chunk.
+        private async Task<ReadOnlyMemory<byte>> StartBackgroundFill(byte[] chunk, CancellationToken cancellationToken)
+        {
+            await new ThreadPoolHop(this);
+            return await ReadChunkAsync(chunk, cancellationToken).ConfigureAwait(false);
+        }
+
+        void IThreadPoolWorkItem.Execute()
+        {
+            var continuation = _poolContinuation!;
+            _poolContinuation = null;
+            continuation();
+        }
+
+        /// <summary>
+        /// Always resumes on the thread pool, never on a captured synchronization context or task
+        /// scheduler, so a blocking source read cannot run on the caller's thread.
+        /// </summary>
+        private readonly struct ThreadPoolHop(StreamPayloadReader reader) : ICriticalNotifyCompletion
+        {
+            public ThreadPoolHop GetAwaiter() => this;
+
+            public bool IsCompleted => false;
+
+            public void GetResult()
+            {
+            }
+
+            public void OnCompleted(Action continuation)
+                => ThreadPool.QueueUserWorkItem(static continuation => continuation(), continuation, preferLocal: false);
+
+            // The async builder restores the captured execution context itself.
+            public void UnsafeOnCompleted(Action continuation)
+            {
+                reader._poolContinuation = continuation;
+                ThreadPool.UnsafeQueueUserWorkItem(reader, preferLocal: false);
+            }
+        }
 
         private Task<ReadOnlyMemory<byte>> ReadInlineFill(byte[] chunk, CancellationToken cancellationToken)
         {

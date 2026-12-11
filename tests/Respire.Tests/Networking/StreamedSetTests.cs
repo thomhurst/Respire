@@ -473,18 +473,73 @@ public sealed class StreamedSetTests
             },
         });
         var source = new ReadSignalStream(length);
-        transport!.GateSecondWrite();
+        transport!.GateWrite(1);
         var command = new StreamedSetCommand((RespireValue)"overlap", source, length, default, RespireSetWhen.Always);
         var send = connection.SendCheckedAsync(in command, commandName: "SET").AsTask();
 
-        await transport.SecondWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
+        await transport.GatedWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
         await source.SecondReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(send.IsCompleted).IsFalse();
 
-        transport.OpenSecondWrite();
+        transport.OpenGatedWrite();
         using var response = await send.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.That(response.AsString()).IsEqualTo("OK");
         await Assert.That(server.ValueLength).IsEqualTo(length);
+    }
+
+    [Test]
+    [Arguments(PayloadSource.MemoryStream, 1)]
+    [Arguments(PayloadSource.DerivedStream, RespireConnection.StreamChunkSize)]
+    [Arguments(PayloadSource.Sequence, 0)]
+    [Arguments(PayloadSource.Sequence, RespireConnection.StreamChunkSize)]
+    [Arguments(PayloadSource.MemoryStream, RespireConnection.StreamChunkSize * 2 + 5)]
+    [Arguments(PayloadSource.DerivedStream, RespireConnection.StreamChunkSize * 2)]
+    [Arguments(PayloadSource.Sequence, RespireConnection.StreamChunkSize * 2 + 5)]
+    public async Task HeaderLeavesWithFirstChunkAndTrailerWithLastChunk(PayloadSource kind, int length)
+    {
+        await using var server = new CountingSetServer();
+        RecordingWriteStream? transport = null;
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, new()
+        {
+            Protocol = RespireProtocol.Resp2,
+            TestingStreamFactory = async (host, port, cancellationToken) =>
+            {
+                var client = new TcpClient();
+                await client.ConnectAsync(host, port, cancellationToken);
+                return transport = new RecordingWriteStream(client);
+            },
+        });
+        var payload = PatternedPayload(length);
+        using var stream = kind switch
+        {
+            PayloadSource.MemoryStream => new MemoryStream(payload),
+            PayloadSource.DerivedStream => new DerivedMemoryStream(payload),
+            _ => null,
+        };
+        var command = stream is null
+            ? new StreamedSetCommand((RespireValue)"coalesced", new ReadOnlySequence<byte>(payload), default, RespireSetWhen.Always)
+            : new StreamedSetCommand((RespireValue)"coalesced", stream, length, default, RespireSetWhen.Always);
+
+        using var response = await connection.SendCheckedAsync(in command, commandName: "SET").AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(response.AsString()).IsEqualTo("OK");
+
+        var header = Encoding.ASCII.GetBytes($"*3\r\n$3\r\nSET\r\n$9\r\ncoalesced\r\n${length}\r\n");
+        var chunks = Math.Max(1, (length + RespireConnection.StreamChunkSize - 1) / RespireConnection.StreamChunkSize);
+        var writes = transport!.Writes;
+        await Assert.That(writes.Count).IsEqualTo(chunks);
+        await Assert.That(writes.SelectMany(static write => write).ToArray())
+            .IsEquivalentTo(header.Concat(payload).Concat("\r\n"u8.ToArray()).ToArray());
+        await Assert.That(writes[0].Length).IsEqualTo(header.Length + Math.Min(length, RespireConnection.StreamChunkSize)
+            + (chunks == 1 ? 2 : 0));
+        await Assert.That(writes[^1].AsSpan().EndsWith("\r\n"u8)).IsTrue();
+    }
+
+    public enum PayloadSource
+    {
+        MemoryStream,
+        DerivedStream,
+        Sequence,
     }
 
     [Test]
@@ -507,14 +562,14 @@ public sealed class StreamedSetTests
         });
         var source = new PartialThenIgnoringCancellationStream(PatternedPayload(length),
             maxRead: RespireConnection.StreamChunkSize, pauseAfter: RespireConnection.StreamChunkSize);
-        transport!.GateSecondWrite();
+        transport!.GateWrite(1);
         using var cancellation = new CancellationTokenSource();
         var command = new StreamedSetCommand((RespireValue)"overlap-cancel", source, length, default, RespireSetWhen.Always);
         var send = connection.SendCheckedAsync(in command, cancellationToken: cancellation.Token, commandName: "SET").AsTask();
 
         try
         {
-            await transport.SecondWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            await transport.GatedWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
             await source.Paused.Task.WaitAsync(TimeSpan.FromSeconds(5));
             cancellation.Cancel();
             await Assert.That(async () => await send.WaitAsync(TimeSpan.FromSeconds(5)))
@@ -609,12 +664,12 @@ public sealed class StreamedSetTests
         {
             using var source = new MemoryStream([1]);
             using var cancellation = new CancellationTokenSource();
-            transport!.GateSecondWrite(writeFailure);
+            transport!.GateWrite(1, writeFailure);
             var command = new StreamedSetCommand((RespireValue)"cancel-gated-write", source,
                 source.Length, default, RespireSetWhen.Always);
             var send = connection.SendCheckedAsync(in command, cancellationToken: cancellation.Token, commandName: "SET").AsTask();
 
-            await transport.SecondWriteStarted.WaitAsync(timeout.Token);
+            await transport.GatedWriteStarted.WaitAsync(timeout.Token);
             cancellation.Cancel();
 
             try
@@ -627,7 +682,7 @@ public sealed class StreamedSetTests
         finally
         {
             // Deliver the socket fault after the caller's wait has ended, then join the flush loop.
-            transport!.OpenSecondWrite();
+            transport!.OpenGatedWrite();
             await connection.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         }
     }
@@ -649,22 +704,22 @@ public sealed class StreamedSetTests
             },
         });
         var source = new FailingSecondReadStream(length);
-        transport!.GateSecondWrite();
+        transport!.GateWrite(1);
         var command = new StreamedSetCommand((RespireValue)"failed-prefetch", source, length, default, RespireSetWhen.Always);
         var send = connection.SendCheckedAsync(in command, commandName: "SET").AsTask();
 
         try
         {
-            await transport.SecondWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            await transport.GatedWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
             await source.SecondReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             await Assert.That(send.IsCompleted).IsFalse();
-            transport.OpenSecondWrite();
+            transport.OpenGatedWrite();
             await Assert.That(async () => await send.WaitAsync(TimeSpan.FromSeconds(5)))
                 .Throws<IOException>();
         }
         finally
         {
-            transport.OpenSecondWrite();
+            transport.OpenGatedWrite();
 
             try
             {
@@ -693,14 +748,14 @@ public sealed class StreamedSetTests
                 return transport = new GatedWriteStream(client);
             },
         });
-        transport!.GateSecondWrite();
+        transport!.GateWrite(1);
         using var cancellation = new CancellationTokenSource();
         var command = new StreamedSetCommand((RespireValue)"partial-prefetch", source, length, default, RespireSetWhen.Always);
         var send = connection.SendCheckedAsync(in command, cancellationToken: cancellation.Token, commandName: "SET").AsTask();
 
         try
         {
-            await transport.SecondWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
+            await transport.GatedWriteStarted.WaitAsync(TimeSpan.FromSeconds(5));
             await source.ThirdReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             cancellation.Cancel();
             await Assert.That(async () => await send.WaitAsync(TimeSpan.FromSeconds(5)))
@@ -711,7 +766,7 @@ public sealed class StreamedSetTests
         finally
         {
             source.ContinueThirdRead.TrySetResult();
-            transport.OpenSecondWrite();
+            transport.OpenGatedWrite();
 
             try
             {
@@ -1475,7 +1530,7 @@ public sealed class StreamedSetTests
 
         if (stallPayload)
         {
-            transport!.GateSecondWrite();
+            transport!.GateWrite(2);
         }
         else
         {
@@ -1484,11 +1539,13 @@ public sealed class StreamedSetTests
         // An exact MemoryStream fills inline, so thread-pool starvation cannot expire the
         // deadline before the header is queued. Gate the transport instead of relying on
         // kernel socket capacity, and prove that the selected frame write actually started.
-        using var source = new MemoryStream(new byte[] { 1 });
+        // The first write carries the header and first chunk, so the gated second write is
+        // payload only; the one-byte source sends its whole frame in the first write.
+        using var source = new MemoryStream(new byte[stallPayload ? 2 * RespireConnection.StreamChunkSize + 1 : 1]);
         var command = new StreamedSetCommand(
             (RespireValue)"stalled", source, source.Length, default, RespireSetWhen.Always);
         var set = connection.SendCheckedAsync(in command, commandName: "SET").AsTask();
-        await (stallPayload ? transport.SecondWriteStarted : transport.WriteStarted)
+        await (stallPayload ? transport.GatedWriteStarted : transport.WriteStarted)
             .WaitAsync(TimeSpan.FromSeconds(5));
 
         var error = await Assert.That(async () => await set.WaitAsync(TimeSpan.FromSeconds(10)))
@@ -2000,15 +2057,16 @@ public sealed class StreamedSetTests
     {
         private readonly NetworkStream _inner = client.GetStream();
         private readonly TaskCompletionSource _writeStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly TaskCompletionSource _secondWriteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private TaskCompletionSource _secondWriteGate = CreateOpenGate();
-        private Exception? _secondWriteFailure;
+        private readonly TaskCompletionSource _gatedWriteStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource _gatedWriteGate = CreateOpenGate();
+        private Exception? _gatedWriteFailure;
+        private int _gatedWriteNumber;
         private TaskCompletionSource _gate = CreateOpenGate();
         private int _writeCount;
 
         internal Task WriteStarted => _writeStarted.Task;
 
-        internal Task SecondWriteStarted => _secondWriteStarted.Task;
+        internal Task GatedWriteStarted => _gatedWriteStarted.Task;
 
         public override bool CanRead => true;
 
@@ -2027,22 +2085,25 @@ public sealed class StreamedSetTests
 
         internal void OpenGate() => _gate.TrySetResult();
 
-        internal void GateSecondWrite(Exception? failure = null)
+        // A streamed SET's first write carries its header and first payload chunk (and the
+        // trailer when that chunk is the whole payload); each later write carries one chunk.
+        internal void GateWrite(int writeNumber, Exception? failure = null)
         {
-            _secondWriteFailure = failure;
-            _secondWriteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            _gatedWriteNumber = writeNumber;
+            _gatedWriteFailure = failure;
+            _gatedWriteGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        internal void OpenSecondWrite() => _secondWriteGate.TrySetResult();
+        internal void OpenGatedWrite() => _gatedWriteGate.TrySetResult();
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            if (Interlocked.Increment(ref _writeCount) == 2)
+            if (Interlocked.Increment(ref _writeCount) == _gatedWriteNumber)
             {
-                _secondWriteStarted.TrySetResult();
-                await _secondWriteGate.Task.WaitAsync(cancellationToken);
+                _gatedWriteStarted.TrySetResult();
+                await _gatedWriteGate.Task.WaitAsync(cancellationToken);
 
-                if (_secondWriteFailure is { } failure)
+                if (_gatedWriteFailure is { } failure)
                 {
                     throw failure;
                 }
@@ -2080,9 +2141,9 @@ public sealed class StreamedSetTests
             {
                 OpenGate();
                 // An injected failure is released explicitly after the caller has left its wait.
-                if (_secondWriteFailure is null)
+                if (_gatedWriteFailure is null)
                 {
-                    OpenSecondWrite();
+                    OpenGatedWrite();
                 }
 
                 _inner.Dispose();
@@ -2097,6 +2158,72 @@ public sealed class StreamedSetTests
             var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             gate.TrySetResult();
             return gate;
+        }
+    }
+
+    // Not an exact MemoryStream, so fills take the thread-pool path a custom stream would.
+    private sealed class DerivedMemoryStream(byte[] buffer) : MemoryStream(buffer);
+
+    private sealed class RecordingWriteStream(TcpClient client) : Stream
+    {
+        private readonly NetworkStream _inner = client.GetStream();
+        private readonly ConcurrentQueue<byte[]> _writes = new();
+
+        internal byte[][] Writes => _writes.ToArray();
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => true;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException(); set => throw new NotSupportedException();
+        }
+
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            _writes.Enqueue(buffer.ToArray());
+            return _inner.WriteAsync(buffer, cancellationToken);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            => _inner.ReadAsync(buffer, cancellationToken);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => _inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+        public override int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            _writes.Enqueue(buffer.AsSpan(offset, count).ToArray());
+            _inner.Write(buffer, offset, count);
+        }
+
+        public override void Flush() => _inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+                client.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 

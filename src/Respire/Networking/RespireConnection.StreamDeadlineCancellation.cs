@@ -76,11 +76,32 @@ internal sealed partial class RespireConnection
 
         // A synchronous stream implementation can block before its ReadAsync returns a Task for
         // WaitAsync to observe. Recompute when that call returns so a delayed timer callback cannot
-        // let an already-expired command queue its header.
+        // let an already-expired command queue its header. The timer is already armed for the
+        // current deadline (maintenance changes re-arm it through Recheck), so a check that finds
+        // time left only reads the deadline; Schedule and its timer update run once it has passed.
         internal void ThrowIfDue()
         {
+            if (!_source.IsCancellationRequested && !IsDue())
+            {
+                return;
+            }
+
             Schedule();
             _source.Token.ThrowIfCancellationRequested();
+        }
+
+        private bool IsDue()
+        {
+            // Without maintenance notifications the effective deadline never changes.
+            if (_maintenanceChanged is null)
+            {
+                return ComputeDelay(out _) is null;
+            }
+
+            lock (_connection._maintenancePublicationGate)
+            {
+                return ComputeDelay(out _) is null;
+            }
         }
 
         // Runs on the receive loop: never cancel inline (that would run caller continuations
