@@ -10,9 +10,9 @@ on:
         required: false
         default: '*'
       job:
-        description: 'BenchmarkDotNet job preset (short matches the pull request label run)'
+        description: 'BenchmarkDotNet job preset (default matches the pull request label run)'
         required: false
-        default: short
+        default: default
         type: choice
         options:
           - dry
@@ -40,8 +40,8 @@ jobs:
   glide-comparison:
     if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'run-valkey-glide-benchmarks'
     name: Benchmark (net11.0)
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 45
 
     steps:
       # Load infrastructure from the workflow revision, independently of benchmark source revisions.
@@ -76,12 +76,35 @@ jobs:
           dotnet-version: |
             11.0.x
 
-      # Started after the mirror is configured, so the pull goes through mirror.gcr.io.
-      - name: Start Valkey
+      - name: Assign disjoint server and client CPUs
         run: |
-          docker run -d --name valkey -p 6379:6379 "$VALKEY_IMAGE"
-          for i in $(seq 1 30); do
-            if docker exec valkey valkey-cli ping 2>/dev/null | grep -q PONG; then
+          if [ -f .github/scripts/split_benchmark_cpus.py ]; then
+            python3 .github/scripts/split_benchmark_cpus.py --github-env
+          fi
+
+      # Started after the mirror is configured, with host networking, persistence disabled, and dedicated server CPU core(s).
+      - name: Configure host and start pinned Valkey
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          cpuset_args=()
+          if [ -n "${SERVER_CPUS:-}" ]; then
+            cpuset_args=(--cpuset-cpus "$SERVER_CPUS")
+          fi
+          docker run -d --name valkey --network host --ulimit nofile=65536:65536 \
+            "${cpuset_args[@]}" "$VALKEY_IMAGE" \
+            valkey-server \
+            --bind 127.0.0.1 \
+            --port 6379 \
+            --protected-mode no \
+            --save "" \
+            --appendonly no \
+            --dynamic-hz no \
+            --slowlog-log-slower-than -1 \
+            --tcp-backlog 511 \
+            --maxclients 10000
+          for _ in $(seq 1 30); do
+            if docker exec valkey valkey-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
               exit 0
             fi
             sleep 1
@@ -96,7 +119,7 @@ jobs:
       - name: Record dependency and rig metadata
         env:
           BENCH_FILTER: ${{ inputs.filter || '*' }}
-          BENCH_JOB: ${{ inputs.job || 'short' }}
+          BENCH_JOB: ${{ inputs.job || 'default' }}
         run: |
           artifacts=benchmarks/Respire.GlideComparisonBenchmarks/BenchmarkDotNet.Artifacts
           mkdir -p "$artifacts"
@@ -104,10 +127,13 @@ jobs:
           {
             echo "Commit: $(git rev-parse HEAD)"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-            echo "Runner image: $ImageOS $ImageVersion"
-            echo "BenchmarkDotNet job: $BENCH_JOB (launchCount 2)"
+            echo "Runner: ubicloud-standard-8 (${RUNNER_NAME:-unknown})"
+            echo "Runner OS: $(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-unknown}" || printf '%s' "${ImageOS:-unknown} ${ImageVersion:-}")"
+            echo "Server CPUs: ${SERVER_CPUS:-unpinned}"
+            echo "Client CPUs: ${CLIENT_CPUS:-unpinned}"
+            echo "BenchmarkDotNet job: $BENCH_JOB"
             echo "BenchmarkDotNet filter: $BENCH_FILTER"
-            echo 'Server endpoint: localhost:6379 (Docker port mapping, no TLS)'
+            echo 'Server endpoint: 127.0.0.1:6379 (--network host, persistence disabled, no TLS)'
             echo "Server image: $VALKEY_IMAGE"
             docker inspect valkey --format 'Server image ID: {{.Image}}'
             docker exec valkey valkey-server --version
@@ -120,23 +146,29 @@ jobs:
       - name: Run comparison benchmarks
         working-directory: benchmarks/Respire.GlideComparisonBenchmarks
         env:
-          REDIS_HOST: localhost
+          REDIS_HOST: 127.0.0.1
           REDIS_PORT: 6379
           BENCH_FILTER: ${{ inputs.filter || '*' }}
-          BENCH_JOB: ${{ inputs.job || 'short' }}
+          BENCH_JOB: ${{ inputs.job || 'default' }}
         run: |
-          dotnet run -c Release -f net11.0 --no-build -- \
-            --filter "$BENCH_FILTER" \
-            --job "$BENCH_JOB" \
-            --launchCount 2 \
-            --statisticalTest 5% \
-            --exporters json markdown \
+          cmd=(
+            dotnet run -c Release -f net11.0 --no-build --
+            --filter "$BENCH_FILTER"
+            --job "$BENCH_JOB"
+            --statisticalTest 5%
+            --exporters json markdown
             --artifacts ./BenchmarkDotNet.Artifacts
+          )
+          if [ -n "${CLIENT_CPUS:-}" ] && command -v taskset >/dev/null 2>&1; then
+            taskset -c "$CLIENT_CPUS" "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
 
       - name: Publish results to job summary
         if: always()
         env:
-          BENCH_JOB: ${{ inputs.job || 'short' }}
+          BENCH_JOB: ${{ inputs.job || 'default' }}
         run: |
           echo "## Respire vs Valkey GLIDE (net11.0, $BENCH_JOB job)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -166,3 +198,7 @@ jobs:
           name: valkey-glide-benchmarks-net11.0
           path: benchmarks/Respire.GlideComparisonBenchmarks/BenchmarkDotNet.Artifacts/
           retention-days: 90
+
+      - name: Stop Valkey container
+        if: always()
+        run: docker rm -f valkey || true

@@ -1,13 +1,15 @@
 # Client comparison benchmarks
 
-The `benchmark-comparison.yml` workflow runs on Linux with .NET 11 and a Redis
-8.10 Docker service exposed on localhost. The weekly run uses the repository's
-StackExchange.Redis version. Manual runs can select pinned `3.4.5` or
-`4.0.127-alpha` baselines:
+The `benchmark-comparison.yml` workflow runs on `ubicloud-standard-8` (8 vCPUs /
+4 physical AMD EPYC cores) with .NET 11 and a pinned Redis 8.12 container on
+`127.0.0.1:6379` (`--network host`, persistence disabled, pinned to a dedicated
+physical core while the client runs on the remaining cores). The weekly run uses
+the repository's StackExchange.Redis version and BenchmarkDotNet's `default` job.
+Manual runs can select pinned `3.4.5` or `4.0.127-alpha` baselines:
 
 ```sh
-gh workflow run benchmark-comparison.yml -f stackexchange-version=3.4.5 -f job=medium -f filter='*'
-gh workflow run benchmark-comparison.yml -f stackexchange-version=4.0.127-alpha -f job=medium -f filter='*'
+gh workflow run benchmark-comparison.yml -f stackexchange-version=3.4.5 -f job=default -f filter='*'
+gh workflow run benchmark-comparison.yml -f stackexchange-version=4.0.127-alpha -f job=default -f filter='*'
 ```
 
 Use `--ref <branch>` to measure benchmark changes before merging. Start runs and
@@ -21,11 +23,11 @@ dependency versions, and `rig.txt` with the commit, run URL, runner image, CPU, 
 the selected version. Compare Respire with StackExchange.Redis measured in the
 same job; separate hosted runners need not have identical hardware.
 
-Each run repeats the suite on separate runners (`runs`, default `3`); artifact
-names carry `-round-<n>`. One shared runner can move a 1-2 µs single-operation
-ratio by several percent, so the docs page charts the run with the median
-Respire / StackExchange.Redis ratio and lists every run's ratio. Manual
-`runs=1` dispatches never overwrite the weekly docs page.
+Runs default to a single dedicated runner (`runs`, default `1`) to keep paid
+runner time short; manual dispatches can select `runs=3` or `runs=5` across
+separate runners when multi-run verification is needed (artifact names carry
+`-round-<n>`, and multi-run docs chart the median Respire / StackExchange.Redis
+ratio).
 
 | Suite | Measurement |
 | --- | --- |

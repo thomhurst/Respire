@@ -26,7 +26,8 @@ permissions:
 jobs:
   redis-throughput-benchmarks:
     name: Run Redis Throughput Benchmarks
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-8
+    timeout-minutes: 30
     env:
       # The scheduled run has no inputs, so it falls back to the dispatch defaults.
       RESPIRE_THROUGHPUT_CLIENTS: ${{ inputs.concurrent-clients || '1,10,50' }}
