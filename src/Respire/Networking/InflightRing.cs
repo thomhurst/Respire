@@ -35,7 +35,7 @@ internal sealed class InflightRing
     // counters keeps the read-mostly slot, metadata and mask fields off the line every
     // enqueue writes, 128 bytes between the producer and consumer counters prevents sharing
     // on 64/128-byte cache lines, and 128 trailing bytes isolate the consumer counters.
-    [StructLayout(LayoutKind.Explicit, Size = 424)]
+    [StructLayout(LayoutKind.Explicit, Size = 416)]
     private struct Positions
     {
         [FieldOffset(128)]
@@ -46,10 +46,6 @@ internal sealed class InflightRing
         internal long Head;
         [FieldOffset(280)]
         internal long CompletedWriteEnd;
-        // Consumer-owned snapshot of Tail. Head never passes it, so head != CachedTail means the
-        // head slot was published by the acquire read that produced this snapshot.
-        [FieldOffset(288)]
-        internal long CachedTail;
     }
 
     public InflightRing(int capacity)
@@ -136,7 +132,7 @@ internal sealed class InflightRing
         PublishSlot(tail, DiscardSentinel, writeEnd);
     }
 
-    // Every caller admit capacity under the write gate before publishing. The consumer
+    // Every caller admits capacity under the write gate before publishing. The consumer
     // can only free slots in between; no other producer can consume the admitted slot.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PublishSlot(long tail, PendingResponse source, long writeEnd)
@@ -237,7 +233,7 @@ internal sealed class InflightRing
     {
         var head = _positions.Head;
 
-        if (!HasPublishedHead(head))
+        if (Volatile.Read(ref _positions.Tail) == head)
         {
             source = null!;
             return false;
@@ -245,23 +241,6 @@ internal sealed class InflightRing
 
         source = _slots[head & _mask].Source!;
         return true;
-    }
-
-    /// <summary>
-    /// Consumer only. Reads the producer's tail only after the consumer has caught up with the
-    /// last snapshot, so a burst of replies costs one cross-core read instead of one per reply.
-    /// </summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool HasPublishedHead(long head)
-    {
-        if (_positions.CachedTail != head)
-        {
-            return true;
-        }
-
-        var tail = Volatile.Read(ref _positions.Tail);
-        _positions.CachedTail = tail;
-        return tail != head;
     }
 
     internal bool HasOtherIncompleteCommand(string commandName)
@@ -368,7 +347,7 @@ internal sealed class InflightRing
     {
         var head = _positions.Head;
 
-        if (!HasPublishedHead(head))
+        if (Volatile.Read(ref _positions.Tail) == head)
         {
             source = null!;
             return false;
@@ -378,12 +357,16 @@ internal sealed class InflightRing
         return true;
     }
 
-    /// <summary>Consumer only. Consumes the head that <see cref="TryPeekHead"/> just returned.</summary>
+    /// <summary>
+    /// Consumer only. Consumes <paramref name="peeked"/>, the head that <see cref="TryPeekHead"/>
+    /// just returned. Debug builds check that the head has not changed since the peek.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal void DequeuePeeked()
+    internal void DequeuePeeked(PendingResponse peeked)
     {
         var head = _positions.Head;
-        Debug.Assert(_positions.CachedTail != head, "DequeuePeeked requires a head returned by TryPeekHead.");
+        Debug.Assert(Volatile.Read(ref _positions.Tail) != head, "DequeuePeeked requires a head returned by TryPeekHead.");
+        Debug.Assert(ReferenceEquals(_slots[head & _mask].Source, peeked), "DequeuePeeked must consume the head that TryPeekHead returned.");
         DequeueHead(head);
     }
 
@@ -412,7 +395,7 @@ internal sealed class InflightRing
         discardedOperation = null;
         retryAttempts = 0;
 
-        if (!HasPublishedHead(head))
+        if (Volatile.Read(ref _positions.Tail) == head)
         {
             source = null!;
             return false;

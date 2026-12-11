@@ -3762,7 +3762,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                             try
                             {
-                                _inflight.DequeuePeeked();
+                                _inflight.DequeuePeeked(streamSource);
 
                                 if (bulkLength == -1)
                                 {
@@ -4502,7 +4502,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             frameEnd = headerEnd + length + 2;
         }
 
-        _inflight.DequeuePeeked();
+        _inflight.DequeuePeeked(head);
         MarkReplyReceived();
         _completions.Add(head, default);
         return true;

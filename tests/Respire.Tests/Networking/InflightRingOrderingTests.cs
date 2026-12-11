@@ -74,8 +74,6 @@ public class InflightRingOrderingTests
     [Arguments("Tail", "CompletedWriteEnd")]
     [Arguments("CachedHead", "Head")]
     [Arguments("CachedHead", "CompletedWriteEnd")]
-    [Arguments("Tail", "CachedTail")]
-    [Arguments("CachedHead", "CachedTail")]
     public async Task ProducerAndConsumerCounterRangesHaveCacheLineSeparation(string producer, string consumer)
     {
         var positions = typeof(InflightRing).GetNestedType("Positions", BindingFlags.NonPublic)
@@ -92,7 +90,7 @@ public class InflightRingOrderingTests
     {
         var positions = typeof(InflightRing).GetNestedType("Positions", BindingFlags.NonPublic)
             ?? throw new InvalidOperationException("The ring counter layout is missing.");
-        var offsets = new[] { "Tail", "CachedHead", "Head", "CompletedWriteEnd", "CachedTail" }
+        var offsets = new[] { "Tail", "CachedHead", "Head", "CompletedWriteEnd" }
             .Select(name => Marshal.OffsetOf(positions, name).ToInt64())
             .ToArray();
 
@@ -103,7 +101,7 @@ public class InflightRingOrderingTests
     }
 
     [Test]
-    public async Task ConsumerPeekRefreshesCachedTailOnlyAfterCatchingUp()
+    public async Task ConsumerPeekThenDequeueKeepsFifoOrder()
     {
         var ring = new InflightRing(8);
         var first = new PendingResponseSource();
@@ -113,27 +111,23 @@ public class InflightRingOrderingTests
         await Assert.That(ring.TryPeekHead(out _)).IsFalse();
         await Assert.That(ring.TryEnqueue(first, 1)).IsTrue();
         await Assert.That(ring.TryEnqueue(second, 2)).IsTrue();
-        // The observer peek never writes the consumer cache.
         await Assert.That(ring.TryPeek(out var observed)).IsTrue();
         await Assert.That(ReferenceEquals(observed, first)).IsTrue();
-        await Assert.That(ReadPosition(ring, "CachedTail")).IsEqualTo(0L);
 
         await Assert.That(ring.TryPeekHead(out var head)).IsTrue();
         await Assert.That(ReferenceEquals(head, first)).IsTrue();
-        await Assert.That(ReadPosition(ring, "CachedTail")).IsEqualTo(2L);
-        ring.DequeuePeeked();
+        ring.DequeuePeeked(head);
+        await Assert.That(ring.CompletedWriteEnd).IsEqualTo(1L);
 
-        // Published after the snapshot: the consumer reaches it once it catches up.
+        // Published after the first peek: the consumer still reaches it in order.
         await Assert.That(ring.TryEnqueue(third, 3)).IsTrue();
         await Assert.That(ring.TryPeekHead(out head)).IsTrue();
         await Assert.That(ReferenceEquals(head, second)).IsTrue();
-        await Assert.That(ReadPosition(ring, "CachedTail")).IsEqualTo(2L);
-        ring.DequeuePeeked();
+        ring.DequeuePeeked(head);
         await Assert.That(ring.CompletedWriteEnd).IsEqualTo(2L);
 
         await Assert.That(ring.TryDequeue(out var dequeued)).IsTrue();
         await Assert.That(ReferenceEquals(dequeued, third)).IsTrue();
-        await Assert.That(ReadPosition(ring, "CachedTail")).IsEqualTo(3L);
         await Assert.That(ring.TryPeekHead(out _)).IsFalse();
         await Assert.That(ring.TryDequeue(out _)).IsFalse();
         await Assert.That(ring.Count).IsEqualTo(0);
@@ -228,7 +222,7 @@ public class InflightRingOrderingTests
 
                 if (i % 2 == 0)
                 {
-                    ring.DequeuePeeked();
+                    ring.DequeuePeeked(source);
                 }
                 else if (!ring.TryDequeue(out var dequeued) || !ReferenceEquals(dequeued, source))
                 {
