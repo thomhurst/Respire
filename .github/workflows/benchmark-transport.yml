@@ -192,6 +192,10 @@ jobs:
               export RESPIRE_BENCH_REVISION="$(git rev-parse HEAD)"
               export RESPIRE_BENCH_FIXTURE_REVISION="$(cat "$GITHUB_WORKSPACE/fixture.commit")"
               export RESPIRE_BENCH_PHASE="$phase"
+              # BenchmarkDotNet 0.16 no longer evaluates overhead by default. The public
+              # comparison reports overhead-adjusted samples, and the selection evidence
+              # gate requires them; Dry validation runs stay without overhead.
+              if [ "$job" = Medium ]; then export RESPIRE_BENCH_EVALUATE_OVERHEAD=1; fi
               export RESPIRE_SELECTION_EVIDENCE="$GITHUB_WORKSPACE/results/$phase/selection"
               dotnet run --project benchmarks/Respire.Benchmarks -c Release -f net11.0 -- \
                 --transport-case-count "$GITHUB_WORKSPACE/$phase.case-count" "$job"
