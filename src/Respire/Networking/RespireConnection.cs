@@ -81,6 +81,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private readonly bool _runContinuationsAsynchronously;
     private readonly ArrayPool<byte> _streamPayloadPool;
     private readonly int _receiveBufferSize;
+    // Written by the receive loop only when its storage changes; read by tests.
+    private int _receiveBufferCapacity;
     private readonly string? _networkPeerAddress;
     private readonly int? _networkPeerPort;
     private readonly RespireEndpoint? _factoryEndpoint;
@@ -282,6 +284,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     internal bool IsAcceptingCommands => Volatile.Read(ref _admissionState) == 0 && _generation?.IsRetired != true;
 
     internal int WriteBufferCapacity => Math.Max(_activeBuffer.Capacity, _spareBuffer.Capacity);
+
+    internal int ReceiveBufferCapacity => Volatile.Read(ref _receiveBufferCapacity);
 
     internal bool DrainedSuccessfully => Volatile.Read(ref _drainedSuccessfully);
 
@@ -3746,7 +3750,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
         var receiveBuffer = ReceiveBuffer.Rent(_receiveBufferSize, pinned: OperatingSystem.IsWindows() && _stream is null);
         var buffer = receiveBuffer.Array;
+        Volatile.Write(ref _receiveBufferCapacity, buffer.Length);
         var receiveTrim = new OversizedBufferTrim();
+        // The most storage in use since the parser was last idle with the buffer drained, so a
+        // reply that spans several drained or compacted reads counts as one use of its peak.
+        var receivePeak = 0;
         // Return to the bulk-header path after top-level RESP3 attributes, including
         // fragmented metadata, before the parser consumes a streamed payload.
         var parser = new RespParseState(DirectFillThreshold, stopAfterAttributes: true);
@@ -3940,14 +3948,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 {
                     // Every buffered byte is parsed and delivered values own their bytes, so
                     // storage that one large reply grew can return to the configured size.
-                    if (OversizedBufferTrim.IsOversized(buffer.Length, _receiveBufferSize)
-                        && parser.IsIdle
-                        && receiveTrim.ShouldTrim(end, _receiveBufferSize))
+                    // A drain or compaction inside a reply keeps its peak; the reply counts
+                    // once the parser is idle again.
+                    if (parser.IsIdle)
                     {
-                        var smaller = receiveBuffer.Shrink(_receiveBufferSize);
-                        receiveBuffer.Return();
-                        receiveBuffer = smaller;
-                        buffer = receiveBuffer.Array;
+                        if (OversizedBufferTrim.IsOversized(buffer.Length, _receiveBufferSize)
+                            && receiveTrim.ShouldTrim(Math.Max(receivePeak, end), _receiveBufferSize))
+                        {
+                            var smaller = receiveBuffer.Shrink(_receiveBufferSize);
+                            receiveBuffer.Return();
+                            receiveBuffer = smaller;
+                            buffer = receiveBuffer.Array;
+                            Volatile.Write(ref _receiveBufferCapacity, buffer.Length);
+                        }
+
+                        receivePeak = 0;
                     }
 
                     start = 0;
@@ -3982,6 +3997,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         receiveBuffer.Return();
                         receiveBuffer = bigger;
                         buffer = receiveBuffer.Array;
+                        Volatile.Write(ref _receiveBufferCapacity, buffer.Length);
                     }
                 }
 
@@ -4042,6 +4058,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 ResetReceiveDeadline();
                 end += received;
+
+                if (end > receivePeak)
+                {
+                    receivePeak = end;
+                }
             }
         }
         catch (Exception ex)

@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Respire.Commands;
 using Respire.Networking;
+using Respire.Protocol;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -187,6 +188,8 @@ public class WriteBufferTests
         };
         await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
             new RespireConnectionOptions(), cancellationToken: deadline.Token);
+        await PingAsync(connection, 1, deadline.Token);
+        var initialCapacity = connection.ReceiveBufferCapacity;
 
         for (var spike = 0; spike < 2; spike++)
         {
@@ -195,12 +198,66 @@ public class WriteBufferTests
                 await Assert.That(response.AsString()).IsEqualTo(large);
             }
 
-            // Each round crosses the trim point, then the next spike regrows the storage.
-            for (var command = 0; command < OversizedBufferTrim.ConsecutiveSmallUses + 1; command++)
-            {
-                using var response = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame), deadline.Token);
-                await Assert.That(response.AsString()).IsEqualTo("PONG");
-            }
+            await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+
+            // The receive loop trims after the last small reply of the run, before its next read,
+            // so the reply after that run proves the trim has happened.
+            await PingAsync(connection, OversizedBufferTrim.ConsecutiveSmallUses - 1, deadline.Token);
+            await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+
+            await PingAsync(connection, 2, deadline.Token);
+            await Assert.That(connection.ReceiveBufferCapacity).IsEqualTo(initialCapacity);
+        }
+    }
+
+    [Test]
+    public async Task ALargeReplySplitAcrossDrainedReadsRestartsTheSmallReplyRun()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var large = new string('r', SpikeLength);
+        var largeReply = Encoding.ASCII.GetBytes($"+{large}\r\n");
+        await using var server = new FakeRespServer(FakeRespServer.PongReply)
+        {
+            ReplyOverride = (_, command) => command == "LARGE" ? largeReply : null,
+            SuppressReply = command => command == "SPLIT",
+        };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions(), cancellationToken: deadline.Token);
+
+        using (var response = await connection.SendAsync(new RawCommand("*1\r\n$5\r\nLARGE\r\n"u8.ToArray()), deadline.Token))
+        {
+            await Assert.That(response.AsString()).IsEqualTo(large);
+        }
+
+        await PingAsync(connection, OversizedBufferTrim.ConsecutiveSmallUses - 1, deadline.Token);
+        var commandsBeforeSplit = server.CommandsSeen;
+        var split = connection.SendAsync(new RawCommand("*1\r\n$5\r\nSPLIT\r\n"u8.ToArray()), deadline.Token);
+
+        while (server.CommandsSeen == commandsBeforeSplit)
+        {
+            await Task.Delay(10, deadline.Token);
+        }
+
+        // The large first element drains the buffer while the array reply is still incomplete.
+        // The small last element must not complete the small-reply run and trim the storage.
+        await server.SendRawAsync(Encoding.ASCII.GetBytes($"*2\r\n+{large}\r\n"));
+        await Task.Delay(200, deadline.Token);
+        await server.SendRawAsync("+x\r\n"u8.ToArray());
+
+        using (var response = await split)
+        {
+            await Assert.That(response.Type).IsEqualTo(RespireDataType.Array);
+        }
+
+        await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+    }
+
+    private static async Task PingAsync(RespireConnection connection, int count, CancellationToken cancellationToken)
+    {
+        for (var command = 0; command < count; command++)
+        {
+            using var response = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame), cancellationToken);
+            await Assert.That(response.AsString()).IsEqualTo("PONG");
         }
     }
 
