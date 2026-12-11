@@ -218,22 +218,20 @@ public class RespireConnectionTests
     [Test]
     public async Task LargeBulkString_TailReadIncludesTrailingCrlfAndPipelinedReply()
     {
-        // The header and a payload prefix arrive first, so the reply needs direct fill.
-        // The remaining payload, its CRLF and the next reply then arrive in one segment.
-        var payload = new string('t', 5000);
-        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}\r\n:7\r\n");
-        var prefixLength = 100;
-        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var payload = new string('t', TailPayloadLength);
+        var frame = Encoding.ASCII.GetBytes($"${payload.Length}\r\n{payload}\r\n:7\r\n");
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream);
 
-        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        var integer = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        await server.SendRawAsync(frame[..prefixLength]);
-        await Task.Delay(200);
-        await server.SendRawAsync(frame[prefixLength..]);
+        var bulk = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var integer = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var tailOffset = await DeliverUpToTailReadAsync(stream, frame, deadline.Token);
+        // The rest of the payload, its CRLF and the next reply arrive in the tail read.
+        stream.Publish(frame[tailOffset..]);
 
-        using var bulkResponse = await bulk.WaitAsync(TimeSpan.FromSeconds(10));
-        using var integerResponse = await integer.WaitAsync(TimeSpan.FromSeconds(10));
+        using var bulkResponse = await bulk.WaitAsync(deadline.Token);
+        using var integerResponse = await integer.WaitAsync(deadline.Token);
 
         await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
         await Assert.That(integerResponse.AsInteger()).IsEqualTo(7);
@@ -245,22 +243,22 @@ public class RespireConnectionTests
     [Test]
     public async Task LargeBulkString_TailReadSplitAcrossCrlf_RoundTrips()
     {
-        var payload = new string('s', 5000);
-        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}\r\n:9\r\n");
-        var crIndex = frame.Length - ":9\r\n".Length - 2;
-        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var payload = new string('s', TailPayloadLength);
+        var frame = Encoding.ASCII.GetBytes($"${payload.Length}\r\n{payload}\r\n:9\r\n");
+        var lfIndex = frame.Length - ":9\r\n".Length - 1;
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream);
 
-        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        var integer = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        await server.SendRawAsync(frame[..100]);
-        await Task.Delay(100);
-        await server.SendRawAsync(frame[100..(crIndex + 1)]);
-        await Task.Delay(100);
-        await server.SendRawAsync(frame[(crIndex + 1)..]);
+        var bulk = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var integer = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var tailOffset = await DeliverUpToTailReadAsync(stream, frame, deadline.Token);
+        // The tail read ends after the CR, so the LF and the next reply need another read.
+        stream.Publish(frame[tailOffset..lfIndex]);
+        stream.Publish(frame[lfIndex..]);
 
-        using var bulkResponse = await bulk.WaitAsync(TimeSpan.FromSeconds(10));
-        using var integerResponse = await integer.WaitAsync(TimeSpan.FromSeconds(10));
+        using var bulkResponse = await bulk.WaitAsync(deadline.Token);
+        using var integerResponse = await integer.WaitAsync(deadline.Token);
 
         await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
         await Assert.That(integerResponse.AsInteger()).IsEqualTo(9);
@@ -269,18 +267,52 @@ public class RespireConnectionTests
     [Test]
     public async Task LargeBulkString_TailReadWithMalformedTerminator_FaultsConnection()
     {
-        var payload = new string('m', 5000);
-        var frame = Encoding.UTF8.GetBytes($"${payload.Length}\r\n{payload}XY");
-        await using var server = new FakeRespServer(FakeRespServer.OkReply) { SuppressReply = _ => true };
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var payload = new string('m', TailPayloadLength);
+        var frame = Encoding.ASCII.GetBytes($"${payload.Length}\r\n{payload}XY");
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream);
 
-        var bulk = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        await server.SendRawAsync(frame[..100]);
-        await Task.Delay(100);
-        await server.SendRawAsync(frame[100..]);
+        var bulk = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var tailOffset = await DeliverUpToTailReadAsync(stream, frame, deadline.Token);
+        stream.Publish(frame[tailOffset..]);
 
-        await Assert.That(async () => await bulk.WaitAsync(TimeSpan.FromSeconds(10)))
+        await Assert.That(async () => await bulk.WaitAsync(deadline.Token))
             .Throws<RespireException>();
+    }
+
+    private const int TailReceiveBufferSize = 1024;
+    private const int TailPayloadLength = 5000;
+    private const int TailPrefixLength = 100;
+    private const int TailDirectReadLength = 4000;
+
+    private static Task<RespireConnection> ConnectControlledAsync(ControlledStream stream)
+        => RespireConnection.ConnectAsync("scripted", 6379,
+            new RespireConnectionOptions
+            {
+                Protocol = RespireProtocol.Resp2,
+                ReceiveBufferSize = TailReceiveBufferSize,
+                TestingStreamFactory = (_, _, _) => ValueTask.FromResult<Stream>(stream),
+            });
+
+    // Delivers the header with a payload prefix, then one direct read into the payload, and returns
+    // the frame offset where the tail read starts. Each read window is asserted, so the test
+    // exercises the direct-fill path and the tail read no matter how the scheduler runs.
+    private static async Task<int> DeliverUpToTailReadAsync(ControlledStream stream, byte[] frame, CancellationToken token)
+    {
+        var headerLength = $"${TailPayloadLength}\r\n".Length;
+        var directOffset = headerLength + TailPrefixLength;
+        var tailOffset = directOffset + TailDirectReadLength;
+
+        await Assert.That(await stream.NextReadSizeAsync(token)).IsEqualTo(TailReceiveBufferSize);
+        stream.Publish(frame[..directOffset]);
+        // More payload remains than the receive buffer holds, so it is read straight into the payload.
+        await Assert.That(await stream.NextReadSizeAsync(token)).IsEqualTo(TailPayloadLength - TailPrefixLength);
+        stream.Publish(frame[directOffset..tailOffset]);
+        // The remaining 900 bytes fit, so the last read goes through the whole receive buffer.
+        await Assert.That(await stream.NextReadSizeAsync(token)).IsEqualTo(TailReceiveBufferSize);
+
+        return tailOffset;
     }
 
     [Test]
