@@ -2424,22 +2424,17 @@ public class MaintenanceNotificationTests
             Protocol = RespireProtocol.Resp3,
             MaintenanceNotifications = RespireMaintenanceNotificationMode.Enabled,
             ResponseTimeout = TimeSpan.FromSeconds(10),
+            GatheredWriteStallTimeout = TimeSpan.FromMilliseconds(100),
             MaintenanceRelaxedTimeout = TimeSpan.FromSeconds(5),
             MaintenanceWindowTimeout = TimeSpan.FromSeconds(10),
         }, cancellationToken: initialization.Token);
         await server.SendRawAsync(Start("FAILING_OVER", 1));
         await WaitForMaintenance(connection);
 
-        // Setup has its own allowance. Change only this fixture's receive budget while idle,
-        // then wake the existing watchdog so its setup sleep cannot mask the short deadline.
+        // Setup has its own allowance. Change only this fixture's receive budget while idle.
+        // The short write bound caps the watchdog's idle sleep, so it rereads the budget soon.
         const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
         typeof(RespireConnection).GetField("_responseTimeout", flags)!.SetValue(connection, TimeSpan.FromMilliseconds(150));
-        var wake = (SemaphoreSlim)typeof(RespireConnection).GetField("_watchdogWake", flags)!.GetValue(connection)!;
-
-        if (wake.CurrentCount == 0)
-        {
-            wake.Release();
-        }
 
         await Assert.That(connection.HasRelaxedTimeoutAllowance).IsTrue();
         var pending = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();

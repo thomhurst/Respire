@@ -13,16 +13,17 @@ public sealed class GatheredWriteWatchdogTests
     [Test]
     [Arguments(null)]
     [Arguments(120000)]
-    public async Task IdleWriteSleepPreservesReceiveBudget(int? receiveMilliseconds)
+    public async Task IdleWriteSleepIsBoundedByTheWriteTimeout(int? receiveMilliseconds)
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
         await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, new()
         {
             ResponseTimeout = receiveMilliseconds is { } receive ? TimeSpan.FromMilliseconds(receive) : null,
-            GatheredWriteStallTimeout = TimeSpan.FromMilliseconds(1),
+            GatheredWriteStallTimeout = TimeSpan.FromSeconds(30),
         });
-        var idleDelay = TimeSpan.FromMinutes(2);
-        await Assert.That(connection.GetGatheredWriteWatchdogDelay(idleDelay)).IsEqualTo(idleDelay);
+        // Admission does not wake the watchdog, so an idle sleep must end within the write bound.
+        await Assert.That(connection.GetGatheredWriteWatchdogDelay(TimeSpan.FromMinutes(2))).IsEqualTo(TimeSpan.FromSeconds(30));
+        await Assert.That(connection.GetGatheredWriteWatchdogDelay(TimeSpan.FromSeconds(5))).IsEqualTo(TimeSpan.FromSeconds(5));
     }
 
     [Test]
