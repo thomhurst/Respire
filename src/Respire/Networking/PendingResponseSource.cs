@@ -798,6 +798,8 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
 
             if (_transferOwnership)
             {
+                // The caller owns the payload now; drop the pooled reference without disposing it.
+                _response = default;
                 _hasResponse = false;
             }
 

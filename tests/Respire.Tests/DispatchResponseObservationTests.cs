@@ -868,6 +868,87 @@ public class DispatchResponseObservationTests
 
     [Test]
     [NotInParallel]
+    [Arguments("server-error")]
+    [Arguments("converter")]
+    public async Task SynchronouslyCompletedNativeFailureReachesTheDispatchOwner(string mode)
+    {
+        using var configuration = new MetricConfigurationScope();
+        using var capture = new Capture();
+        var state = new PendingState();
+        var response = DispatchResponseSource<int>.Run((State: state, Mode: mode), static (input, observation) =>
+        {
+            input.State.Observation = observation;
+            observation.Handled(new IOException("retired connection"));
+            var native = ConvertedPendingResponseSource<PendingState, int>.Rent(input.State,
+                static (PendingState state, in RespValue _) =>
+                {
+                    state.Converted = true;
+                    throw new InvalidOperationException("converter failure");
+                },
+                false, "GET", observeErrors: false);
+            // The reply is already buffered when the dispatch owner attaches to it.
+            native.TrySetResult(input.Mode == "server-error" ? RespValue.Error("ERR rejected") : RespValue.Integer(42));
+            native.ReleaseRef();
+            return native.Task;
+        });
+
+        await Assert.That(response.IsFaulted).IsTrue();
+        Exception? actual = null;
+
+        try
+        {
+            _ = await response;
+        }
+        catch (Exception error) { actual = error; }
+
+        if (mode == "server-error")
+        {
+            await Assert.That(actual is RespireServerException).IsTrue();
+            await Assert.That(state.Converted).IsFalse();
+        }
+        else
+        {
+            await Assert.That(actual is InvalidOperationException).IsTrue();
+            await Assert.That(state.Converted).IsTrue();
+        }
+
+        await Assert.That(capture.Items.ToArray()).IsEquivalentTo(new[] { (true, 0), (false, 1) });
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task SynchronouslyCompletedVoidFailureReachesTheDispatchOwner()
+    {
+        using var configuration = new MetricConfigurationScope();
+        using var capture = new Capture();
+        var native = new SucceededThenThrowingSource();
+        var response = DispatchResponseSource.Run(native, static (source, observation) =>
+        {
+            observation.Handled(new IOException("retired connection"));
+            return new ValueTask(source, 0);
+        });
+
+        await Assert.That(response.IsFaulted).IsTrue();
+        await Assert.That(async () => await response).Throws<InvalidOperationException>();
+        await Assert.That(capture.Items.ToArray()).IsEquivalentTo(new[] { (true, 0), (false, 1) });
+    }
+
+    [Test]
+    public async Task TransferredResponseIsNotRetainedByThePooledSource()
+    {
+        var native = ConvertedPendingResponseSource<int, RespValue>.Rent(0,
+            static (int _, in RespValue response) => response, true, "GET");
+        native.TrySetResult(RespValue.BulkString(new byte[64]));
+        using var lease = await native.Task;
+        var retained = (RespValue)typeof(ConvertedPendingResponseSource<int, RespValue>)
+            .GetField("_response", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(native)!;
+        await Assert.That(lease.Type).IsEqualTo(RespireDataType.BulkString);
+        await Assert.That(retained.Type).IsEqualTo(default(RespValue).Type);
+        native.ReleaseRef();
+    }
+
+    [Test]
+    [NotInParallel]
     public async Task CancellationKeepsTaskStatusAndOriginalTokenAfterRetries()
     {
         using var configuration = new MetricConfigurationScope();
@@ -1111,6 +1192,16 @@ public class DispatchResponseObservationTests
 
             return status;
         }
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags) => throw new InvalidOperationException("Unexpected continuation registration.");
+    }
+
+    private sealed class SucceededThenThrowingSource : IValueTaskSource
+    {
+        public void GetResult(short token) => throw new InvalidOperationException("late failure");
+
+        public ValueTaskSourceStatus GetStatus(short token) => ValueTaskSourceStatus.Succeeded;
 
         public void OnCompleted(Action<object?> continuation, object? state, short token,
             ValueTaskSourceOnCompletedFlags flags) => throw new InvalidOperationException("Unexpected continuation registration.");

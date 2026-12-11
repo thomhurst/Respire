@@ -81,7 +81,8 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     private RespireEndpoint? _endpoint;
     private long _generation;
     // Set under the gate whenever _owner holds a lease, so retry-free dispatches read
-    // their attempt count without taking the gate.
+    // their attempt count without taking the gate. Only StartFailureOwner assigns a lease
+    // to _owner, and Finish clears both together.
     private int _hasFailureOwner;
     private bool _closed;
 
@@ -307,16 +308,35 @@ internal sealed class DispatchResponseSource<TResult> : DispatchObservationOwner
 
     internal ValueTask<TResult> Attach(ValueTask<TResult> response)
     {
-        // A synchronously successful response (a cache hit, a buffered reply) has nothing left
-        // to observe: finish now and hand the caller the response itself.
+        // A synchronously completed response (a cache hit, a buffered reply) is consumed here, so
+        // the owner still observes a server error or converter failure that GetResult throws.
         if (response.IsCompletedSuccessfully)
         {
-            CompleteInternal();
-            return response;
+            return ConsumeCompleted(response);
         }
 
         _response = response;
         return new(this, Version);
+    }
+
+    // A completed status only describes transport: a pooled native source can still throw from
+    // GetResult. Consume it before finishing so that failure reaches the owner.
+    private ValueTask<TResult> ConsumeCompleted(ValueTask<TResult> response)
+    {
+        TResult result;
+
+        try
+        {
+            result = response.GetAwaiter().GetResult();
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return ValueTask.FromException<TResult>(error);
+        }
+
+        CompleteInternal();
+        return new(result);
     }
 
     internal static ValueTask<TResult> Run<TState>(TState state,
@@ -431,12 +451,30 @@ internal sealed class VoidDispatchResponseSource : DispatchObservationOwner, IVa
     {
         if (response.IsCompletedSuccessfully)
         {
-            CompleteInternal();
-            return response;
+            return ConsumeCompleted(response);
         }
 
         _response = response;
         return new(this, Version);
+    }
+
+    // See DispatchResponseSource<TResult>.ConsumeCompleted.
+    private ValueTask ConsumeCompleted(ValueTask response)
+    {
+        try
+        {
+#pragma warning disable CA1849 // IsCompletedSuccessfully proves this GetResult cannot wait; RESP sources can still throw here.
+            response.GetAwaiter().GetResult();
+#pragma warning restore CA1849
+        }
+        catch (Exception error)
+        {
+            Fail(error);
+            return ValueTask.FromException(error);
+        }
+
+        CompleteInternal();
+        return default;
     }
 
     internal static ValueTask Run<TState>(TState state,
