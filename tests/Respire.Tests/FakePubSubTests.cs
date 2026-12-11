@@ -545,6 +545,38 @@ public class FakePubSubTests
     }
 
     [Test]
+    public async Task LongPatternsMatchWithoutAWorkLimit()
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var publisher = await RespireClient.ConnectAsync(server.CreateOptions());
+#pragma warning restore RESP010
+        await using var wire = await WireClient.ConnectAsync(server, 3);
+        // Matching retries this star at each channel offset: about four million steps.
+        var pattern = "*" + new string('a', 2000) + "b";
+        var channel = new string('a', 4000) + "b";
+        await wire.SendAsync("SUBSCRIBE", channel);
+        await Confirmation(wire, "subscribe", channel, 1, 3);
+        await wire.SendAsync("PSUBSCRIBE", pattern);
+        await Confirmation(wire, "psubscribe", pattern, 2, 3);
+
+        await Assert.That(await publisher.PublishAsync(channel, "payload")).IsEqualTo(2);
+
+        using (var message = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(message)).IsEqualTo($"message|{channel}|payload");
+        }
+
+        using (var patternMessage = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(patternMessage)).IsEqualTo($"pmessage|{pattern}|{channel}|payload");
+        }
+
+        var channels = await publisher.Server.PubSubChannelsAsync(pattern);
+        await Assert.That(channels.Select(found => found.ToString()).ToArray()).IsEquivalentTo(new[] { channel });
+    }
+
+    [Test]
     public async Task PubSubSubcommandErrorsAndFaultsLeaveFollowingRepliesInOrder()
     {
         await using var server = new RespireFakeServer();

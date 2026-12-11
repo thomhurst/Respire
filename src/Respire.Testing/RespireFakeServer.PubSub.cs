@@ -224,16 +224,10 @@ public sealed partial class RespireFakeServer
             return pattern.IsEmpty;
         }
 
-        var remainingWork = ArrayGlobWorkLimit;
-
-        try
-        {
-            return ArrayGlob(channel, pattern, ignoreCase: false, ref remainingWork);
-        }
-        catch (ArrayGlobLimitException)
-        {
-            return false;
-        }
+        // The matcher only retries the latest star, so its work is bounded by channel x pattern.
+        // Redis matches such patterns in full, so a fixed budget would silently drop valid routes.
+        var remainingWork = int.MaxValue;
+        return ArrayGlob(channel, pattern, ignoreCase: false, ref remainingWork);
     }
 
     private void RemoveSubscriptionLocked(Connection connection, byte[] name, SubscriptionKind kind)
