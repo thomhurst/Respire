@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Respire.Internal;
 using Respire.Protocol;
 
@@ -47,11 +48,15 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     private const int MaxSpareBuffers = 16;
     private const int MaxSpareEntries = 4 * MaxBatchSize;
 
+    /// <summary>While the adaptive dispatch window is open, how many waiting replies dispatch per
+    /// window check.</summary>
+    private const int DispatchWindowCheckInterval = 16;
+
     private readonly Lock _gate = new();
 
-    // Producer-owned; touched only by the receive loop, never under the gate.
-    private Entry[] _filling = new Entry[InitialBatchSize];
-    private int _fillingCount;
+    // Fields written for every reply: the receive loop's filling buffer and the runner's claim
+    // and dispatch policy. See HotFields for the layout.
+    private HotFields _hot = new() { Filling = new Entry[InitialBatchSize] };
 
     // Gate-protected: batches awaiting the runner (oldest first) and recycled buffers.
     private Batch[] _pending = new Batch[4];
@@ -111,10 +116,6 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         get; init;
     } = AdaptiveDispatch.WindowTicks;
 
-    // Deliberately unsynchronized: it is only a heuristic. A racing handoff runner may also update
-    // it, and on 32-bit runtimes a torn window end can occur; either way only the window shifts.
-    private AdaptiveDispatch _adaptive;
-
     private bool _running;
     private bool _executing;
     private TaskCompletionSource? _idleWaiter;
@@ -125,11 +126,6 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     private int _activeCount;
     private int _generation;
 
-    // (generation << 32) | next unclaimed index of the active batch. The runner claims each
-    // reply by CAS before delivering it, so a handoff takes the unclaimed tail atomically even
-    // while the runner is inside a caller continuation.
-    private long _claim;
-
     // Touched only by the stall watcher.
     private long _observedClaim = -1;
     private long _observedSince;
@@ -137,6 +133,10 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     // Wakes the connection's stall watcher when replies may be waiting behind a runner, so
     // idle connections pay nothing for the rescue.
     private readonly AsyncFlushSignal _stallWatch = new();
+
+    // 1 while the stall watcher is awake or a wake is pending. Arming signals only on the 0 -> 1
+    // transition, so pipelined bursts that arrive while the watcher is awake pay one read.
+    private int _stallWatchArmed;
 
     // A runner thread keeps these after its delivery is handed off. That is safe: the stale
     // generation no longer matches, so a later ReleaseCurrentRunner on this thread is a no-op.
@@ -158,6 +158,34 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         public readonly int Count = count;
     }
 
+    /// <summary>
+    /// Keeps the fields written for every reply at least 128 bytes from each other and from
+    /// the scheduler's other fields, so the receive loop and the runner do not share a 64- or
+    /// 128-byte cache line, wherever the runtime places this struct in the object.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit, Size = 424)]
+    private struct HotFields
+    {
+        // Producer-owned; touched only by the receive loop, never under the gate.
+        [FieldOffset(128)]
+        public Entry[] Filling;
+
+        [FieldOffset(136)]
+        public int FillingCount;
+
+        // (generation << 32) | next unclaimed index of the active batch. The runner claims each
+        // reply by CAS before delivering it, so a handoff takes the unclaimed tail atomically
+        // even while the runner is inside a caller continuation.
+        [FieldOffset(272)]
+        public long Claim;
+
+        // Deliberately unsynchronized: it is only a heuristic. A racing handoff runner may also
+        // update it, and on 32-bit runtimes a torn window end can occur; either way only the
+        // window shifts.
+        [FieldOffset(280)]
+        public AdaptiveDispatch Adaptive;
+    }
+
     /// <summary>Defers one completion. Receive loop only.</summary>
     public void Add(PendingResponse source, in RespValue value)
     {
@@ -169,16 +197,16 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             return;
         }
 
-        if (_fillingCount == _filling.Length)
+        if (_hot.FillingCount == _hot.Filling.Length)
         {
-            Array.Resize(ref _filling, Math.Min(MaxBatchSize, _filling.Length * 2));
+            Array.Resize(ref _hot.Filling, Math.Min(MaxBatchSize, _hot.Filling.Length * 2));
         }
 
-        ref var entry = ref _filling[_fillingCount++];
+        ref var entry = ref _hot.Filling[_hot.FillingCount++];
         entry.Source = source;
         entry.Value = value;
 
-        if (_fillingCount >= MaxBatchSize)
+        if (_hot.FillingCount >= MaxBatchSize)
         {
             Flush();
         }
@@ -204,12 +232,12 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// </summary>
     public bool FlushDeferred()
     {
-        if (_fillingCount == 0)
+        if (_hot.FillingCount == 0)
         {
             return false;
         }
 
-        var batch = new Batch(_filling, _fillingCount);
+        var batch = new Batch(_hot.Filling, _hot.FillingCount);
         Entry[]? replacement = null;
         bool schedule;
 
@@ -234,16 +262,61 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             _running = true;
         }
 
-        _filling = replacement ?? new Entry[InitialBatchSize];
-        _fillingCount = 0;
+        _hot.Filling = replacement ?? new Entry[InitialBatchSize];
+        _hot.FillingCount = 0;
 
         if (!schedule)
         {
             // Queued behind a runner that is already delivering.
-            _stallWatch.Signal();
+            ArmStallWatch();
         }
 
         return schedule;
+    }
+
+    /// <summary>
+    /// Wakes the stall watcher unless it is already awake. Call after publishing the waiting
+    /// replies under the gate: <see cref="TryParkStallWatch"/> clears the flag before it checks
+    /// for waiting replies under the same gate, so either this call sees the cleared flag or
+    /// the watcher sees the replies.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ArmStallWatch()
+    {
+        if (Volatile.Read(ref _stallWatchArmed) == 0)
+        {
+            ArmStallWatchSlow();
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void ArmStallWatchSlow()
+    {
+        if (Interlocked.CompareExchange(ref _stallWatchArmed, 1, 0) == 0)
+        {
+            _stallWatch.Signal();
+        }
+    }
+
+    /// <summary>
+    /// Called by the stall watcher when its last checks found nothing waiting. Returns
+    /// <see langword="true"/> when it may park on <see cref="WaitForPossibleStallAsync"/>; the
+    /// next reply that queues behind a runner wakes it again. Returns <see langword="false"/>
+    /// when replies queued meanwhile and the watcher should keep checking.
+    /// </summary>
+    internal bool TryParkStallWatch()
+    {
+        // Full fence: the clear is visible before the check below reads the queue.
+        Interlocked.Exchange(ref _stallWatchArmed, 0);
+
+        if (!HasWaitingReplies)
+        {
+            return true;
+        }
+
+        // Replies are waiting. Keep watching unless an arming call won the flag first; its
+        // signal then wakes the parked watcher at once.
+        return Interlocked.CompareExchange(ref _stallWatchArmed, 1, 0) != 0;
     }
 
     /// <summary>Queues the runner that <see cref="FlushDeferred"/> handed to the caller.</summary>
@@ -308,30 +381,38 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 generation = ++_generation;
                 _activeItems = batch.Items;
                 _activeCount = batch.Count;
-                Volatile.Write(ref _claim, (long)generation << 32);
+                // The first reply is claimed here rather than by CAS: until this runner leaves the
+                // gate nothing can hand it off, and the runner itself cannot release before it
+                // delivers. A rescue treats the claimed, still populated entry as mid-delivery.
+                Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
                 // A reply can only wait behind this runner if more than one is due.
                 armStallWatch = batch.Count > 1 || _pendingCount > 0;
             }
 
             t_runnerScheduler = this;
             t_runnerGeneration = generation;
+
+            if (armStallWatch)
+            {
+                // Armed after the first claim, so the watcher's first observation already sees
+                // the claim a blocking continuation would hold.
+                ArmStallWatch();
+            }
+
             var items = batch.Items;
             var claim = (long)generation << 32;
+            // The end of the previous timed reply doubles as the start of the next one; only
+            // the runner's own bookkeeping runs in between.
+            long previousFinished = 0;
+            // Replies left to dispatch before the window is checked again.
+            var dispatchRun = 0;
 
             for (var i = 0; i < batch.Count; i++, claim++)
             {
-                if (Interlocked.CompareExchange(ref _claim, claim + 1, claim) != claim)
+                if (i > 0 && Interlocked.CompareExchange(ref _hot.Claim, claim + 1, claim) != claim)
                 {
                     // Handed off; the unclaimed tail moved to the replacement runner.
                     break;
-                }
-
-                if (armStallWatch)
-                {
-                    // Arm after the first claim, so the watcher's first observation already sees
-                    // the claim a blocking continuation would hold.
-                    armStallWatch = false;
-                    _stallWatch.Signal();
                 }
 
                 ref var entry = ref items[i];
@@ -343,14 +424,27 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 {
                     // Other replies wait behind this one: dispatch it while the window is open,
                     // otherwise time its inline continuation.
-                    started = Stopwatch.GetTimestamp();
-
-                    if (_adaptive.ShouldDispatch(started))
+                    if (dispatchRun > 0)
                     {
+                        dispatchRun--;
                         source.DispatchContinuationAsynchronously();
-                        started = 0;
+                    }
+                    else
+                    {
+                        started = previousFinished != 0 ? previousFinished : Stopwatch.GetTimestamp();
+
+                        if (_hot.Adaptive.ShouldDispatch(started))
+                        {
+                            source.DispatchContinuationAsynchronously();
+                            started = 0;
+                            // The window lasts far longer than delivering a few replies, so an
+                            // open window is re-checked only every few dispatches.
+                            dispatchRun = DispatchWindowCheckInterval - 1;
+                        }
                     }
                 }
+
+                previousFinished = 0;
 
                 if (!source.CompleteReservedResult(in value))
                 {
@@ -362,7 +456,8 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 if (started != 0)
                 {
                     var finished = Stopwatch.GetTimestamp();
-                    _adaptive.Record(finished - started, finished, AdaptiveDispatchWindowTicks);
+                    _hot.Adaptive.Record(finished - started, finished, AdaptiveDispatchWindowTicks);
+                    previousFinished = finished;
                 }
 
                 source.ReleaseRef();
@@ -453,7 +548,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// </param>
     internal bool RescueStalledRunner(long nowMilliseconds, long stallMilliseconds, out long nextCheckMilliseconds)
     {
-        var claim = Volatile.Read(ref _claim);
+        var claim = Volatile.Read(ref _hot.Claim);
         var executing = Volatile.Read(ref _executing);
         var waiting = executing && MayHaveWaitingReplies(claim);
         // The stall clock starts only once replies are waiting, so a slow continuation with
@@ -489,7 +584,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         {
             // Only an executing runner can be stuck in caller code. A runner still queued
             // behind a starved pool must remain the single owner, or two would deliver.
-            if (!_executing || Volatile.Read(ref _claim) != claim)
+            if (!_executing || Volatile.Read(ref _hot.Claim) != claim)
             {
                 return false;
             }
@@ -530,7 +625,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             lock (_gate)
             {
                 return _pendingCount > 0
-                    || (_activeItems is not null && (int)Volatile.Read(ref _claim) < _activeCount);
+                    || (_activeItems is not null && (int)Volatile.Read(ref _hot.Claim) < _activeCount);
             }
         }
     }
@@ -542,7 +637,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         {
             lock (_gate)
             {
-                var count = _activeItems is null ? 0 : Math.Max(0, _activeCount - (int)Volatile.Read(ref _claim));
+                var count = _activeItems is null ? 0 : Math.Max(0, _activeCount - (int)Volatile.Read(ref _hot.Claim));
 
                 for (var i = 0; i < _pendingCount; i++)
                 {
@@ -558,7 +653,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// Changes whenever a reply is claimed, a batch starts or delivery is handed off. Teardown
     /// uses it to tell a starved runner from a chain of runners that keep moving.
     /// </summary>
-    internal long DeliveryProgress => Volatile.Read(ref _claim);
+    internal long DeliveryProgress => Volatile.Read(ref _hot.Claim);
 
     // Unsynchronized pre-filter for the stall clock; the handoff re-checks under the gate.
     private bool MayHaveWaitingReplies(long claim)
@@ -575,7 +670,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     private void HandOffLocked()
     {
         var generation = ++_generation;
-        var claim = Interlocked.Exchange(ref _claim, (long)generation << 32);
+        var claim = Interlocked.Exchange(ref _hot.Claim, (long)generation << 32);
         TransferUnclaimedLocked((int)claim);
     }
 
@@ -600,7 +695,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
         var generation = _generation + 1;
 
-        if (Interlocked.CompareExchange(ref _claim, (long)generation << 32, claim) != claim)
+        if (Interlocked.CompareExchange(ref _hot.Claim, (long)generation << 32, claim) != claim)
         {
             // The runner moved on; the next check re-evaluates from its new claim.
             return false;

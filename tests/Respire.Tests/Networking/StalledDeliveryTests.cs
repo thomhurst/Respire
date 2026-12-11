@@ -172,6 +172,113 @@ public class StalledDeliveryTests
     }
 
     [Test]
+    public async Task ArmedStallWatcherIsNotWokenAgainUntilItParks()
+    {
+        var scheduler = new CompletionScheduler();
+        var first = new PendingResponsePool(1).Rent();
+        var awaiter = first.Task.ConfigureAwait(false).GetAwaiter();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Not disposed: a continuation delayed by a starved pool may still wait after the test ends.
+        var release = new ManualResetEventSlim();
+        awaiter.UnsafeOnCompleted(() =>
+        {
+            using var value = awaiter.GetResult();
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+        scheduler.Add(first, RespValue.Integer(1));
+        scheduler.Flush();
+
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var watch = scheduler.WaitForPossibleStallAsync().AsTask();
+            scheduler.Add(new PendingResponsePool(1).Rent(), RespValue.Integer(2));
+            scheduler.Flush();
+            await watch.WaitAsync(TimeSpan.FromSeconds(5));
+
+            // The watcher is awake, so later bursts behind the runner do not signal it.
+            watch = scheduler.WaitForPossibleStallAsync().AsTask();
+            scheduler.Add(new PendingResponsePool(1).Rent(), RespValue.Integer(3));
+            scheduler.Flush();
+            await Assert.That(watch.IsCompleted).IsFalse();
+
+            // Replies still wait, so the watcher must not park.
+            await Assert.That(scheduler.TryParkStallWatch()).IsFalse();
+            await Assert.That(watch.IsCompleted).IsFalse();
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(scheduler.TryParkStallWatch()).IsTrue();
+
+        // Parked: the next reply that queues behind a runner wakes it again.
+        var second = new PendingResponsePool(1).Rent();
+        var secondAwaiter = second.Task.ConfigureAwait(false).GetAwaiter();
+        var secondEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondRelease = new ManualResetEventSlim();
+        secondAwaiter.UnsafeOnCompleted(() =>
+        {
+            using var value = secondAwaiter.GetResult();
+            secondEntered.TrySetResult();
+            secondRelease.Wait(TimeSpan.FromSeconds(10));
+        });
+        scheduler.Add(second, RespValue.Integer(4));
+        scheduler.Flush();
+
+        try
+        {
+            await secondEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var watch = scheduler.WaitForPossibleStallAsync().AsTask();
+            scheduler.Add(new PendingResponsePool(1).Rent(), RespValue.Integer(5));
+            scheduler.Flush();
+            await watch.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            secondRelease.Set();
+        }
+
+        await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
+    public async Task FirstReplyOfABatchIsClaimedBeforeDelivery()
+    {
+        var scheduler = new CompletionScheduler();
+        var first = new PendingResponsePool(1).Rent();
+        var awaiter = first.Task.ConfigureAwait(false).GetAwaiter();
+        var entered = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new ManualResetEventSlim();
+        awaiter.UnsafeOnCompleted(() =>
+        {
+            using var value = awaiter.GetResult();
+            entered.TrySetResult(scheduler.DeliveryProgress);
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+        scheduler.Add(first, RespValue.Integer(1));
+        scheduler.Add(new PendingResponsePool(1).Rent(), RespValue.Integer(2));
+        scheduler.Flush();
+
+        try
+        {
+            var progress = await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // One reply claimed in the batch's generation; the second is still unclaimed.
+            await Assert.That((int)progress).IsEqualTo(1);
+            await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(1);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Test]
     public async Task HandoffKeepsAMultiReplySourceWhole()
     {
         var first = new PendingResponsePool(1).Rent();
