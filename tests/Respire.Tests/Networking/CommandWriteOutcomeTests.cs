@@ -233,10 +233,11 @@ public class CommandWriteOutcomeTests
         })
         { IsBackground = true };
         holder.Start();
-        entered.Wait(Guard);
 
         try
         {
+            await Assert.That(entered.Wait(Guard)).IsTrue();
+
             var outcome = await Task.Run(observation.CaptureCompletedOutcome).WaitAsync(Guard);
             await Assert.That(outcome).IsEqualTo(CommandWriteOutcome.EffectMayHaveReachedServer);
         }
