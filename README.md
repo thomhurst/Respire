@@ -20,6 +20,7 @@ dotnet add package Respire
 await using var redis = await RespireClient.ConnectAsync("redis://localhost");
 
 await redis.SetAsync("user:1", new User("Ada", 36), expiry: TimeSpan.FromMinutes(5));
+
 User? user = await redis.GetAsync<User>("user:1");
 ```
 
