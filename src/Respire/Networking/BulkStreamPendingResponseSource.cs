@@ -308,12 +308,30 @@ internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueT
 /// <summary>Bounded bridge from the connection receive loop to one caller-owned stream.</summary>
 internal sealed class RespBulkPayloadPipe : IDisposable
 {
+    /// <summary>Pipe segment size; each socket read fills up to one segment.</summary>
+    internal const int SegmentSize = 16 * 1024;
+
+    /// <summary>
+    /// Smallest write window worth a socket read. A segment tail shorter than this is skipped
+    /// for a fresh segment instead of issuing a tiny read.
+    /// </summary>
+    internal const int MinimumWriteSize = 4 * 1024;
+
+    /// <summary>Unread bytes at which a flush waits for the reader.</summary>
+    internal const int PauseWriterThreshold = 64 * 1024;
+
+    /// <summary>Unread bytes at which a waiting flush resumes; also the batch size for buffered copies.</summary>
+    internal const int ResumeWriterThreshold = 32 * 1024;
+
+    // PipeOptions is immutable; one instance serves every streamed reply.
+    private static readonly PipeOptions PayloadPipeOptions = new(
+        pauseWriterThreshold: PauseWriterThreshold,
+        resumeWriterThreshold: ResumeWriterThreshold,
+        minimumSegmentSize: SegmentSize,
+        useSynchronizationContext: false);
+
     private readonly Lock _flushGate = new();
-    private readonly Pipe _pipe = new(new PipeOptions(
-        pauseWriterThreshold: 64 * 1024,
-        resumeWriterThreshold: 32 * 1024,
-        minimumSegmentSize: 4096,
-        useSynchronizationContext: false));
+    private readonly Pipe _pipe = new(PayloadPipeOptions);
     private readonly Stream _readStream;
     private readonly RespireEndpoint? _endpoint;
     private int _errorAttempts;
@@ -487,12 +505,38 @@ internal sealed class RespBulkPayloadPipe : IDisposable
             return ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
         }
 
-        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
+            ValueTask<int> read;
+
             try
             {
                 lifetimeCancellation.ThrowIfCancellationRequested();
-                return RecordProgress(await inner.ReadAsync(buffer, cancellationToken).ConfigureAwait(false));
+                read = inner.ReadAsync(buffer, cancellationToken);
+
+                if (read.IsCompletedSuccessfully)
+                {
+                    return new(RecordProgress(read.Result));
+                }
+            }
+            catch (Exception error)
+            {
+                ObserveReadFailure(error, cancellationToken);
+                throw;
+            }
+
+            return ReadSlowAsync(read, cancellationToken);
+        }
+
+#if NET
+        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+        [RuntimeAsyncMethodGeneration(false)]
+#endif
+        private async ValueTask<int> ReadSlowAsync(ValueTask<int> read, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return RecordProgress(await read.ConfigureAwait(false));
             }
             catch (Exception error)
             {

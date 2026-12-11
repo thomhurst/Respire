@@ -4080,11 +4080,17 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 while (copied < buffered && payload is not null)
                 {
-                    var destination = payload.GetMemory(Math.Min(4096, buffered - copied));
-                    var count = Math.Min(destination.Length, buffered - copied);
-                    buffer.AsMemory(start + copied, count).CopyTo(destination);
-                    payload.Advance(count);
-                    copied += count;
+                    // Copy a resume-threshold batch across segments, then flush once.
+                    var batchEnd = copied + Math.Min(buffered - copied, RespBulkPayloadPipe.ResumeWriterThreshold);
+
+                    while (copied < batchEnd)
+                    {
+                        var destination = payload.GetMemory(Math.Min(RespBulkPayloadPipe.MinimumWriteSize, batchEnd - copied));
+                        var count = Math.Min(destination.Length, batchEnd - copied);
+                        buffer.AsMemory(start + copied, count).CopyTo(destination);
+                        payload.Advance(count);
+                        copied += count;
+                    }
 
                     if (!await FlushBulkStreamAsync(payload).ConfigureAwait(false))
                     {
@@ -4114,7 +4120,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 }
                 else
                 {
-                    var destination = payload.GetMemory(Math.Min(4096, remaining));
+                    // The pipe hands out the rest of its current segment (up to SegmentSize) when at least
+                    // MinimumWriteSize is left, so one read fills up to a whole segment.
+                    var destination = payload.GetMemory(Math.Min(RespBulkPayloadPipe.MinimumWriteSize, remaining));
                     var target = destination[..Math.Min(destination.Length, remaining)];
                     received = await ReceiveAsync(target).ConfigureAwait(false);
 
@@ -4158,8 +4166,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     end = 0;
                 }
 
-                var received = await ReceiveAsync(receiveBuffer.Memory.Slice(end, 2 - (end - start)))
-                    .ConfigureAwait(false);
+                // Read into the whole free buffer so a pipelined reply after the CRLF arrives in the same read.
+                var received = await ReceiveAsync(receiveBuffer.Memory[end..]).ConfigureAwait(false);
 
                 if (received == 0)
                 {

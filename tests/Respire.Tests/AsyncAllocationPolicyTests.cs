@@ -38,6 +38,7 @@ public class AsyncAllocationPolicyTests
             (typeof(RespireConnection), "WaitForInflightCapacityAsync"),
             (typeof(RespireConnection), "SendStreamedSetAsync"),
             (typeof(RespireConnection), "SendStreamingCoreAsync"),
+            (typeof(RespBulkPayloadPipe).GetNestedType("ProgressTrackingStream", BindingFlags.NonPublic)!, "ReadSlowAsync"),
         };
 
         var candidates = commandTypes
