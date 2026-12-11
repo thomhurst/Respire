@@ -4976,23 +4976,37 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private async Task WatchUntilTeardownAsync(CancellationToken cancellationToken)
     {
-        try
+        // Cancellation ends a pending wait without throwing; the loops check the token.
+        using var delay = new ReusableDelay(cancellationToken);
+        var idleCheckMilliseconds = Math.Max(1, _stalledDeliveryMilliseconds / 5);
+
+        while (!cancellationToken.IsCancellationRequested)
         {
+            await _completions.WaitForPossibleStallAsync().ConfigureAwait(false);
+            var idleChecks = 0;
+
             while (!cancellationToken.IsCancellationRequested)
             {
-                await _completions.WaitForPossibleStallAsync().ConfigureAwait(false);
                 RescueStalledDelivery(Environment.TickCount64, _stalledDeliveryMilliseconds, out var next);
 
-                while (next >= 0)
+                if (next < 0)
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(next), cancellationToken).ConfigureAwait(false);
-                    RescueStalledDelivery(Environment.TickCount64, _stalledDeliveryMilliseconds, out next);
+                    // Nothing waits. Stay awake for one more check before parking, so the next
+                    // pipelined bursts find the watcher armed and do not wake it again.
+                    if (++idleChecks > 1 && _completions.TryParkStallWatch())
+                    {
+                        break;
+                    }
+
+                    next = idleCheckMilliseconds;
                 }
+                else
+                {
+                    idleChecks = 0;
+                }
+
+                await delay.WaitAsync(next).ConfigureAwait(false);
             }
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Normal connection teardown.
         }
     }
 
