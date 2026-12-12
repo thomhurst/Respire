@@ -222,7 +222,7 @@ public class RespParseStateTests
         await Assert.That(parser.TryParse("*4\r\n$1\r\na\r\n$"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
         await Assert.That(parser.IsIdle).IsFalse();
 
-        var rest = "$2\r\nbb\r\n=7\r\ntxt:ccc\r\n$-1\r\n:9\r\n"u8;
+        var rest = "$2\r\nbb\r\n=7\r\ntxt:ccc\r\n$-1\r\n:9\r\n"u8.ToArray();
         pos = 0;
         var status = parser.TryParse(rest, ref pos, out var value, out _);
 
