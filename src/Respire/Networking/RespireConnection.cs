@@ -4467,17 +4467,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
     }
 
-#if DEBUG
-    /// <summary>Reads issued after a complete large bulk payload only to fetch its CRLF.</summary>
-    internal int TrailingCrlfReceiveCountForTests => Volatile.Read(ref _trailingCrlfReceiveCountForTests);
-
-    /// <summary>Times the receive loop published a nonzero count of completed replies.</summary>
-    internal int ReplyPublicationsForTests => Volatile.Read(ref _replyPublicationsForTests);
-
-    /// <summary>Completed replies visible to the idle-read watchdog.</summary>
-    internal long ReceivedReplyCountForTests => Volatile.Read(ref _receiveProgress.ReceivedReplyCount);
-#endif
-
     // Observe current state at allocation and between reads; cancellation can win after either check.
     private static bool IsBulkPayloadAbandoned(PendingResponse? source)
         => source is not null && (ReferenceEquals(source, InflightRing.DiscardSentinel)
