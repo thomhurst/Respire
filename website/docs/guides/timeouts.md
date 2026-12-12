@@ -174,4 +174,4 @@ Replica function propagation has its own five-second retry ceiling, or a shorter
 `CommandTimeout` cannot extend it. Check library replication and replica health as
 described in [scripting](scripting.md).
 
-[ser-timeouts]: https://github.com/StackExchange/StackExchange.Redis/blob/3.4.5/docs/Timeouts.md
+[ser-timeouts]: https://github.com/seredis/StackExchange.Redis/blob/3.5.0/docs/Timeouts.md
