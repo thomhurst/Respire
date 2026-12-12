@@ -114,7 +114,7 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 
 `run-job-metrics-benchmarks` compares terminal job completion with metrics enabled and disabled on the same pull request build. `run-job-queue-benchmarks` compares enqueue and durable completion between the base and candidate builds.
 
-`benchmark-comparison.yml`, `benchmark-redis-throughput.yml` and `benchmark-redis-container.yml` are not pull request comparisons. `benchmark-valkey-glide.yml` is not a base-versus-head comparison either: its label measures the pull request head against Valkey GLIDE, and it also supports `gh workflow run`. `benchmark-compare.yml` is a reusable workflow that the label-triggered workflows call; do not run it directly. Start them with `gh workflow run <file>`. `benchmark-comparison.yml` and `benchmark-redis-throughput.yml` also run weekly on a schedule; the weekly comparison run refreshes the published performance docs.
+`benchmark-comparison.yml` and `benchmark-redis-throughput.yml` are not pull request comparisons. `benchmark-valkey-glide.yml` is not a base-versus-head comparison either: its label measures the pull request head against Valkey GLIDE, and it also supports `gh workflow run`. `benchmark-compare.yml` is a reusable workflow that the label-triggered workflows call; do not run it directly. Start them with `gh workflow run <file>`. `benchmark-comparison.yml` and `benchmark-redis-throughput.yml` also run weekly on a schedule; the weekly comparison run refreshes the published performance docs.
 
 ## Agent output locations
 

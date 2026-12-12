@@ -10,12 +10,22 @@ using Testcontainers.Redis;
 namespace Respire.Benchmarks;
 
 // The job comes from the command line, so the benchmark runs on the host runtime.
+// Each category compares Respire with StackExchange.Redis as its baseline, so a Ratio below 1.00 means Respire is faster.
 [MemoryDiagnoser]
+[CategoriesColumn]
+[GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [Config(typeof(Config))]
 public class RedisThroughputBenchmarks
 {
-    // Preserve the image previously selected by Testcontainers' parameterless constructor.
-    private readonly IContainer _redisContainer = new RedisBuilder("redis:7.0").Build();
+    private const string SetGetCategory = "SetGet";
+    private const string IncrCategory = "Incr";
+
+    // The local fallback runs the Redis image the benchmark workflows pin, with persistence off,
+    // so no snapshot fork runs during a measurement.
+    private const string RedisImage =
+        "mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030";
+
+    private IContainer? _redisContainer;
     private RespireClient _kevaClient = null!;
     private ConnectionMultiplexer _stackExchangeRedis = null!;
     private IDatabase _stackExchangeDb = null!;
@@ -76,11 +86,15 @@ public class RedisThroughputBenchmarks
         }
     }
 
-    private class ThroughputColumn : IColumn
+    /// <summary>
+    /// Reports Redis commands per second. One invocation sends
+    /// <c>ConcurrentClients * OperationsPerClient</c> operations, and a SET+GET operation is two commands.
+    /// </summary>
+    internal sealed class ThroughputColumn : IColumn
     {
         public string Id => nameof(ThroughputColumn);
 
-        public string ColumnName => "Ops/sec";
+        public string ColumnName => "Commands/sec";
 
         public bool AlwaysShow => true;
 
@@ -92,7 +106,7 @@ public class RedisThroughputBenchmarks
 
         public UnitType UnitType => UnitType.Dimensionless;
 
-        public string Legend => "Operations per second";
+        public string Legend => "Redis commands completed per second across all concurrent clients";
 
         public string GetValue(Summary summary, BenchmarkCase benchmarkCase)
         {
@@ -105,13 +119,13 @@ public class RedisThroughputBenchmarks
 
             var meanNs = report.ResultStatistics?.Mean ?? 0;
 
-            if (meanNs == 0)
+            if (meanNs <= 0)
             {
                 return "N/A";
             }
 
-            var opsPerSec = 1_000_000_000.0 / meanNs;
-            return $"{opsPerSec:N0}";
+            var commandsPerSec = CommandsPerInvocation(benchmarkCase) * 1_000_000_000.0 / meanNs;
+            return commandsPerSec.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
         }
 
         public string GetValue(Summary summary, BenchmarkCase benchmarkCase, SummaryStyle style)
@@ -120,34 +134,57 @@ public class RedisThroughputBenchmarks
         public bool IsDefault(Summary summary, BenchmarkCase benchmarkCase) => false;
 
         public bool IsAvailable(Summary summary) => true;
+
+        internal static long CommandsPerInvocation(BenchmarkCase benchmarkCase)
+        {
+            var clients = Convert.ToInt64(
+                benchmarkCase.Parameters[nameof(ConcurrentClients)],
+                System.Globalization.CultureInfo.InvariantCulture);
+            var operations = Convert.ToInt64(
+                benchmarkCase.Parameters[nameof(OperationsPerClient)],
+                System.Globalization.CultureInfo.InvariantCulture);
+            var commandsPerOperation = benchmarkCase.Descriptor.HasCategory(SetGetCategory) ? 2 : 1;
+
+            return clients * operations * commandsPerOperation;
+        }
     }
 
     [GlobalSetup]
     public async Task Setup()
     {
-        await _redisContainer.StartAsync();
+        var host = Environment.GetEnvironmentVariable("REDIS_HOST");
+        var port = int.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var configuredPort)
+            ? configuredPort : 6379;
 
-        var port = _redisContainer.GetMappedPublicPort(6379);
+        if (string.IsNullOrEmpty(host))
+        {
+            _redisContainer = new RedisBuilder(RedisImage)
+                .WithCommand("redis-server", "--save", "", "--appendonly", "no")
+                .Build();
+            await _redisContainer.StartAsync();
+            host = "127.0.0.1";
+            port = _redisContainer.GetMappedPublicPort(6379);
+        }
 
-        // Setup Respire client with one multiplexed connection, matching StackExchange.Redis
+        // One multiplexed connection each, matching StackExchange.Redis's single multiplexer.
         _kevaClient = await RespireClient.ConnectAsync(new RespireOptions
         {
-            Endpoints = { new RespireEndpoint("localhost", port) },
+            Endpoints = { new RespireEndpoint(host, port) },
             Connections = 1
         });
 
-        // Setup StackExchange.Redis with similar configuration
-        var options = ConfigurationOptions.Parse($"localhost:{port}");
+        var options = ConfigurationOptions.Parse($"{host}:{port}");
         options.ConnectTimeout = 5000;
         options.SyncTimeout = 5000;
         options.AsyncTimeout = 5000;
         _stackExchangeRedis = await ConnectionMultiplexer.ConnectAsync(options);
         _stackExchangeDb = _stackExchangeRedis.GetDatabase();
 
-        // Warm up
+        // Warm both connections the same way before BenchmarkDotNet's own warmup.
         for (var i = 0; i < 100; i++)
         {
             await _kevaClient.SetAsync($"warmup_{i}", $"value_{i}");
+            await _stackExchangeDb.StringSetAsync($"warmup_{i}", $"value_{i}");
         }
     }
 
@@ -156,11 +193,16 @@ public class RedisThroughputBenchmarks
     {
         await _kevaClient.DisposeAsync();
         _stackExchangeRedis?.Dispose();
-        await _redisContainer.StopAsync();
-        await _redisContainer.DisposeAsync();
+
+        if (_redisContainer is not null)
+        {
+            await _redisContainer.StopAsync();
+            await _redisContainer.DisposeAsync();
+        }
     }
 
-    [Benchmark(Baseline = true)]
+    [Benchmark]
+    [BenchmarkCategory(SetGetCategory)]
     public async Task Respire_Concurrent_SetGet()
     {
         var tasks = new Task[ConcurrentClients];
@@ -174,7 +216,7 @@ public class RedisThroughputBenchmarks
                 {
                     var key = $"client_{clientId}_op_{op}";
                     await _kevaClient.SetAsync(key, $"value_{op}");
-                    await _kevaClient.GetStringAsync(key);
+                    _ = await _kevaClient.GetStringAsync(key);
                 }
             });
         }
@@ -182,7 +224,8 @@ public class RedisThroughputBenchmarks
         await Task.WhenAll(tasks);
     }
 
-    [Benchmark]
+    [Benchmark(Baseline = true)]
+    [BenchmarkCategory(SetGetCategory)]
     public async Task StackExchange_Concurrent_SetGet()
     {
         var tasks = new Task[ConcurrentClients];
@@ -196,7 +239,9 @@ public class RedisThroughputBenchmarks
                 {
                     var key = $"client_{clientId}_op_{op}";
                     await _stackExchangeDb.StringSetAsync(key, $"value_{op}");
-                    await _stackExchangeDb.StringGetAsync(key);
+
+                    // Decode to string, as Respire's GetStringAsync does, so both sides do the same work.
+                    _ = (string?)await _stackExchangeDb.StringGetAsync(key);
                 }
             });
         }
@@ -205,6 +250,7 @@ public class RedisThroughputBenchmarks
     }
 
     [Benchmark]
+    [BenchmarkCategory(IncrCategory)]
     public async Task Respire_Concurrent_Incr()
     {
         var tasks = new Task[ConcurrentClients];
@@ -226,7 +272,8 @@ public class RedisThroughputBenchmarks
         await Task.WhenAll(tasks);
     }
 
-    [Benchmark]
+    [Benchmark(Baseline = true)]
+    [BenchmarkCategory(IncrCategory)]
     public async Task StackExchange_Concurrent_Incr()
     {
         var tasks = new Task[ConcurrentClients];

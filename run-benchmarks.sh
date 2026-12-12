@@ -37,7 +37,7 @@ while [[ $# -gt 0 ]]; do
         -h|--help)
             echo "Usage: $0 [options]"
             echo "Options:"
-            echo "  -t, --type <Container|Throughput|All>  Benchmark type to run (default: All)"
+            echo "  -t, --type <Throughput|All>  Benchmark type to run (default: All)"
             echo "  -f, --framework <net10.0|net11.0|Both>  Framework to test (default: Both)"
             echo "  --filter <pattern>                      Custom filter pattern"
             echo "  -o, --open                              Open results in browser"
@@ -79,9 +79,6 @@ for fw in "${FRAMEWORKS[@]}"; do
     
     # Determine benchmark filter
     case $BENCHMARK_TYPE in
-        Container)
-            BENCHMARK_FILTER="*RedisContainerBenchmarks*"
-            ;;
         Throughput)
             BENCHMARK_FILTER="*RedisThroughputBenchmarks*"
             ;;
@@ -141,7 +138,7 @@ echo -e "${CYAN}==============================${NC}"
 cat << EOF
 
 Benchmark Tips:
-- For quick validation: ./run-benchmarks.sh -t Container -f net11.0
+- For quick validation: ./run-benchmarks.sh -t Throughput -f net11.0
 - For full comparison: ./run-benchmarks.sh -t All -f Both
 - To open results automatically: ./run-benchmarks.sh -o
 - Custom filter: ./run-benchmarks.sh --filter "*Set*"
