@@ -10,42 +10,40 @@ socket writes automatically, and most commands allocate little or nothing per ca
 
 ## Results against StackExchange.Redis
 
-These figures come from BenchmarkDotNet runs on .NET 10, on a 4-vCPU (2 physical cores)
-GitHub-hosted Linux runner talking to a local Redis 8.10 container. Each comparison is between
-clients in the same run. For the full, weekly-refreshed tables, see [Benchmarks](./benchmarks).
+These figures come from one BenchmarkDotNet run on .NET 11 against StackExchange.Redis 3.5.0,
+on a 4-vCPU (2 physical cores, AMD EPYC 9V74) GitHub-hosted Linux runner talking to a local
+Redis 8.12 container. Both clients ran on the same machine in that run. For the full,
+weekly-refreshed tables, see [Benchmarks](./benchmarks).
 
 **Concurrent and pipelined reads.** When many GETs are in flight at once, Respire completes
 them faster:
 
-| Workload | vs StackExchange.Redis 3.4.5 | vs StackExchange.Redis 4.0.127-alpha |
+| Workload | Respire | StackExchange.Redis |
 | --- | --- | --- |
-| 200 pipelined GETs | 1.63 vs 1.87 μs per GET (about 613,000 vs 535,000 GET/s) | 1.37 vs 1.72 μs per GET (about 728,000 vs 583,000 GET/s) |
-| 50 concurrent GETs | 3.06 vs 3.44 μs per GET | 3.04 vs 3.68 μs per GET |
+| 200 pipelined GETs | 1.36 μs per GET (about 735,000 GET/s) | 1.60 μs per GET (about 627,000 GET/s) |
+| 50 concurrent GETs | 3.12 μs per GET | 3.27 μs per GET |
 
-The margin varies between runs; in some runs, including the latest weekly one, it is within
-measurement noise.
+The 50 concurrent GET difference is within measurement noise.
 
 **Single commands.** One awaited command at a time is dominated by the network round trip and
-Redis itself. Against StackExchange.Redis 3.4.5, Respire is on par for GET, SET, HGET, HSET,
-INCR, EXISTS, SADD, SISMEMBER, PING and list operations. Against 4.0.127-alpha, Respire was about
-10–20% faster across all 17 measured operations (for example GET at 90.8 vs 113.7 μs).
+Redis itself. Respire was about 6–12% faster across the 17 measured sequential operations,
+for example 82.9 vs 90.3 μs for GET and 83.1 vs 89.6 μs for SET, measured as 100 sequential
+commands per iteration.
 
-**Allocations.** Respire allocates far less per command. In the same runs, GET allocated 48 B
-against 504 B (3.4.5) and 718 B (4.0.127-alpha); EXISTS, INCR, PING, SADD, HSET and SET allocated
-0 B against roughly 300–550 B.
+**Allocations.** Respire allocates far less per command. In the same run, GET allocated 49 B
+against 337 B; EXISTS, INCR, PING, SADD, HSET and SET allocated 0 B against roughly 230–265 B.
 
 **Client-side cache hits.** With [client-side caching](./fundamentals/client-side-caching), a
-repeated read is served from local memory instead of a roughly 100 μs server round trip.
-Compared with StackExchange.Redis 4.0.127-alpha's built-in cache, a Respire hit took 114.9 vs
-191.0 ns for a present key (0 B vs 112 B allocated) and 117.3 vs 135.6 ns for a missing key.
+repeated read is served from local memory instead of a server round trip. A Respire GET cache
+hit took 127 ns, against 83.7 μs for a Respire server read and 93.3 μs for a StackExchange.Redis
+server read. StackExchange.Redis 3.5.0 has no built-in client-side cache.
 
-**Pub/sub.** Publish-to-consume latency for a single subscriber is on par with both versions,
-with lower allocation (about 400 B vs 672 B on 3.4.5 and 1,064 B on 4.0.127-alpha).
+**Pub/sub.** Publish-to-consume latency for a single subscriber is on par (114.0 vs 114.8 μs),
+with lower allocation (336 B vs 608 B).
 
 :::note
-4.0.127-alpha is a prerelease of StackExchange.Redis. The 3.4.5 and 4.0.127-alpha results come
-from different runner machines, so compare clients within a column, not across columns. These
-are local-container measurements, not Cluster, Sentinel, TLS or remote-network results.
+These are local-container measurements, not Cluster, Sentinel, TLS or remote-network results.
+Results move by several percent between runs and machines, so compare clients within one run.
 :::
 
 ## Automatic pipelining

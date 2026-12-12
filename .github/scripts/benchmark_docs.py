@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import json
+import math
 from pathlib import Path
 import re
 
@@ -158,28 +159,42 @@ def _median_index(values: list[float]) -> int:
     return order[(len(order) - 1) // 2]
 
 
-def _median_chart_rows(
+def _representative_chart_rows(
     report_name: str, runs: list[tuple[int, Path]]
-) -> list[dict[str, str | float]]:
-    """Chart rows taken from the run whose Respire/StackExchange ratio is the median.
+) -> tuple[int, list[dict[str, str | float]]] | None:
+    """The run number and chart rows of the run closest to the cross-run median ratios.
 
-    Each run measures both clients on the same machine, so every published pair is one
-    real measurement rather than numbers mixed from different machines.
+    Every bar of a chart comes from that one run. Runs execute on different machines, so
+    mixing absolute durations from several runs would compare bars measured on different
+    CPUs. The chosen run covers the most labels, then has the smallest total log distance
+    between its Respire / StackExchange.Redis ratios and each label's median ratio across
+    runs. Ties go to the earliest run.
     """
     per_run = [
-        {row["label"]: row for row in _chart_rows(report_name, path.read_text(encoding="utf-8"))}
-        for _, path in runs
+        (
+            run,
+            {row["label"]: row for row in _chart_rows(report_name, path.read_text(encoding="utf-8"))},
+        )
+        for run, path in runs
     ]
+    per_run = [(run, rows) for run, rows in per_run if rows]
     if not per_run:
-        return []
+        return None
 
-    labels = list(dict.fromkeys(label for rows in per_run for label in rows))
-    chart_rows: list[dict[str, str | float]] = []
+    def ratio(row: dict[str, str | float]) -> float:
+        return float(row["respire"]) / float(row["other"])
+
+    labels = list(dict.fromkeys(label for _, rows in per_run for label in rows))
+    median_ratios: dict[str, float] = {}
     for label in labels:
-        candidates = [rows[label] for rows in per_run if label in rows]
-        ratios = [float(row["respire"]) / float(row["other"]) for row in candidates]
-        chart_rows.append(candidates[_median_index(ratios)])
-    return chart_rows
+        ratios = [ratio(rows[label]) for _, rows in per_run if label in rows]
+        median_ratios[label] = ratios[_median_index(ratios)]
+
+    def distance(rows: dict[str, dict[str, str | float]]) -> float:
+        return sum(abs(math.log(ratio(row) / median_ratios[label])) for label, row in rows.items())
+
+    run, rows = min(per_run, key=lambda item: (-len(item[1]), distance(item[1]), item[0]))
+    return run, [rows[label] for label in labels if label in rows]
 
 
 def _runner_cpu(report: str) -> str | None:
@@ -236,17 +251,24 @@ def _ratio_summary(report_name: str, runs: list[tuple[int, Path]]) -> list[str]:
 
 def _summary_charts(framework: str, by_report: dict[str, list[tuple[int, Path]]]) -> list[str]:
     charts = ["## Visual comparison", ""]
-    if any(len(runs) > 1 for runs in by_report.values()):
+    multiple_runs = any(len(runs) > 1 for runs in by_report.values())
+    if multiple_runs:
         charts.extend(
             [
-                "Each pair of bars comes from the run whose Respire / StackExchange.Redis ratio is the median of all runs.",
+                (
+                    "Each chart shows a single run, so all of its bars were measured on one machine. "
+                    "It uses the run whose Respire / StackExchange.Redis ratios are closest to the "
+                    "median ratios of all runs."
+                ),
                 "",
             ]
         )
     for report_name in sorted(by_report):
-        rows = _median_chart_rows(report_name, by_report[report_name])
-        if not rows:
+        representative = _representative_chart_rows(report_name, by_report[report_name])
+        if representative is None:
             continue
+
+        run, rows = representative
 
         if report_name == "ClientSideCachingBenchmarks":
             title = f"Client-cache hit time — {framework}"
@@ -263,6 +285,8 @@ def _summary_charts(framework: str, by_report: dict[str, list[tuple[int, Path]]]
         else:
             title = f"Selected operation time — {framework}"
             description = "Mean time. Shorter bars are faster."
+        if multiple_runs:
+            description = f"Run {run}. {description}"
         chart = [
             "<ComparisonBarChart",
             f"  title={json.dumps(title, ensure_ascii=False)}",

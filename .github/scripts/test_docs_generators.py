@@ -134,9 +134,54 @@ class BenchmarkDocsTests(unittest.TestCase):
         self.assertIn("Every benchmark ran 3 times", document)
         # Run 3 holds the median ratio (1.01), so the chart uses its real pair.
         self.assertIn('"other":100000.0,"respire":101000.0', document)
+        self.assertIn('description="Run 3. Mean time. Shorter bars are faster."', document)
         self.assertIn("| Respire_Get | GET | 1.10 | 0.95 | 1.01 | **1.01** |", document)
         self.assertIn("- Run 1: AMD EPYC 9V74 3.69GHz", document)
         self.assertIn("#### Run 2", document)
+
+    def test_multiple_runs_take_every_bar_from_one_run(self) -> None:
+        # Run 1 ran on a slower machine. Per-bar medians would take GET from run 2 and
+        # HGET from run 1 and mix absolute durations from two CPUs in one chart.
+        run_rows = {
+            1: [("GET", "200 ns", "100 ns"), ("HGET", "200 ns", "100 ns")],
+            2: [("GET", "100 ns", "40 ns"), ("HGET", "100 ns", "60 ns")],
+            3: [("GET", "100 ns", "60 ns"), ("HGET", "100 ns", "40 ns")],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = []
+            for run, rows in run_rows.items():
+                report = (
+                    root
+                    / f"comparison-benchmarks-net11.0-round-{run}"
+                    / "results"
+                    / "Respire.Benchmarks.CommonOperationsBenchmarks-report-github.md"
+                )
+                report.parent.mkdir(parents=True)
+                table = "".join(
+                    f"| StackExchange_{category} | {category} | {baseline} | 1.00 |\n"
+                    f"| Respire_{category} | {category} | {respire} | 0.00 |\n"
+                    for category, baseline, respire in rows
+                )
+                report.write_text(
+                    "| Method | Categories | Mean | Ratio |\n|---|---|---:|---:|\n" + table,
+                    encoding="utf-8",
+                )
+                reports.append(report)
+
+            document = benchmark_docs.build_document(
+                reports, root, "abc", "now", "https://example.test/run"
+            )
+
+        # Median ratios are 0.5 for both labels. Run 1 matches them exactly, so both bars
+        # come from run 1 rather than GET from run 2 and HGET from run 3.
+        self.assertIn(
+            'data={[{"label":"GET","other":200.0,"respire":100.0},'
+            '{"label":"HGET","other":200.0,"respire":100.0}]}',
+            document,
+        )
+        self.assertIn('description="Run 1. Mean time. Shorter bars are faster."', document)
+        self.assertIn("Each chart shows a single run", document)
 
     def test_parses_round_before_version_suffix(self) -> None:
         root = Path("results")

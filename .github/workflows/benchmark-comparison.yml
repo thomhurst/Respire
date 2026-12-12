@@ -12,8 +12,7 @@ on:
         type: choice
         options:
           - repository
-          - '3.4.5'
-          - '4.0.127-alpha'
+          - '4.0.196-alpha'
       filter:
         description: 'BenchmarkDotNet filter (e.g. *Get* to run only GET benchmarks)'
         required: false

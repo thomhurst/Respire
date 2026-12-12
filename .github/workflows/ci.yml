@@ -307,6 +307,7 @@ jobs:
         run: |
           python -B -m unittest discover -s scripts/workflows -p '*Tests.py'
           python -B -m unittest discover -s scripts/benchmarks -p '*Tests.py'
+          python -B -m unittest discover -s .github/scripts -p 'test_*.py'
           python scripts/workflows/BenchmarkWorkflowPolicy.py
           python scripts/workflows/CiPassedPolicy.py
 
