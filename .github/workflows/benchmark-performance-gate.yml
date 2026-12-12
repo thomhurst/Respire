@@ -65,8 +65,12 @@ jobs:
       retained-memory-stages: ${{ matrix.retained_memory_stages }}
       retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
       retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      retained-memory-dimensions: ${{ matrix.retained_memory_dimensions }}
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      retry-topologies: ${{ matrix.retry_topologies }}
+      large-set-stress: ${{ matrix.large_set_stress }}
       job: ${{ matrix.job }}
+      runner: ${{ matrix.runner }}
       interval-gate: true
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
@@ -122,8 +126,12 @@ jobs:
       retained-memory-stages: ${{ matrix.retained_memory_stages }}
       retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
       retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      retained-memory-dimensions: ${{ matrix.retained_memory_dimensions }}
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      retry-topologies: ${{ matrix.retry_topologies }}
+      large-set-stress: ${{ matrix.large_set_stress }}
       job: ${{ matrix.job }}
+      runner: ${{ matrix.runner }}
       interval-gate: true
       artifact-prefix: ${{ matrix.artifact_prefix }}
 

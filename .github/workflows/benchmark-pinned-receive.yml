@@ -1,4 +1,8 @@
-name: Pinned receive benchmarks
+name: Pinned receive lifetime tests
+
+# The performance gate (run-performance-benchmarks) measures PinnedReceiveBenchmarks on Linux and
+# Windows. This workflow keeps the receive-path lifetime tests on both runners, because CI runs
+# Respire.Tests on Linux only.
 
 on:
   pull_request:
@@ -62,23 +66,3 @@ jobs:
         with:
           name: receive-lifetime-${{ matrix.runner }}-${{ matrix.framework }}
           path: TestResults/
-
-  compare:
-    if: github.event.label.name == 'run-pinned-receive-benchmarks'
-    name: Receive (${{ matrix.runner }})
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [windows-latest, ubuntu-latest]
-    uses: ./.github/workflows/benchmark-compare.yml
-    with:
-      event-base-sha: ${{ github.event.pull_request.base.sha }}
-      candidate-sha: ${{ github.sha }}
-      expected-head-sha: ${{ github.event.pull_request.head.sha }}
-      fixture: benchmarks/Respire.Benchmarks/PinnedReceiveBenchmarks.cs
-      filter: '*PinnedReceiveBenchmarks*'
-      expected-case-count: 5
-      expected-methods: Ping,Get64,GetLarge64KiB,GetPipeline128,GetConcurrent50
-      runner: ${{ matrix.runner }}
-      retained-memory: true
-      artifact-prefix: pinned-receive-${{ matrix.runner }}

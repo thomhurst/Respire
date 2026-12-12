@@ -53,7 +53,7 @@ class CatalogTests(unittest.TestCase):
     def test_class_measurements_are_not_duplicated(self):
         seen = {}
         for entry in load_catalog()["classes"]:
-            key = (entry["fixture"], entry["filter"])
+            key = (entry["fixture"], entry["filter"], entry.get("runner", "ubuntu-latest"))
             self.assertNotIn(key, seen, f"{entry['name']} repeats {seen.get(key)}")
             seen[key] = entry["name"]
 
@@ -87,6 +87,24 @@ class CatalogTests(unittest.TestCase):
                          "zero-allocation-methods", "job must be", "redis-server must be a boolean",
                          "group field and values", "missing paths", "is listed as unmeasured"):
             self.assertIn(expected, errors)
+
+    def test_validation_rejects_malformed_compare_options(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0].update({"runner": "macos-latest", "retry-topologies": "yes", "large-set-stress": 1,
+                                      "retained-memory-dimensions": "owner,policy"})
+        errors = "\n".join(validate(catalog))
+        for expected in ("runner must be one of", "retry-topologies must be a boolean",
+                         "large-set-stress must be a boolean", "retained-memory-dimensions needs retained-memory"):
+            self.assertIn(expected, errors)
+
+    def test_compare_options_are_accepted_with_retained_memory(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0].update({"runner": "windows-latest", "retry-topologies": True, "large-set-stress": True,
+                                      "retained-memory": True, "retained-memory-dimensions": "owner,policy"})
+        self.assertEqual(validate(catalog), [])
+        entry = matrix(catalog, ["parser"])["include"][0]
+        self.assertEqual((entry["runner"], entry["retry_topologies"], entry["large_set_stress"],
+                          entry["retained_memory_dimensions"]), ("windows-latest", True, True, "owner,policy"))
 
     def test_regression_threshold_must_be_a_positive_percentage(self):
         for value, valid in ((7.5, True), (10, True), (0, False), (-1, False), (True, False), ("5", False)):

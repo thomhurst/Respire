@@ -36,6 +36,8 @@ ROOT = Path(__file__).resolve().parents[2]
 CATALOG = ROOT / "benchmarks" / "performance-gate.json"
 FIXTURE_ROOT = "benchmarks/Respire.Benchmarks/"
 JOBS = ("Short", "Default", "Medium")
+RUNNERS = ("ubuntu-latest", "windows-latest")
+BOOLEANS = ("redis-server", "retained-memory", "require-eventpipe-traces", "retry-topologies", "large-set-stress")
 
 # Optional class inputs and the benchmark-compare.yml defaults they fall back to.
 DEFAULTS = {
@@ -45,8 +47,12 @@ DEFAULTS = {
     "retained-memory-stages": "before-connect,connected-idle,after-dispose",
     "retained-memory-group-field": "",
     "retained-memory-group-values": "",
+    "retained-memory-dimensions": "",
     "require-eventpipe-traces": False,
+    "retry-topologies": False,
+    "large-set-stress": False,
     "job": "Medium",
+    "runner": "ubuntu-latest",
 }
 REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-methods", "paths")
 # Class keys that configure the gate itself rather than a benchmark-compare.yml input.
@@ -94,9 +100,14 @@ def validate(catalog, files=None):
             errors.append(f"{name}: zero-allocation-methods must be expected methods")
         if entry.get("job", "Medium") not in JOBS:
             errors.append(f"{name}: job must be one of {', '.join(JOBS)}")
+        if entry.get("runner", "ubuntu-latest") not in RUNNERS:
+            errors.append(f"{name}: runner must be one of {', '.join(RUNNERS)}")
         if bool(entry.get("retained-memory-group-field")) != bool(entry.get("retained-memory-group-values")):
             errors.append(f"{name}: retained-memory group field and values must be set together")
-        for key in ("redis-server", "retained-memory", "require-eventpipe-traces"):
+        for key in ("retained-memory-stages", "retained-memory-group-field", "retained-memory-dimensions"):
+            if key in entry and not entry.get("retained-memory"):
+                errors.append(f"{name}: {key} needs retained-memory")
+        for key in BOOLEANS:
             if key in entry and not isinstance(entry[key], bool):
                 errors.append(f"{name}: {key} must be a boolean")
         if "regression-threshold" in entry:
