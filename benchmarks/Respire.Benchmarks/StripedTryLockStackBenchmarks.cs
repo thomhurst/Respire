@@ -5,23 +5,23 @@ using Respire.Networking;
 namespace Respire.Benchmarks;
 
 [MemoryDiagnoser]
-public class LockFreeStackBenchmarks
+public class StripedTryLockStackBenchmarks
 {
     private const int MaximumRetained = 4096;
 
-    private readonly LockFreeStack<PoolBenchmarkItem> _lockFreeStack = CreatePopulatedStack();
+    private readonly StripedTryLockStack<PoolBenchmarkItem> _stack = CreatePopulatedStack();
     private readonly ObjectPool<PoolBenchmarkItem, PoolBenchmarkItemPolicy> _reservoir = new(MaximumRetained);
 
     [Benchmark(Baseline = true)]
-    public int LockFreeStackRentReturn()
+    public int StripedTryLockStackRentReturn()
     {
-        if (!_lockFreeStack.TryPop(out var item))
+        if (!_stack.TryPop(out var item))
         {
             return 0;
         }
 
         var value = item.Value;
-        _lockFreeStack.TryPush(item);
+        _stack.TryPush(item);
         return value;
     }
 
@@ -41,9 +41,9 @@ public class LockFreeStackBenchmarks
         return item.Value;
     }
 
-    private static LockFreeStack<PoolBenchmarkItem> CreatePopulatedStack()
+    private static StripedTryLockStack<PoolBenchmarkItem> CreatePopulatedStack()
     {
-        var stack = new LockFreeStack<PoolBenchmarkItem>(MaximumRetained);
+        var stack = new StripedTryLockStack<PoolBenchmarkItem>(MaximumRetained);
         stack.TryPush(new PoolBenchmarkItem());
         return stack;
     }

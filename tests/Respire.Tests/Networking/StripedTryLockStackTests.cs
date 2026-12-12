@@ -6,13 +6,13 @@ using TUnit.Core;
 
 namespace Respire.Tests.Networking;
 
-public class LockFreeStackTests
+public class StripedTryLockStackTests
 {
     [Test]
     public async Task FullStack_ScansAndUsesEveryStripe()
     {
         const int capacity = 64;
-        var stack = new LockFreeStack<object>(capacity);
+        var stack = new StripedTryLockStack<object>(capacity);
         var items = Enumerable.Range(0, capacity).Select(_ => new object()).ToArray();
 
         foreach (var item in items)
@@ -43,7 +43,7 @@ public class LockFreeStackTests
     [Arguments(4096)]
     public async Task StripeCount_IsPowerOfTwoWithinProcessorAndCapacityLimits(int capacity)
     {
-        var stack = new LockFreeStack<object>(capacity);
+        var stack = new StripedTryLockStack<object>(capacity);
 
         await Assert.That(BitOperations.IsPow2(stack.StripeCount)).IsTrue();
         await Assert.That(stack.StripeCount).IsLessThanOrEqualTo(Math.Max(1, Environment.ProcessorCount));
@@ -58,7 +58,7 @@ public class LockFreeStackTests
     [Arguments(256)]
     public async Task RetainsExactlyCapacity(int capacity)
     {
-        var stack = new LockFreeStack<object>(capacity);
+        var stack = new StripedTryLockStack<object>(capacity);
         var pushed = 0;
 
         while (stack.TryPush(new object()))
@@ -80,7 +80,7 @@ public class LockFreeStackTests
     [Test]
     public async Task Pop_FromAnyHomeStripe_FindsItemInAnyOtherStripe()
     {
-        var stack = new LockFreeStack<object>(32 * 16);
+        var stack = new StripedTryLockStack<object>(32 * 16);
 
         Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
 
@@ -101,7 +101,7 @@ public class LockFreeStackTests
     [Test]
     public async Task ContendedHomeStripe_IsSkippedForAnotherStripe()
     {
-        var stack = new LockFreeStack<object>(32 * 16);
+        var stack = new StripedTryLockStack<object>(32 * 16);
 
         Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
 
@@ -131,7 +131,7 @@ public class LockFreeStackTests
     [Test]
     public async Task EveryStripeContended_WaitsInsteadOfReportingFullOrEmpty()
     {
-        var stack = new LockFreeStack<object>(4);
+        var stack = new StripedTryLockStack<object>(4);
         var item = new object();
 
         await Assert.That(stack.StripeCount).IsEqualTo(1);
@@ -170,7 +170,7 @@ public class LockFreeStackTests
         const int capacity = 256;
         const int workerCount = 8;
         const int iterations = 20_000;
-        var stack = new LockFreeStack<object>(capacity);
+        var stack = new StripedTryLockStack<object>(capacity);
         var items = Enumerable.Range(0, capacity).Select(_ => new object()).ToArray();
 
         foreach (var item in items)

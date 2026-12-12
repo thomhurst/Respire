@@ -24,22 +24,22 @@ namespace Respire.Networking;
 /// does not probe every empty stripe. A stale set bit is harmless: the stripe is rechecked under
 /// its lock.
 /// </remarks>
-internal sealed class LockFreeStack<T> where T : class
+internal sealed class StripedTryLockStack<T> where T : class
 {
     private const int MinCapacityForStriping = 64;
     private const int MaxStripeCount = 32;
     private const int MinSlotsPerStripe = 16;
 
-    private readonly LockFreeStackStripe[] _stripes;
+    private readonly StripedTryLockStackStripe[] _stripes;
     private readonly int _stripeMask;
-    private LockFreeStackMask _nonEmpty;
+    private StripedTryLockStackMask _nonEmpty;
 
-    public LockFreeStack(int capacity)
+    public StripedTryLockStack(int capacity)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(capacity);
 
         var stripeCount = ComputeStripeCount(capacity);
-        _stripes = new LockFreeStackStripe[stripeCount];
+        _stripes = new StripedTryLockStackStripe[stripeCount];
         _stripeMask = stripeCount - 1;
 
         var baseCapacity = capacity / stripeCount;
@@ -184,7 +184,7 @@ internal sealed class LockFreeStack<T> where T : class
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static bool Enter(ref LockFreeStackStripe stripe, bool wait)
+    private static bool Enter(ref StripedTryLockStackStripe stripe, bool wait)
     {
         if (Interlocked.CompareExchange(ref stripe.Gate, 1, 0) == 0)
         {
@@ -211,7 +211,7 @@ internal sealed class LockFreeStack<T> where T : class
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Exit(ref LockFreeStackStripe stripe)
+    private static void Exit(ref StripedTryLockStackStripe stripe)
         => Volatile.Write(ref stripe.Gate, 0);
 
     /// <summary>Takes a stripe's lock as another operation would. Tests use this to force contention.</summary>
@@ -242,12 +242,12 @@ internal sealed class LockFreeStack<T> where T : class
 }
 
 /// <summary>
-/// One <see cref="LockFreeStack{T}"/> stripe, padded to 128 bytes with its mutable fields in the
+/// One <see cref="StripedTryLockStack{T}"/> stripe, padded to 128 bytes with its mutable fields in the
 /// middle so that neighbouring stripes in the array never share a cache line or an adjacent-line
 /// prefetch pair. Non-generic because the runtime rejects explicit layout on generic types.
 /// </summary>
 [StructLayout(LayoutKind.Explicit, Size = 128)]
-internal struct LockFreeStackStripe
+internal struct StripedTryLockStackStripe
 {
     [FieldOffset(56)]
     public object?[] Items;
@@ -261,7 +261,7 @@ internal struct LockFreeStackStripe
 
 /// <summary>A 32-bit stripe mask padded away from the owning stack's read-only fields.</summary>
 [StructLayout(LayoutKind.Explicit, Size = 128)]
-internal struct LockFreeStackMask
+internal struct StripedTryLockStackMask
 {
     [FieldOffset(64)]
     public int Value;
