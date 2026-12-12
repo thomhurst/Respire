@@ -533,6 +533,10 @@ public class ClusterShardedPubSubTests
 
             if (Interlocked.Increment(ref resubscribed) == names.Length)
             {
+                // Lower the threshold on the server's read loop, before it decides whether to flush. Lowering it
+                // from the test thread raced the rejected channel's retry: a retry read first stayed held until
+                // the command timeout, and the resulting reconnect sent every channel a third time.
+                cluster.First.MinimumCommandsBeforeReply = 1;
                 waiting.TrySetResult();
             }
 
@@ -544,7 +548,6 @@ public class ClusterShardedPubSubTests
         cluster.First.MinimumCommandsBeforeReply = names.Length;
         cluster.First.CloseConnection(ControlIds(cluster.First).Last());
         await waiting.Task.WaitAsync(Deadline);
-        cluster.First.MinimumCommandsBeforeReply = 1;
         await recovered.Task.WaitAsync(Deadline);
 
         foreach (var name in names)
