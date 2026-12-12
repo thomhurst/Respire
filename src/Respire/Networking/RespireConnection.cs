@@ -4510,11 +4510,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             RespireTelemetry.RecordPublication(discardedOperation ?? source.CommandName, in value);
         }
 
-        if (RespireTelemetry.ShouldRecordDiscardedError(in value))
+        if (value.IsError)
         {
             // Error-metric listeners run synchronously for a discarded reply here, or for a canceled
             // request's reply in _completions.Add; publish first so a slow one cannot fake a timeout.
-            // Other replies, including successful fire-and-forget ones, wait for the drain's publication.
+            // Do not gate this on ErrorsEnabled: its first read creates the error counter, which runs
+            // MeterListener.InstrumentPublished synchronously. Error replies are rare, so publishing
+            // each one costs little. Other replies, including successful fire-and-forget ones, wait
+            // for the drain's publication.
             PublishReceivedReplies();
         }
 

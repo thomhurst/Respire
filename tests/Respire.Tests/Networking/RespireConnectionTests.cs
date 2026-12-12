@@ -293,6 +293,27 @@ public class RespireConnectionTests
     }
 
     [Test]
+    public async Task BufferedErrorReply_PublishesReceivedProgressBeforeErrorMetricCheck()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream, TimeSpan.FromDays(1));
+
+        await connection.SendFireAndForgetAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask().WaitAsync(deadline.Token);
+        var send = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        // Reading whether error metrics are enabled can create the counter, which runs listener
+        // callbacks synchronously, so an error reply publishes even when no error metric records it.
+        stream.Publish(Encoding.ASCII.GetBytes("-ERR boom\r\n:1\r\n"));
+
+        using var response = await send.WaitAsync(deadline.Token);
+        await Assert.That(response.AsInteger()).IsEqualTo(1);
+        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(2);
+        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task BufferedReplies_PublishReceivedProgressBeforeDirectFillAwait()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
