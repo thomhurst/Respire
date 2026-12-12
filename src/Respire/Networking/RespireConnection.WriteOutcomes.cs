@@ -156,11 +156,22 @@ internal sealed partial class RespireConnection
 
     private CommandWriteOutcome CaptureWriteOutcome(long start, long end)
     {
+        if (start < 0 || end <= start)
+        {
+            return CommandWriteOutcome.Unknown;
+        }
+        // The claimed end never decreases. Once the sender has selected this frame's buffer,
+        // the answer cannot change, so healthy completions skip the gate.
+        if (Volatile.Read(ref _flushProgress.ClaimedWriteEnd) > start)
+        {
+            return CommandWriteOutcome.EffectMayHaveReachedServer;
+        }
+
         lock (_writeGate)
         {
             var claimed = _flushProgress.ClaimedWriteEnd;
 
-            if (start < 0 || end <= start || claimed < 0)
+            if (claimed < 0)
             {
                 return CommandWriteOutcome.Unknown;
             }

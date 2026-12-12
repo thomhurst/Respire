@@ -206,6 +206,48 @@ public class CommandWriteOutcomeTests
         await Assert.That(server.ReceivedCommands.Count).IsEqualTo(5);
     }
 
+    [Test]
+    public async Task SentFrameOutcomeDoesNotWaitForTheWriteGate()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+
+        using (var reply = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)))
+        {
+            await Assert.That(reply.AsString()).IsEqualTo("PONG");
+        }
+        // The sender has claimed the PING frame, so its outcome is settled without the gate.
+        var observation = new RespireConnection.CommandWriteObservation();
+        observation.RecordQueued(connection, 0, FakeRespServer.PingFrame.Length);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var gate = typeof(RespireConnection).GetField("_writeGate", flags)!.GetValue(connection)!;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        // The gate is thread-owned, so a dedicated thread holds it while the outcome is read.
+        var holder = new Thread(() =>
+        {
+            gate.GetType().GetMethod("Enter", Type.EmptyTypes)!.Invoke(gate, null);
+            entered.Set();
+            release.Wait();
+            gate.GetType().GetMethod("Exit", Type.EmptyTypes)!.Invoke(gate, null);
+        })
+        { IsBackground = true };
+        holder.Start();
+
+        try
+        {
+            await Assert.That(entered.Wait(Guard)).IsTrue();
+
+            var outcome = await Task.Run(observation.CaptureCompletedOutcome).WaitAsync(Guard);
+            await Assert.That(outcome).IsEqualTo(CommandWriteOutcome.EffectMayHaveReachedServer);
+        }
+        finally
+        {
+            release.Set();
+            holder.Join(Guard);
+        }
+    }
+
     private static void SetProducerPosition(RespireConnection connection, long position)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;

@@ -55,7 +55,6 @@ internal sealed partial class RespireConnection
                 if (_flushProgress.GatheredWriteBufferCount++ == 0)
                 {
                     Volatile.Write(ref _flushProgress.GatheredWriteDeadlineTimestamp, Stopwatch.GetTimestamp());
-                    WakeGatheredWriteWatchdog();
                 }
             }
 
@@ -139,20 +138,7 @@ internal sealed partial class RespireConnection
             if (--_flushProgress.GatheredWriteBufferCount == 0)
             {
                 Volatile.Write(ref _flushProgress.GatheredWriteDeadlineTimestamp, 0);
-                WakeGatheredWriteWatchdog();
             }
-        }
-    }
-
-    private void WakeGatheredWriteWatchdog()
-    {
-        // All publishers hold _writeGate; only the watchdog consumes this coalesced signal.
-        // A completion wake lets a finished short write return immediately to the idle delay.
-        Debug.Assert(_writeGate.IsHeldByCurrentThread);
-
-        if (_watchdogWake is { CurrentCount: 0 } wake)
-        {
-            wake.Release();
         }
     }
 

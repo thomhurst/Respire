@@ -97,7 +97,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     // early when a starved pool holds back delivery, while the watcher keeps rescuing.
     private readonly TaskCompletionSource _stallWatchReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _watchdogCancellation;
-    private readonly SemaphoreSlim? _watchdogWake;
     private readonly TimeSpan? _responseTimeout;
     private readonly TimeSpan? _gatheredWriteTimeout;
     private readonly TimeSpan? _commandTimeout;
@@ -135,8 +134,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long SentBytes;
         [FieldOffset(72)]
         internal long LastWriteTimestamp = -1;
-        // Protected by _writeGate. Includes every byte in a selected send buffer, even before
-        // an ambiguous socket/TLS write has reported any successful progress.
+        // Written under _writeGate and never decreases, so a lock-free read is a lower bound.
+        // Includes every byte in a selected send buffer, even before an ambiguous socket/TLS
+        // write has reported any successful progress.
         [FieldOffset(80)]
         internal long ClaimedWriteEnd;
         [FieldOffset(88)]
@@ -437,12 +437,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         _spareBuffer = new WriteBuffer(options.WriteBufferSize);
         _responseTimeout = options.ResponseTimeout;
         _gatheredWriteTimeout = options.EffectiveGatheredWriteStallTimeout;
-
-        if (_gatheredWriteTimeout is not null)
-        {
-            _watchdogWake = new SemaphoreSlim(0, 1);
-        }
-
         _commandTimeout = options.CommandTimeout;
         _stalledDeliveryMilliseconds = Math.Max(1L, (long)options.StalledDeliveryThreshold.TotalMilliseconds);
         _teardownRescueBudgetMilliseconds = Math.Max(1L, (long)options.RetirementDrainFallbackTimeout.TotalMilliseconds);
@@ -3069,17 +3063,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         Volatile.Write(ref _flushProgress.SentBytes, _flushProgress.SentBytes + bytes);
         Volatile.Write(ref _flushProgress.LastWriteTimestamp, Environment.TickCount64);
 
+        // Copied sends ahead of queued borrowed memory also advance the ownership watchdog.
+        // Only this sender clears the deadline (CompleteGatheredWriteWatch), and producers arm
+        // it only from zero, so a nonzero read cannot race a disarm or a fresh arm. The
+        // watchdog re-validates the timestamp under _writeGate before it aborts.
         if (Volatile.Read(ref _flushProgress.GatheredWriteDeadlineTimestamp) != 0)
         {
-            // Copied sends ahead of queued borrowed memory also advance the ownership watchdog.
-            // Serialize progress and its terminal decision with producer admission.
-            lock (_writeGate)
-            {
-                if (_flushProgress.GatheredWriteBufferCount != 0)
-                {
-                    Volatile.Write(ref _flushProgress.GatheredWriteDeadlineTimestamp, Stopwatch.GetTimestamp());
-                }
-            }
+            Volatile.Write(ref _flushProgress.GatheredWriteDeadlineTimestamp, Stopwatch.GetTimestamp());
         }
     }
 
@@ -3612,8 +3602,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         var claimedEnd = _producerProgress.EnqueuedBytes;
                         // A byte-position wrap permanently closes the unwritten proof. Earlier
                         // commands in this same buffer may still have valid positive ranges.
-                        _flushProgress.ClaimedWriteEnd = claimedEnd >= _flushProgress.ClaimedWriteEnd
-                            ? claimedEnd : long.MaxValue;
+                        Volatile.Write(ref _flushProgress.ClaimedWriteEnd, claimedEnd >= _flushProgress.ClaimedWriteEnd
+                            ? claimedEnd : long.MaxValue);
                         _activeBuffer = _spareBuffer;
                         _spareBuffer = sending;
                         sendingReplyCount = _activeReplyCount;
@@ -5217,11 +5207,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             delay = MaxWatchdogSleep;
         }
-        // A pending wake survives the race between reading the deadline and registering the wait.
-        // Receive-only connections retain their existing timer without a signal allocation.
-        return _watchdogWake is { } wake
-            ? wake.WaitAsync(delay, cancellationToken)
-            : Task.Delay(delay, cancellationToken);
+
+        return Task.Delay(delay, cancellationToken);
     }
 
     internal TimeSpan GetGatheredWriteWatchdogDelay(TimeSpan delay)
@@ -5235,7 +5222,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (timestamp == 0)
         {
-            return delay;
+            // Producers do not wake the watchdog. An idle sleep no longer than the write bound
+            // ends before any write admitted during it can exceed that bound.
+            return delay < writeTimeout ? delay : writeTimeout;
         }
 
         var effectiveTimeout = MaintenanceTimeout(writeTimeout, Environment.TickCount64, out var window, out _);
@@ -5247,7 +5236,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             var checkMilliseconds = Math.Clamp(writeTimeout.TotalMilliseconds / 4, 10, 1000);
             writeDelay = TimeSpan.FromMilliseconds(Math.Min(writeDelay.TotalMilliseconds, Math.Min(window, checkMilliseconds)));
         }
-        // Admission wakes idle waits; active scans use the remaining write allowance.
+        // Active scans use the remaining write allowance.
         return delay < writeDelay ? delay : writeDelay;
     }
 
@@ -5658,7 +5647,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 }
                 finally
                 {
-                    _watchdogWake?.Dispose();
                     _watchdogCancellation.Dispose();
                 }
             }
