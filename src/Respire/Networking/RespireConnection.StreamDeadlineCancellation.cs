@@ -90,6 +90,11 @@ internal sealed partial class RespireConnection
             _source.Token.ThrowIfCancellationRequested();
         }
 
+        // Takes no lock, so a caller that holds the connection's write gate can use it. Without the
+        // maintenance publication gate a window can change during the read; ThrowIfDue settles
+        // that outside the write gate.
+        internal bool HasElapsed() => _source.IsCancellationRequested || ComputeDelay(out _) is null;
+
         private bool IsDue()
         {
             // Without maintenance notifications the effective deadline never changes.

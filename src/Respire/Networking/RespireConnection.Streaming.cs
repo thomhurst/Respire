@@ -869,6 +869,30 @@ internal sealed partial class RespireConnection
         CommandWriteObservation? writeObservation = null, CancellationToken completionCancellation = default,
         StreamDeadlineCancellation? completionDeadline = null)
     {
+        while (true)
+        {
+            if (TryAppendStreamingFrame(command, includeStart, in payload, endSource, ref requestWriteStart,
+                out startedBatch, writeObservation, completionCancellation, completionDeadline) is { } write)
+            {
+                return write;
+            }
+
+            // The deadline passed while the final payload was copied, and the frame was rolled back.
+            // ThrowIfDue takes the maintenance publication gate, so it runs outside _writeGate. It
+            // commits the timeout, unless a maintenance window relaxed the deadline after the
+            // lock-free read; then the frame is appended again.
+            completionDeadline!.ThrowIfDue();
+        }
+    }
+
+    // Returns null only when completionDeadline passed during the final payload copy; nothing this
+    // call appended remains queued.
+    private Task? TryAppendStreamingFrame(
+        in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
+        PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
+        CommandWriteObservation? writeObservation, CancellationToken completionCancellation,
+        StreamDeadlineCancellation? completionDeadline)
+    {
         lock (_writeGate)
         {
             // Before the header is queued a retired connection rejects the upload so the router
@@ -905,9 +929,17 @@ internal sealed partial class RespireConnection
                 {
                     // Copying a sequence can run caller code (a custom MemoryManager) that outlasts
                     // the deadline or observes cancellation. Recheck before the trailer and reply are
-                    // published; the rollback below removes this call's appends. Only the flags are
-                    // read: an armed deadline timer sets them, and nothing here takes another lock.
-                    ThrowIfStreamCompletionCancelled(completionCancellation, completionDeadline);
+                    // published. The deadline is compared with the clock, not only the timer's flag,
+                    // because a delayed timer callback has not set it yet; that read takes no lock.
+                    if (completionDeadline?.HasElapsed() == true)
+                    {
+                        _activeBuffer.TruncateTo(start);
+                        startedBatch = false;
+                        return null;
+                    }
+
+                    // The rollback below removes this call's appends.
+                    completionCancellation.ThrowIfCancellationRequested();
                     var writer = new RespWriter(_activeBuffer, StreamedSetCommand.GetEndWriteSizeHint());
                     command.WriteEnd(ref writer);
                     writer.Complete();
@@ -954,16 +986,5 @@ internal sealed partial class RespireConnection
 
             return _activeBuffer.WriteCompletion;
         }
-    }
-
-    private static void ThrowIfStreamCompletionCancelled(
-        CancellationToken cancellation, StreamDeadlineCancellation? deadline)
-    {
-        if (deadline is { IsCancellationRequested: true })
-        {
-            deadline.Token.ThrowIfCancellationRequested();
-        }
-
-        cancellation.ThrowIfCancellationRequested();
     }
 }

@@ -946,6 +946,33 @@ public sealed class StreamedSetTests
     }
 
     [Test]
+    public async Task DeadlinePassedDuringFinalPayloadCopyQueuesNoFrameBeforeTheTimerRuns()
+    {
+        await using var server = new CountingSetServer();
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, new()
+        {
+            Protocol = RespireProtocol.Resp2,
+            CommandTimeout = TimeSpan.FromMilliseconds(150),
+        });
+        // The deadline timer's callback takes this gate, so holding it models a delayed callback
+        // (for example under thread-pool starvation): the deadline passes during the copy, but its
+        // flag stays unset until the gate is released.
+        var timerGate = MaintenancePublicationGate(connection);
+        using var payloadMemory = new DelayOnCopyMemoryManager(timerGate,
+            copyDelay: TimeSpan.FromMilliseconds(600), timerDelay: TimeSpan.FromMilliseconds(1500));
+        var command = new StreamedSetCommand(
+            (RespireValue)"copy-deadline", new ReadOnlySequence<byte>(payloadMemory.Memory), default, RespireSetWhen.Always);
+
+        await Assert.That(async () => await connection.SendCheckedAsync(in command, commandName: "SET"))
+            .Throws<RespireTimeoutException>();
+        using var ping = await connection.SendCheckedAsync(new Cmd(new Verb("PING")), commandName: "PING");
+
+        await Assert.That(payloadMemory.TimerWasHeld).IsTrue();
+        await Assert.That(ping.AsString()).IsEqualTo("PONG");
+        await Assert.That(server.Commands).IsEquivalentTo(new[] { "PING" });
+    }
+
+    [Test]
     public async Task StreamedSetSupportsCommandTimeoutsLongerThanTimerRange()
     {
         await using var server = new CountingSetServer();
@@ -3057,6 +3084,55 @@ public sealed class StreamedSetTests
             => Interlocked.Increment(ref _accessCount) == 1
                 ? _bytes
                 : throw new InvalidOperationException("Test memory access failure.");
+
+        public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
+
+        public override void Unpin()
+        {
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+        }
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_maintenancePublicationGate")]
+    private static extern ref Lock MaintenancePublicationGate(RespireConnection connection);
+
+    private sealed class DelayOnCopyMemoryManager(Lock timerGate, TimeSpan copyDelay, TimeSpan timerDelay)
+        : MemoryManager<byte>
+    {
+        private readonly byte[] _bytes = [1, 2, 3, 4];
+        private int _accessCount;
+        private volatile bool _timerWasHeld;
+
+        internal bool TimerWasHeld => _timerWasHeld;
+
+        public override Span<byte> GetSpan()
+        {
+            // MemoryManager.Memory reads the span once for its length; the next read is the copy.
+            if (Interlocked.Increment(ref _accessCount) == 2)
+            {
+                using var held = new ManualResetEventSlim();
+                var holder = new Thread(() =>
+                {
+                    using (timerGate.EnterScope())
+                    {
+                        _timerWasHeld = true;
+                        held.Set();
+                        Thread.Sleep(timerDelay);
+                    }
+                })
+                {
+                    IsBackground = true,
+                };
+                holder.Start();
+                held.Wait();
+                Thread.Sleep(copyDelay);
+            }
+
+            return _bytes;
+        }
 
         public override MemoryHandle Pin(int elementIndex = 0) => throw new NotSupportedException();
 
