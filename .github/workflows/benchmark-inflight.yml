@@ -106,6 +106,9 @@ jobs:
             if [ "$RESPIRE_BENCH_SUITE" = pipeline ]; then filter='*DiagnosticsPipelineBenchmarks*'; fi
             if [ "$phase" = candidate ] || [ "$phase" = validation ]; then source=candidate; fi
             if [ "$phase" = validation ]; then job=Dry; fi
+            # BenchmarkDotNet 0.16 no longer evaluates overhead by default. The summary
+            # reports overhead-adjusted samples; the Dry validation run stays without it.
+            if [ "$job" = Medium ]; then export RESPIRE_BENCH_EVALUATE_OVERHEAD=1; else unset RESPIRE_BENCH_EVALUATE_OVERHEAD; fi
             (
               cd "$source"
               git rev-parse HEAD
@@ -181,6 +184,11 @@ jobs:
                           value = measurement["Nanoseconds"] / measurement["Operations"]
                           launches.setdefault(measurement["LaunchIndex"], []).append(value)
                   assert launches, f"No per-launch result measurements: {phase}, {key}"
+                  # The heading above calls these samples overhead-adjusted, so require the
+                  # overhead stage BenchmarkDotNet subtracts in every measured launch.
+                  overhead = {measurement["LaunchIndex"] for measurement in case["Measurements"]
+                              if measurement["IterationStage"] == "Actual" and measurement["IterationMode"] == "Overhead"}
+                  assert overhead >= launches.keys(), f"Launches without overhead evaluation: {phase}, {key}"
                   for launch, samples in sorted(launches.items()):
                       lines.append(f"| {phase} | {key[0]} ({key[1]}) | {launch} | "
                                    f"{sum(samples) / len(samples):.3f} | {min(samples):.3f} | {max(samples):.3f} |")
