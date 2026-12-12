@@ -432,9 +432,11 @@ Respire.Networking.RespireConnection.CommandWriteObservation | method RecordQueu
 Respire.Networking.RespireConnection.CredentialSequenceLease | method Dispose() : void
 # Count: Respire.Networking.RespireConnection.IBatchCommand | 1
 Respire.Networking.RespireConnection.IBatchCommand | method StartSend(RespireConnection, CancellationToken, RespireTelemetry.ErrorObservation, bool, CommandDeadline) : ValueTask<RespValue>
-# Count: Respire.Networking.RespireConnection.StreamPayloadReader | 5
+# Count: Respire.Networking.RespireConnection.StreamPayloadReader | 7
 Respire.Networking.RespireConnection.StreamPayloadReader | method Dispose() : void
+Respire.Networking.RespireConnection.StreamPayloadReader | method IThreadPoolWorkItem.Execute() : void
 Respire.Networking.RespireConnection.StreamPayloadReader | method StartRead(CancellationToken) : Task<ReadOnlyMemory<byte>>
+Respire.Networking.RespireConnection.StreamPayloadReader | property CompletedChunk [internal; get] : ReadOnlyMemory<byte>
 Respire.Networking.RespireConnection.StreamPayloadReader | property ConsumedPrefix [internal; get] : ReadOnlyMemory<byte>
 Respire.Networking.RespireConnection.StreamPayloadReader | property IsComplete [internal; get] : bool
 Respire.Networking.RespireConnection.StreamPayloadReader | property UnknownPositionReadError [internal; get] : Exception?

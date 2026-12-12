@@ -242,25 +242,37 @@ internal sealed partial class RespireConnection
             // queued, exactly like an ordinary command that was not yet enqueued. The catch below
             // restores a consumed first chunk so the router's retry sends the whole value to the
             // replacement connection instead of the retiring (possibly demoted) node.
-            var write = AppendStreamingStart(command, out var startedBatch, out var requestWriteStart, writeObservation);
-            phase = StreamedSetPhase.HeaderQueued;
-            ScheduleFlush(startedBatch);
-            // A peer that stops reading stalls the socket write; bound every wait by the caller,
-            // the deadline and connection abort so the failure path can close the partial frame.
-            await write.WaitAsync(effectiveCancellation).ConfigureAwait(false);
+            // The header leaves with the first payload chunk, and with the trailer as well when that
+            // chunk is the whole payload, so a small upload is one flush instead of three.
+            var firstPayload = GetFirstStreamedPayload(command, payloadReader, firstChunk, out var completesFrame);
+            var requestWriteStart = 0L;
+            var write = AppendStreamingFrame(command, includeStart: true, in firstPayload,
+                completesFrame ? source : null, ref requestWriteStart, out var startedBatch, writeObservation,
+                completionCancellation: effectiveCancellation, completionDeadline: timeoutCancellation);
 
-            await WriteStreamedPayloadAsync(command, payloadReader, firstChunk, effectiveCancellation)
-                .ConfigureAwait(false);
-            // The final fill and socket write can finish before a delayed timer callback runs.
-            // Recheck the absolute deadline before completing the frame and accepting a reply.
-            timeoutCancellation?.ThrowIfDue();
-            effectiveCancellation.ThrowIfCancellationRequested();
+            if (!completesFrame)
+            {
+                phase = StreamedSetPhase.HeaderQueued;
+                ScheduleFlush(startedBatch);
+                // A peer that stops reading stalls the socket write; every wait is bounded by the
+                // caller, the deadline and connection abort so the failure path can close the
+                // partial frame. The final chunk is left unwritten so it can carry the trailer.
+                await WriteStreamedPayloadAsync(command, payloadReader, write, effectiveCancellation)
+                    .ConfigureAwait(false);
+                // The final fill and socket write can finish before a delayed timer callback runs.
+                // Recheck the absolute deadline before completing the frame and accepting a reply.
+                timeoutCancellation?.ThrowIfDue();
+                effectiveCancellation.ThrowIfCancellationRequested();
+                var finalPayload = GetFinalStreamedPayload(command, payloadReader);
+                write = AppendStreamingFrame(command, includeStart: false, in finalPayload, source,
+                    ref requestWriteStart, out startedBatch, completionCancellation: effectiveCancellation,
+                    completionDeadline: timeoutCancellation);
+            }
 
-            var finalWrite = AppendStreamingEnd(command, source, requestWriteStart, out startedBatch);
             phase = StreamedSetPhase.ResponseQueued;
             source.RegisterCancellation(cancellationToken, this);
             ScheduleFlush(startedBatch);
-            await WaitForFinalFrameWriteAsync(finalWrite, effectiveCancellation).ConfigureAwait(false);
+            await WaitForFinalFrameWriteAsync(write, effectiveCancellation).ConfigureAwait(false);
             phase = StreamedSetPhase.FrameWritten;
         }
         catch (Exception error)
@@ -326,7 +338,7 @@ internal sealed partial class RespireConnection
                 && (translated is RespireConnectionRetiredException
                     || error is RespireConnectionRetiredException && translated is null))
             {
-                // ASKING may be accepted before AppendStreamingStart observes retirement; the
+                // ASKING may be accepted before AppendStreamingFrame observes retirement; the
                 // payload prefix is still consumed and must lead the replacement upload.
                 var consumed = !firstChunk.IsEmpty ? firstChunk : payloadReader?.ConsumedPrefix ?? default;
 
@@ -527,7 +539,15 @@ internal sealed partial class RespireConnection
         }
     }
 
-    private async ValueTask WaitForStreamingGateAsync(CancellationToken cancellationToken)
+    private ValueTask WaitForStreamingGateAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // An idle gate needs no linked source or retirement race. A retired connection still
+        // rejects the upload at its first admission check, and the caller releases the gate.
+        return _streamingGate.Wait(0) ? ValueTask.CompletedTask : WaitForContendedStreamingGateAsync(cancellationToken);
+    }
+
+    private async ValueTask WaitForContendedStreamingGateAsync(CancellationToken cancellationToken)
     {
         using var gateCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var gateWait = _streamingGate.WaitAsync(gateCancellation.Token);
@@ -645,53 +665,90 @@ internal sealed partial class RespireConnection
         }
     }
 
-    private ValueTask WriteStreamedPayloadAsync(StreamedSetCommand command, StreamPayloadReader? payloadReader,
-        ReadOnlyMemory<byte> firstChunk, CancellationToken cancellationToken)
+    // The part of the payload that leaves with the header: the chunk a stream source read before
+    // the header was queued, or the first bounded slice of an in-memory sequence.
+    private static ReadOnlySequence<byte> GetFirstStreamedPayload(StreamedSetCommand command,
+        StreamPayloadReader? payloadReader, ReadOnlyMemory<byte> firstChunk, out bool completesFrame)
     {
         if (payloadReader is not null)
         {
-            return CopyStreamPayloadAsync(payloadReader, firstChunk, cancellationToken);
+            completesFrame = payloadReader.IsComplete;
+            return new ReadOnlySequence<byte>(firstChunk);
         }
+
         // A zero-length stream source has no payload; a sequence source never has a reader.
-        return command.SourceStream is null
-            ? CopySequencePayloadAsync(command.Sequence, cancellationToken)
-            : ValueTask.CompletedTask;
+        if (command.SourceStream is not null)
+        {
+            completesFrame = true;
+            return ReadOnlySequence<byte>.Empty;
+        }
+
+        var sequence = command.Sequence;
+        completesFrame = sequence.Length <= StreamChunkSize;
+        return completesFrame ? sequence : sequence.Slice(0, StreamChunkSize);
     }
 
-    private async ValueTask CopySequencePayloadAsync(ReadOnlySequence<byte> payload, CancellationToken cancellationToken)
+    // The last chunk, which leaves with the trailer once WriteStreamedPayloadAsync has written
+    // everything before it. A stream reader still holds it, since no fill has started since.
+    private static ReadOnlySequence<byte> GetFinalStreamedPayload(StreamedSetCommand command, StreamPayloadReader? payloadReader)
+    {
+        if (payloadReader is not null)
+        {
+            return new ReadOnlySequence<byte>(payloadReader.CompletedChunk);
+        }
+
+        var sequence = command.Sequence;
+        return sequence.Slice((sequence.Length - 1) / StreamChunkSize * StreamChunkSize);
+    }
+
+    /// <summary>
+    /// Writes the payload between the first chunk (already queued as <paramref name="write"/>)
+    /// and the final chunk, then waits for the last queued write. The final chunk is left for
+    /// <see cref="GetFinalStreamedPayload"/> so it can leave with the trailer. Returning it here
+    /// would add a generic awaiter to the caller's pooled state machine.
+    /// </summary>
+    private ValueTask WriteStreamedPayloadAsync(StreamedSetCommand command,
+        StreamPayloadReader? payloadReader, Task write, CancellationToken cancellationToken)
+        => payloadReader is not null
+            ? CopyStreamPayloadAsync(command, payloadReader, write, cancellationToken)
+            : CopySequencePayloadAsync(command, command.Sequence.Slice(StreamChunkSize), write, cancellationToken);
+
+    private async ValueTask CopySequencePayloadAsync(
+        StreamedSetCommand command, ReadOnlySequence<byte> payload, Task write, CancellationToken cancellationToken)
     {
         // The payload is already in memory: copy its segments straight into the write buffer,
         // coalescing small segments and splitting large ones so every flush stays bounded. No
         // stream adapter, pooled chunk or per-read task is needed, and a read cannot fail.
-        while (!payload.IsEmpty)
+        while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var chunk = payload.Slice(0, Math.Min(payload.Length, StreamChunkSize));
-            var write = AppendStreamingBytes(in chunk);
-            payload = payload.Slice(chunk.End);
-            ScheduleFlush(startedBatch: false);
             await write.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            if (payload.Length <= StreamChunkSize)
+            {
+                return;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            var chunk = payload.Slice(0, StreamChunkSize);
+            var requestWriteStart = 0L;
+            write = AppendStreamingFrame(command, includeStart: false, in chunk, null, ref requestWriteStart,
+                out var startedBatch);
+            payload = payload.Slice(chunk.End);
+            // Nothing else is read before this write is awaited, so the send can start inline.
+            ScheduleFlush(startedBatch);
         }
     }
 
     private async ValueTask CopyStreamPayloadAsync(
-        StreamPayloadReader reader, ReadOnlyMemory<byte> chunk, CancellationToken cancellationToken)
+        StreamedSetCommand command, StreamPayloadReader reader, Task write, CancellationToken cancellationToken)
     {
-        // The first chunk was read before the header was queued; append it, then keep reading.
+        // The first chunk was read before the header was queued and left with it; keep reading.
         while (true)
         {
-            var write = AppendStreamingBytes(chunk.Span);
-            ScheduleFlush(startedBatch: false);
-
-            if (reader.IsComplete)
-            {
-                await write.WaitAsync(cancellationToken).ConfigureAwait(false);
-                return;
-            }
-
-            // AppendStreamingBytes copies the chunk into the connection buffer, so the reader can
-            // reuse its single pooled chunk while the socket drains that copy.
+            // The queued write copied the previous chunk into the connection buffer, so the
+            // reader can reuse its single pooled chunk while the socket drains that copy.
             var nextChunk = reader.StartRead(cancellationToken);
+            ReadOnlyMemory<byte> chunk;
 
             try
             {
@@ -703,6 +760,17 @@ internal sealed partial class RespireConnection
                 ObserveStreamReadFailure(nextChunk);
                 throw;
             }
+
+            if (reader.IsComplete)
+            {
+                return;
+            }
+
+            var payload = new ReadOnlySequence<byte>(chunk);
+            var requestWriteStart = 0L;
+            write = AppendStreamingFrame(command, includeStart: false, in payload, null, ref requestWriteStart, out _);
+            // Flush from the pool so the socket send overlaps the next source read started above.
+            ScheduleFlush(startedBatch: false);
         }
     }
 
@@ -784,100 +852,136 @@ internal sealed partial class RespireConnection
         }
     }
 
-    private Task AppendStreamingStart(
-        StreamedSetCommand command, out bool startedBatch, out long requestWriteStart,
-        CommandWriteObservation? writeObservation = null)
+    /// <summary>
+    /// Queues the next part of a streamed SET frame under one <c>_writeGate</c> hold: optionally
+    /// the header, then payload bytes, then optionally the trailer with the reply published to
+    /// <c>_inflight</c>. Parts that are ready together therefore leave in one flush. A failure
+    /// rolls back everything this call appended, so the caller's phase still describes the wire.
+    /// </summary>
+    /// <remarks>
+    /// Callers pass at most <see cref="StreamChunkSize"/> payload bytes. That bound keeps the lock
+    /// hold (and the write-buffer growth) short; raising the chunk size lengthens every producer's
+    /// wait for this lock.
+    /// </remarks>
+    private Task AppendStreamingFrame(
+        in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
+        PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
+        CommandWriteObservation? writeObservation = null, CancellationToken completionCancellation = default,
+        StreamDeadlineCancellation? completionDeadline = null)
+    {
+        while (true)
+        {
+            if (TryAppendStreamingFrame(command, includeStart, in payload, endSource, ref requestWriteStart,
+                out startedBatch, writeObservation, completionCancellation, completionDeadline) is { } write)
+            {
+                return write;
+            }
+
+            // The deadline passed while the final payload was copied, and the frame was rolled back.
+            // ThrowIfDue takes the maintenance publication gate, so it runs outside _writeGate. It
+            // commits the timeout, unless a maintenance window relaxed the deadline after the
+            // lock-free read; then the frame is appended again.
+            completionDeadline!.ThrowIfDue();
+        }
+    }
+
+    // Returns null only when completionDeadline passed during the final payload copy; nothing this
+    // call appended remains queued.
+    private Task? TryAppendStreamingFrame(
+        in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
+        PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
+        CommandWriteObservation? writeObservation, CancellationToken completionCancellation,
+        StreamDeadlineCancellation? completionDeadline)
     {
         lock (_writeGate)
         {
-            ThrowIfStreamingUnavailable(rejectRetired: true);
+            // Before the header is queued a retired connection rejects the upload so the router
+            // can retry it; after that the command was accepted, and retirement drains it.
+            ThrowIfStreamingUnavailable(rejectRetired: includeStart);
             var start = _activeBuffer.Count;
-            // An earlier reply may still be pending after its frame has been sent and the
-            // flush loop has parked. Wake inline whenever this header starts an empty buffer.
-            startedBatch = start == 0;
-            requestWriteStart = _producerProgress.EnqueuedBytes;
+            var enqueuedStart = _producerProgress.EnqueuedBytes;
+            // An earlier reply may still be pending after its frame has been sent and the flush
+            // loop has parked; a header wakes inline whenever it starts an empty buffer.
+            startedBatch = start == 0 && (includeStart || _inflight.Count == 0);
+
+            if (includeStart)
+            {
+                requestWriteStart = enqueuedStart;
+            }
 
             try
             {
-                var writer = new RespWriter(_activeBuffer, command.GetStartWriteSizeHint());
-                command.WriteStart(ref writer);
-                writer.Complete();
+                if (includeStart)
+                {
+                    // Header serialization can touch caller-owned memory; the rollback below keeps
+                    // a later command from flushing a partial RESP frame.
+                    var writer = new RespWriter(_activeBuffer, command.GetStartWriteSizeHint());
+                    command.WriteStart(ref writer);
+                    writer.Complete();
+                }
+
+                foreach (var segment in payload)
+                {
+                    _activeBuffer.Append(segment.Span);
+                }
+
+                if (endSource is not null)
+                {
+                    // Copying a sequence can run caller code (a custom MemoryManager) that outlasts
+                    // the deadline or observes cancellation. Recheck before the trailer and reply are
+                    // published. The deadline is compared with the clock, not only the timer's flag,
+                    // because a delayed timer callback has not set it yet; that read takes no lock.
+                    if (completionDeadline?.HasElapsed() == true)
+                    {
+                        _activeBuffer.TruncateTo(start);
+                        startedBatch = false;
+                        return null;
+                    }
+
+                    // The rollback below removes this call's appends.
+                    completionCancellation.ThrowIfCancellationRequested();
+                    var writer = new RespWriter(_activeBuffer, StreamedSetCommand.GetEndWriteSizeHint());
+                    command.WriteEnd(ref writer);
+                    writer.Complete();
+                }
             }
             catch
             {
-                // Header serialization can touch caller-owned memory. Roll back any bytes it
-                // appended so a later command cannot flush a partial RESP frame.
                 _activeBuffer.TruncateTo(start);
                 throw;
             }
 
-            Volatile.Write(ref _producerProgress.EnqueuedBytes, _producerProgress.EnqueuedBytes + _activeBuffer.Count - start);
-            // Record the beginning before any header write. Later payload chunks cannot turn
-            // an already ambiguous header into an unwritten attempt.
-            writeObservation?.RecordQueued(this, requestWriteStart, _producerProgress.EnqueuedBytes);
-            return _activeBuffer.WriteCompletion;
-        }
-    }
+            var enqueuedEnd = enqueuedStart + _activeBuffer.Count - start;
 
-    private Task AppendStreamingBytes(ReadOnlySpan<byte> bytes)
-    {
-        lock (_writeGate)
-        {
-            ThrowIfStreamingUnavailable(rejectRetired: false);
-            _activeBuffer.Append(bytes);
-            Volatile.Write(ref _producerProgress.EnqueuedBytes, _producerProgress.EnqueuedBytes + bytes.Length);
-            return _activeBuffer.WriteCompletion;
-        }
-    }
-
-    // Copies the segments under _writeGate. Callers slice to at most StreamChunkSize bytes, and
-    // that bound is what keeps the lock hold (and the write-buffer growth) short; raising the
-    // chunk size lengthens every producer's wait for this lock.
-    private Task AppendStreamingBytes(in ReadOnlySequence<byte> bytes)
-    {
-        lock (_writeGate)
-        {
-            ThrowIfStreamingUnavailable(rejectRetired: false);
-
-            foreach (var segment in bytes)
+            if (endSource is not null)
             {
-                _activeBuffer.Append(segment.Span);
+                // Capacity was checked before the header, and _streamingActive has kept every other
+                // producer out of _inflight since, so the slot is still free.
+                Debug.Assert(_inflight.Capacity - _inflight.Count > 0, "Streamed SET lost its reserved in-flight slot.");
+                // The request's write range spans every append of the frame, so it is stamped here
+                // rather than by the single-append StampWritePosition helper.
+                endSource.WriteStart = requestWriteStart;
+                endSource.WriteEnd = enqueuedEnd;
+
+                if (!_inflight.TryEnqueue(endSource, enqueuedEnd))
+                {
+                    _activeBuffer.TruncateTo(start);
+                    throw new InvalidOperationException("No in-flight slot remained for streamed SET response.");
+                }
+                // Count the reply only once it is published, so a failed enqueue cannot leak a count.
+                if (_responseTimeout is not null)
+                {
+                    _activeReplyCount++;
+                }
             }
 
-            Volatile.Write(ref _producerProgress.EnqueuedBytes, _producerProgress.EnqueuedBytes + bytes.Length);
-            return _activeBuffer.WriteCompletion;
-        }
-    }
+            Volatile.Write(ref _producerProgress.EnqueuedBytes, enqueuedEnd);
 
-    private Task AppendStreamingEnd(
-        StreamedSetCommand command, PendingResponse source, long requestWriteStart, out bool startedBatch)
-    {
-        lock (_writeGate)
-        {
-            ThrowIfStreamingUnavailable(rejectRetired: false);
-            // Capacity was checked before the header, and _streamingActive has kept every other
-            // producer out of _inflight since, so the slot is still free.
-            Debug.Assert(_inflight.Capacity - _inflight.Count > 0, "Streamed SET lost its reserved in-flight slot.");
-            var start = _activeBuffer.Count;
-            startedBatch = start == 0 && _inflight.Count == 0;
-            var writer = new RespWriter(_activeBuffer, StreamedSetCommand.GetEndWriteSizeHint());
-            command.WriteEnd(ref writer);
-            writer.Complete();
-            // The request's write range spans the header, payload and trailer appends, so it is
-            // stamped here rather than by the single-append StampWritePosition helper.
-            var requestWriteEnd = _producerProgress.EnqueuedBytes + _activeBuffer.Count - start;
-            source.WriteStart = requestWriteStart;
-            source.WriteEnd = requestWriteEnd;
-            Volatile.Write(ref _producerProgress.EnqueuedBytes, requestWriteEnd);
-
-            if (!_inflight.TryEnqueue(source, requestWriteEnd))
+            if (includeStart)
             {
-                throw new InvalidOperationException("No in-flight slot remained for streamed SET response.");
-            }
-            // Count the reply only once it is published, so a failed enqueue cannot leak a count.
-            if (_responseTimeout is not null)
-            {
-                _activeReplyCount++;
+                // Record the beginning with the first append. Later payload chunks cannot turn an
+                // already ambiguous header into an unwritten attempt.
+                writeObservation?.RecordQueued(this, requestWriteStart, enqueuedEnd);
             }
 
             return _activeBuffer.WriteCompletion;
