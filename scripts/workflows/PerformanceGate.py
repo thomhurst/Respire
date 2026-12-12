@@ -19,9 +19,12 @@ Selection rules, applied to every changed file:
 baseline A / candidate / baseline B results and lists suspected regressions: a case whose candidate
 confidence interval sits above both baseline intervals and whose mean is slower than the slower
 baseline by more than the class's `regression-threshold` percent, or whose allocation per
-operation exceeds both baselines. It writes a second matrix with only the suspected classes, which
-the workflow measures again. `verdict` turns the job results into one pass or fail, and fails on a
-suspected regression only when the repeat measurement shows it again.
+operation exceeds the larger baseline by more than the baselines' spread (the difference between
+them) plus the class's `allocation-tolerance` bytes. The default tolerance is 0, so a case whose
+baselines allocate the same amount is still flagged for any growth. It writes a second matrix with
+only the suspected classes, which the workflow measures again. `verdict` turns the job results into
+one pass or fail, and fails on a suspected regression only when the repeat measurement shows it
+again.
 """
 
 import argparse
@@ -60,7 +63,8 @@ DEFAULTS = {
 REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-methods", "paths")
 # Class keys that configure the gate itself rather than a benchmark-compare.yml input.
 DEFAULT_THRESHOLD = 5.0
-GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD}
+DEFAULT_ALLOCATION_TOLERANCE = 0
+GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE}
 PHASES = ("baseline-a", "candidate", "baseline-b")
 MEASURE_PREFIX = "performance-measure-"
 REPEAT_PREFIX = "performance-repeat-"
@@ -122,6 +126,10 @@ def validate(catalog, files=None):
             value = entry["regression-threshold"]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 errors.append(f"{name}: regression-threshold must be a positive percentage")
+        if "allocation-tolerance" in entry:
+            value = entry["allocation-tolerance"]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                errors.append(f"{name}: allocation-tolerance must be a non-negative number of bytes")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
@@ -245,9 +253,11 @@ def plan(arguments):
     return 0
 
 
-def threshold(catalog, name):
+def limits(catalog, name):
+    """Return the class's latency threshold in percent and allocation tolerance in bytes."""
     entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
-    return float(entry.get("regression-threshold", DEFAULT_THRESHOLD))
+    return (float(entry.get("regression-threshold", DEFAULT_THRESHOLD)),
+            int(entry.get("allocation-tolerance", DEFAULT_ALLOCATION_TOLERANCE)))
 
 
 def identity(case):
@@ -288,8 +298,15 @@ def class_directory(root, prefix, name, only):
     return matches[0]
 
 
-def detect(phases, threshold_percent):
-    """Return suspected regressions, one per case and kind, in case order."""
+def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TOLERANCE):
+    """Return suspected regressions, one per case and kind, in case order.
+
+    An allocation is suspected only when it exceeds the larger baseline by more than the spread
+    between the two baselines plus `allocation_tolerance` bytes. Two baselines of the same code
+    that differ show how much the case's allocation varies between runs; a candidate inside that
+    band is noise. Equal baselines leave only the tolerance, so with the default of 0 any growth
+    of a fixed allocation is suspected.
+    """
     findings = []
     for key in sorted(phases["candidate"]):
         a, candidate, b = (phases[phase][key] for phase in PHASES)
@@ -304,9 +321,13 @@ def detect(phases, threshold_percent):
                              "detail": f"mean {change:+.2f}% against the slower baseline (threshold {threshold_percent:g}%); "
                                        f"candidate lower bound {lower:.3f} ns is above both baseline upper bounds ({bound:.3f} ns)"})
         allocated = [(case.get("Memory") or {}).get("BytesAllocatedPerOperation") for case in (a, candidate, b)]
-        if None not in allocated and allocated[1] > max(allocated[0], allocated[2]):
-            findings.append({"case": key, "label": label, "kind": "allocation",
-                             "detail": f"{allocated[1]} B per operation against {allocated[0]} B (A) and {allocated[2]} B (B)"})
+        if None not in allocated:
+            spread = abs(allocated[0] - allocated[2])
+            limit = max(allocated[0], allocated[2]) + spread + allocation_tolerance
+            if allocated[1] > limit:
+                findings.append({"case": key, "label": label, "kind": "allocation",
+                                 "detail": f"{allocated[1]} B per operation against {allocated[0]} B (A) and {allocated[2]} B (B); "
+                                           f"limit {limit} B (baseline spread {spread} B, tolerance {allocation_tolerance} B)"})
     return findings
 
 
@@ -334,7 +355,7 @@ def assess(arguments):
     try:
         for name in names:
             findings = detect(load_cases(class_directory(arguments.results, MEASURE_PREFIX, name, len(names) == 1)),
-                              threshold(catalog, name))
+                              *limits(catalog, name))
             if findings:
                 suspected[name] = findings
     except ValueError as error:
@@ -388,7 +409,7 @@ def verdict(arguments):
     catalog = load_catalog(arguments.catalog)
     try:
         repeated = {name: detect(load_cases(class_directory(arguments.results, REPEAT_PREFIX, name, len(suspected) == 1)),
-                                 threshold(catalog, name))
+                                 *limits(catalog, name))
                     for name in suspected}
     except ValueError as error:
         print(f"::error::{error}")

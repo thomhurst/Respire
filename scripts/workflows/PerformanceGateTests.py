@@ -11,7 +11,7 @@ from unittest import mock
 import yaml
 
 from PerformanceGate import (DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX, ROOT, confirm, detect, fallback_files, identity,
-                             judge, load_catalog, main, matrix, select, summary, validate)
+                             judge, limits, load_catalog, main, matrix, select, summary, validate)
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
@@ -119,6 +119,21 @@ class CatalogTests(unittest.TestCase):
         catalog = json.loads(json.dumps(SAMPLE))
         catalog["classes"][0]["regression-threshold"] = 10
         self.assertNotIn("regression_threshold", matrix(catalog, ["parser"])["include"][0])
+
+    def test_allocation_tolerance_must_be_a_non_negative_byte_count(self):
+        for value, valid in ((0, True), (128, True), (-1, False), (1.5, False), (True, False), ("64", False)):
+            with self.subTest(value=value):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0]["allocation-tolerance"] = value
+                errors = [error for error in validate(catalog) if "allocation-tolerance" in error]
+                self.assertEqual(errors, [] if valid else ["parser: allocation-tolerance must be a non-negative number of bytes"])
+
+    def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_zero(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 0))
+        catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
+        self.assertEqual(limits(catalog, "parser"), (10.0, 64))
+        self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
 
     def test_retry_topologies_must_be_a_boolean_beside_the_redis_server(self):
         for options, expected in (({"retry-topologies": True, "redis-server": True}, []),
@@ -274,8 +289,11 @@ SLOWER = case(110, 108, 112)
 
 
 class DetectionTests(unittest.TestCase):
-    def kinds(self, a, candidate, b, threshold=5.0):
-        return [finding["kind"] for finding in detect(phases(a, candidate, b), threshold)]
+    def kinds(self, a, candidate, b, threshold=5.0, tolerance=0):
+        return [finding["kind"] for finding in detect(phases(a, candidate, b), threshold, tolerance)]
+
+    def allocations(self, a, candidate, b, tolerance=0):
+        return self.kinds(case(100, 98, 102, a), case(100, 98, 102, candidate), case(100, 98, 102, b), tolerance=tolerance)
 
     def test_slower_candidate_above_both_intervals_is_suspected(self):
         findings = detect(phases(BASE, SLOWER, case(101, 99, 103)), 5.0)
@@ -299,11 +317,34 @@ class DetectionTests(unittest.TestCase):
 
     def test_allocation_above_both_baselines_is_suspected(self):
         self.assertEqual(self.kinds(case(100, 98, 102, 24), case(100, 98, 102, 32), case(100, 98, 102, 24)), ["allocation"])
-        self.assertEqual(self.kinds(case(100, 98, 102, 24), case(110, 108, 112, 32), BASE), ["latency", "allocation"])
+        self.assertEqual(self.kinds(case(100, 98, 102, 24), case(110, 108, 112, 32), case(101, 99, 103, 24)),
+                         ["latency", "allocation"])
 
     def test_allocation_matching_a_baseline_is_not_suspected(self):
         self.assertEqual(self.kinds(case(100, 98, 102, 24), case(100, 98, 102, 32), case(100, 98, 102, 32)), [])
         self.assertEqual(self.kinds(case(100, 98, 102, 32), case(100, 98, 102, 24), case(100, 98, 102, 32)), [])
+
+    def test_any_growth_over_equal_baselines_is_suspected(self):
+        self.assertEqual(self.allocations(346720, 346721, 346720), ["allocation"])
+        self.assertEqual(self.allocations(0, 1, 0), ["allocation"])
+
+    def test_allocation_inside_the_baseline_spread_is_not_suspected(self):
+        # Two baselines of the same code 82 B apart: a candidate up to 82 B above the larger one is noise.
+        self.assertEqual(self.allocations(346661, 346743, 346743), [])
+        self.assertEqual(self.allocations(346661, 346825, 346743), [])
+        self.assertEqual(self.allocations(346743, 346826, 346661), ["allocation"])
+
+    def test_allocation_must_exceed_the_spread_plus_the_class_tolerance(self):
+        self.assertEqual(self.allocations(346720, 346860, 346706, tolerance=128), [])
+        self.assertEqual(self.allocations(346720, 346862, 346706, tolerance=128), [])
+        self.assertEqual(self.allocations(346720, 346863, 346706, tolerance=128), ["allocation"])
+        self.assertEqual(self.allocations(0, 64, 0, tolerance=64), [])
+        self.assertEqual(self.allocations(0, 65, 0, tolerance=64), ["allocation"])
+
+    def test_allocation_finding_reports_the_limit(self):
+        findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
+        self.assertEqual(findings[0]["detail"], "346962 B per operation against 346720 B (A) and 346706 B (B); "
+                                                "limit 346862 B (baseline spread 14 B, tolerance 128 B)")
 
     def test_repeat_confirms_only_the_same_case_and_kind(self):
         latency = {"case": "k", "label": "Parse", "kind": "latency", "detail": ""}
