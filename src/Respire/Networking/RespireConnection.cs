@@ -146,9 +146,18 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long GatheredWriteDeadlineTimestamp;
         [FieldOffset(96)]
         internal int GatheredWriteBufferCount;
+        // True from the flush loop's buffer selection under _writeGate until its write completes.
+        [FieldOffset(100)]
+        internal bool Sending;
+        // Only the flush loop writes it.
+        [FieldOffset(104)]
+        internal long ForcedYields;
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    // The flush loop writes the sent side for each batch, and the receive loop writes the
+    // received side for each reply. The two groups start 128 bytes apart, so they never share
+    // a line, even with 128-byte lines or adjacent-line prefetch.
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
@@ -157,14 +166,17 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal readonly AsyncCapacitySignal CapacitySignal = new();
         [FieldOffset(16)]
         internal readonly CompletionScheduler Completions = new();
-        [FieldOffset(24)]
-        internal long SentReplyCount;
-        // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
-        [FieldOffset(32)]
-        internal long ReceivedReplyCount;
-        [FieldOffset(40)]
-        internal long DeadlineTimestamp;
+        // Sent side, written under DeadlineGate. The flush loop advances SentReplyCount for each
+        // batch and arms DeadlineTimestamp; the receive loop clears it when no reply is pending.
         [FieldOffset(64)]
+        internal long SentReplyCount;
+        [FieldOffset(72)]
+        internal long DeadlineTimestamp;
+        // Received side, written by the receive loop for each reply.
+        // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
+        [FieldOffset(192)]
+        internal long ReceivedReplyCount;
+        [FieldOffset(200)]
         internal long LastReadTimestamp = -1;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
@@ -172,16 +184,28 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal int UnpublishedReplyCount;
     }
 
-    // Delivery before the next receive on an idle connection (see DeliverThenReceive).
-    // _receiveDeferred is set under the write gate while the receive loop delivers with no
-    // receive outstanding; the flush loop reads and clears it under the same gate before a send.
-    private bool _receiveDeferred;
-    private long _flushForcedYields;
-    // 0 while a deferred receive waits to start, otherwise 1. Whoever swaps in 1 starts it.
-    private int _deferredReceiveClaim = 1;
-    private Action? _deferredReceiveContinuation;
-    private Memory<byte> _deferredReceiveBuffer;
-    private ValueTask<int> _deferredReceive;
+    // Delivery before the next receive on an idle connection (see DeliverThenReceive). The
+    // receive loop writes these for each delivered drain, so they sit apart from the fields
+    // that every command reads.
+    [StructLayout(LayoutKind.Explicit, Size = 192)]
+    private sealed class DeferredReceiveState
+    {
+        [FieldOffset(64)]
+        internal Action? Continuation;
+        [FieldOffset(72)]
+        internal Memory<byte> Buffer;
+        [FieldOffset(88)]
+        internal ValueTask<int> Receive;
+        // 0 while a deferred receive waits to start, otherwise 1. Whoever swaps in 1 starts it.
+        [FieldOffset(104)]
+        internal int Claim = 1;
+        // Set under the write gate while the receive loop delivers with no receive outstanding;
+        // the flush loop reads and clears it under the same gate before a send.
+        [FieldOffset(108)]
+        internal bool Pending;
+    }
+
+    private readonly DeferredReceiveState _deferredReceive = new();
 
     private WriteBuffer _activeBuffer;
     private WriteBuffer _spareBuffer;
@@ -189,7 +213,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     // Dead and retired admission flags in one field, so IsAcceptingCommands reads one volatile
     // value instead of two. Flags are only ever added.
     private int _admissionState;
-    private bool _sending;
     private bool _streamingActive;
     private TaskCompletionSource? _retirementCompletion;
     private TaskCompletionSource? _disposeCompletion;
@@ -2126,7 +2149,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             return Volatile.Read(ref _activeBulkStreamSource) is { IsPayloadAborted: true }
                 && _inflight.Count == 0
                 && _activeBuffer.Count == 0
-                && !Volatile.Read(ref _sending);
+                && !Volatile.Read(ref _flushProgress.Sending);
         }
     }
 
@@ -3610,7 +3633,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 else if (synchronousBatches >= MaxSynchronousBatchesBeforeYield)
                 {
                     synchronousBatches = 0;
-                    _flushForcedYields++;
+                    _flushProgress.ForcedYields++;
                     await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                 }
 
@@ -3638,10 +3661,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             break;
                         }
 
-                        receiveDeferred = _receiveDeferred;
-                        _receiveDeferred = false;
+                        receiveDeferred = _deferredReceive.Pending;
+                        _deferredReceive.Pending = false;
 
-                        Volatile.Write(ref _sending, true);
+                        Volatile.Write(ref _flushProgress.Sending, true);
                         sending = _activeBuffer;
                         var claimedEnd = _producerProgress.EnqueuedBytes;
                         // A byte-position wrap permanently closes the unwritten proof. Earlier
@@ -3716,11 +3739,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                     // The socket write has completed; publish idle before completing the buffer
                     // so a streaming producer cannot miss the send-completion signal
-                    // (DrainBufferedWritesAsync re-checks _sending after taking the completion).
+                    // (DrainBufferedWritesAsync re-checks Sending after taking the completion).
                     // Retirement drain may observe idle before CompleteWrite runs; that is safe
                     // because the bytes are already on the socket and this thread still completes
                     // the buffer's waiters.
-                    Volatile.Write(ref _sending, false);
+                    Volatile.Write(ref _flushProgress.Sending, false);
 
                     if (_gatheredWriteTimeout is not null && sending.HasBorrowedPayloads)
                     {
@@ -3746,7 +3769,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         }
 
                         synchronousBatches = 0;
-                        _flushForcedYields++;
+                        _flushProgress.ForcedYields++;
                         await Task.CompletedTask.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
                     }
                 }
@@ -4700,8 +4723,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         public int GetResult()
         {
-            var receive = connection._deferredReceive;
-            connection._deferredReceive = default;
+            var state = connection._deferredReceive;
+            var receive = state.Receive;
+            state.Receive = default;
             return receive.GetAwaiter().GetResult();
         }
 
@@ -4712,10 +4736,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private void DeliverThenReceiveCore(Action continuation, Memory<byte> buffer)
     {
-        _deferredReceiveContinuation = continuation;
-        _deferredReceiveBuffer = buffer;
+        var state = _deferredReceive;
+        state.Continuation = continuation;
+        state.Buffer = buffer;
         // Publishes the fields above to whichever thread claims the start.
-        Volatile.Write(ref _deferredReceiveClaim, 0);
+        Volatile.Write(ref state.Claim, 0);
         bool deferred;
 
         lock (_writeGate)
@@ -4723,7 +4748,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             // A command enqueued since the drain may already be on the wire, and a dead
             // connection must not wait for delivery to observe its close.
             deferred = _inflight.Count == 0 && !IsDead;
-            _receiveDeferred = deferred;
+            state.Pending = deferred;
         }
 
         if (!deferred)
@@ -4739,7 +4764,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
         finally
         {
-            Volatile.Write(ref _receiveDeferred, false);
+            Volatile.Write(ref state.Pending, false);
             TryStartDeferredReceive();
         }
     }
@@ -4750,15 +4775,17 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// </summary>
     private void TryStartDeferredReceive()
     {
-        if (Interlocked.Exchange(ref _deferredReceiveClaim, 1) != 0)
+        var state = _deferredReceive;
+
+        if (Interlocked.Exchange(ref state.Claim, 1) != 0)
         {
             return;
         }
 
-        var continuation = _deferredReceiveContinuation!;
-        var buffer = _deferredReceiveBuffer;
-        _deferredReceiveContinuation = null;
-        _deferredReceiveBuffer = default;
+        var continuation = state.Continuation!;
+        var buffer = state.Buffer;
+        state.Continuation = null;
+        state.Buffer = default;
         ValueTask<int> receive;
 
         try
@@ -4770,7 +4797,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             receive = ValueTask.FromException<int>(ex);
         }
 
-        _deferredReceive = receive;
+        state.Receive = receive;
         // A receive that has already completed queues the continuation to the pool instead of
         // running it on this stack.
         receive.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(continuation);
@@ -5667,7 +5694,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         break;
                     }
 
-                    if (_inflight.Count == 0 && _activeBuffer.Count == 0 && !Volatile.Read(ref _sending)
+                    if (_inflight.Count == 0 && _activeBuffer.Count == 0 && !Volatile.Read(ref _flushProgress.Sending)
                         && !_streamingActive
                         && Volatile.Read(ref _activeBulkStreamSource) is null)
                     {

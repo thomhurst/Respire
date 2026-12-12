@@ -16,7 +16,7 @@ internal sealed partial class RespireConnection
 
         /// <summary>Volatile copy of how many times the flush loop forced a thread-pool yield.</summary>
         /// <remarks>Only the flush loop writes it. Read it after the commands under test complete.</remarks>
-        internal long FlushForcedYieldCount => Volatile.Read(ref owner._flushForcedYields);
+        internal long FlushForcedYieldCount => Volatile.Read(ref owner._flushProgress.ForcedYields);
 
         /// <summary>Volatile copy of the receive storage length; read after the reply that should have grown or trimmed it.</summary>
         internal int ReceiveBufferCapacity => Volatile.Read(ref owner._receiveBufferCapacity);

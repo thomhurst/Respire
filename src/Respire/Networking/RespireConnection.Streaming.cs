@@ -801,21 +801,21 @@ internal sealed partial class RespireConnection
                     write = _activeBuffer.WriteCompletion;
                     schedule = true;
                 }
-                else if (Volatile.Read(ref _sending))
+                else if (Volatile.Read(ref _flushProgress.Sending))
                 {
                     write = _spareBuffer.WriteCompletion;
                     // The race this closes: the flush loop swaps the buffers under _writeGate,
                     // writes the old active buffer (now _spareBuffer) to the socket outside the
-                    // lock, then clears _sending and completes and resets that buffer's
+                    // lock, then clears Sending and completes and resets that buffer's
                     // WriteCompletion, also outside the lock. If that happens between the
-                    // _sending read above and the WriteCompletion read here, this waiter belongs
+                    // Sending read above and the WriteCompletion read here, this waiter belongs
                     // to the buffer's *next* send and would park until an unrelated later flush.
-                    // _sending is cleared before the completion is reset, and the full fence keeps
-                    // the WriteCompletion read ahead of the second _sending read, so a stale
+                    // Sending is cleared before the completion is reset, and the full fence keeps
+                    // the WriteCompletion read ahead of the second Sending read, so a stale
                     // waiter is always paired with a cleared flag here and the loop re-evaluates.
                     Interlocked.MemoryBarrier();
 
-                    if (!Volatile.Read(ref _sending))
+                    if (!Volatile.Read(ref _flushProgress.Sending))
                     {
                         continue;
                     }
