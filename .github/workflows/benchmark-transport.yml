@@ -19,23 +19,36 @@ env:
   RunAnalyzers: 'false'
 
 jobs:
+  # Each metric mode splits its twenty-four cases into timing groups that run in parallel.
+  # A group brackets baseline, candidate and baseline on its own runner, so its controls
+  # still share hardware; transport-report combines every group into one result.
   transport-comparison:
     if: github.event.label.name == 'run-transport-benchmarks'
-    name: Compare transport acceptance (${{ matrix.error-metrics }}, informational)
+    name: Measure transport ${{ matrix.group }} (${{ matrix.error-metrics }})
     strategy:
       fail-fast: false
       matrix:
         error-metrics: [disabled, enabled]
+        group: [selection, pipeline, writes, batch-diagnostics]
+        include:
+          # The selection group also runs the separate selection causal controls and the
+          # selection evidence verifier, which binds both to the public SelectConnection cases.
+          - group: selection
+            methods: SelectConnection ClientPing ClientServerError
+          - group: pipeline
+            methods: Pipeline PublicPipeline StandaloneBatch
+          - group: writes
+            methods: SmallSet LargeSet StreamedSetWithDelayedSource StreamedSetWithInstantSource CircuitStreamedGet
+          - group: batch-diagnostics
+            methods: ''
     runs-on: ubuntu-latest
-    # Each metric mode measures twenty-four cases, two launches and both bracket controls.
-    # The disabled leg exceeded 45 minutes during the final baseline control.
-    # Retain the full sampling profile and allow every bracket to finish.
-    # Separate Short selection controls add eight two-launch cases per bracket.
-    timeout-minutes: 90
+    # The single job took about 80 minutes per metric mode; each group measures a part of it.
+    timeout-minutes: 60
     env:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
       RESPIRE_BENCH_ERRORS: ${{ matrix.error-metrics }}
+      RESPIRE_TRANSPORT_METHODS: ${{ matrix.methods }}
     steps:
       # Load infrastructure from the workflow revision, independently of benchmark source revisions.
       - name: Checkout Docker mirror action
@@ -149,7 +162,7 @@ jobs:
           ref: ${{ steps.revisions.outputs.baseline-sha }}
           path: baseline
           persist-credentials: false
-      - name: Compare pinned baseline, candidate, baseline on one runner
+      - name: Copy the pinned fixture into both library checkouts
         shell: bash
         run: |
           set -euo pipefail
@@ -193,10 +206,18 @@ jobs:
           dotnet --info > runtime-info.log
           uname -a > host-info.log
           lscpu >> host-info.log
+      - name: Compare pinned baseline, candidate, baseline on one runner
+        if: matrix.group != 'batch-diagnostics'
+        shell: bash
+        run: |
+          set -euo pipefail
+          filter=()
+          for method in $RESPIRE_TRANSPORT_METHODS; do
+            filter+=("*TransportAcceptanceBenchmarks.$method*")
+          done
           for phase in validation-baseline validation-candidate baseline-a candidate baseline-b; do
             source=baseline
             job=Medium
-            filter='*TransportAcceptanceBenchmarks*'
             if [ "$phase" = candidate ] || [ "$phase" = validation-candidate ]; then source=candidate; fi
             if [[ "$phase" = validation-* ]]; then job=Dry; fi
             (
@@ -214,11 +235,12 @@ jobs:
                 --transport-case-count "$GITHUB_WORKSPACE/$phase.case-count" "$job"
               /usr/bin/time -f '%U %S %P' -o "$GITHUB_WORKSPACE/$phase.cpu" \
                 dotnet run --project benchmarks/Respire.Benchmarks -c Release -f net11.0 -- \
-                --filter "$filter" --job "$job" --exporters json markdown --disasm --disasmDepth 3 \
+                --filter "${filter[@]}" --job "$job" --exporters json markdown --disasm --disasmDepth 3 \
                 --artifacts "$GITHUB_WORKSPACE/results/$phase"
             ) > "$GITHUB_WORKSPACE/$phase.log" 2>&1
           done
       - name: Run separate selection causal controls
+        if: matrix.group == 'selection'
         shell: bash
         run: |
           set -euo pipefail
@@ -241,14 +263,20 @@ jobs:
             ) > "$GITHUB_WORKSPACE/selection-$phase.log" 2>&1
           done
       - name: Require selection launch provenance and raw samples
+        if: matrix.group == 'selection'
         shell: bash
         run: python fixture/scripts/benchmarks/VerifySelectionEvidence.py "$GITHUB_WORKSPACE"
       - name: Require completed measurements
+        if: matrix.group != 'batch-diagnostics'
         shell: python
         run: |
           import json
           import os
           from pathlib import Path
+          # Each group measures only its own methods; transport-report checks that the groups
+          # together cover every discovered case exactly once.
+          methods = set(os.environ["RESPIRE_TRANSPORT_METHODS"].split())
+          assert methods, "No methods selected for this group"
           for phase in ("validation-baseline", "validation-candidate", "baseline-a", "candidate", "baseline-b"):
               enabled = os.environ["RESPIRE_BENCH_ERRORS"] == "enabled"
               marker = f"ERROR_METRICS requested={enabled}; published="
@@ -260,9 +288,15 @@ jobs:
               assert expected > 0, f"No benchmark cases discovered: {phase}"
               reports = list(Path("results", phase, "results").glob("*-report*.json"))
               assert reports, f"Missing benchmark results: {phase}"
+              measured = set()
               for report in reports:
                   benchmarks = json.loads(report.read_text())["Benchmarks"]
-                  assert len(benchmarks) == expected, f"Expected {expected} discovered benchmark cases: {report}"
+                  assert {benchmark["Method"] for benchmark in benchmarks} == methods, \
+                      f"Expected exactly the group's methods {sorted(methods)}: {report}"
+                  cases = {(benchmark["Method"], benchmark["Parameters"]) for benchmark in benchmarks}
+                  assert len(cases) == len(benchmarks) <= expected, f"Duplicate or undiscovered cases: {report}"
+                  assert not measured or cases == measured, f"Reports disagree on measured cases: {report}"
+                  measured = cases
                   for benchmark in benchmarks:
                       statistics = benchmark.get("Statistics")
                       assert statistics and statistics["Mean"] > 0, f"Failed benchmark: {report}"
@@ -271,89 +305,12 @@ jobs:
                          if line.startswith("TRANSPORT_MEMORY ")]
               stages = ("before-connect", "connected", "after-churn", "after-dispose")
               counts = [sum(sample["stage"] == stage for sample in samples) for stage in stages]
-              assert min(counts) >= expected and len(set(counts)) == 1, f"Incomplete retention samples: {phase}, {counts}"
+              assert min(counts) >= len(measured) and len(set(counts)) == 1, f"Incomplete retention samples: {phase}, {counts}"
               assert {sample["connections"] for sample in samples} == {1, 2}, f"Missing connection profile: {phase}"
               assert all(sample["callerPayloadBytes"] == 5 * 1024 * 1024 + 2 * 256 * 1024
                          for sample in samples), f"Mismatched caller payload: {phase}"
-      - name: Summarize candidate deltas against both controls
-        shell: python
-        run: |
-          import json
-          import os
-          from pathlib import Path
-          phases = {}
-          for phase in ("baseline-a", "candidate", "baseline-b"):
-              reports = list(Path("results", phase, "results").glob("*-report-full-compressed.json"))
-              assert len(reports) == 1, f"Expected one complete report: {phase}"
-              cases = json.loads(reports[0].read_text())["Benchmarks"]
-              phases[phase] = {(case["Method"], case["Parameters"]): case for case in cases}
-          assert phases["baseline-a"].keys() == phases["candidate"].keys() == phases["baseline-b"].keys()
-          lines = ["## Candidate versus both baseline controls", "",
-                   "Positive latency deltas mean slower. Throughput is operations per second derived from mean latency. Control drift shows runner variation; these are informational measurements.", "",
-                   "| Case | A latency ns | Candidate latency ns | B latency ns | A ops/s | Candidate ops/s | B ops/s | Candidate/A | Candidate/B | B/A drift | Allocated B (A/candidate/B) |",
-                   "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"]
-          for key in sorted(phases["candidate"]):
-              cases = [phases[phase][key] for phase in ("baseline-a", "candidate", "baseline-b")]
-              a, candidate, b = [case["Statistics"]["Mean"] for case in cases]
-              allocations = "/".join(str(case["Memory"]["BytesAllocatedPerOperation"]) for case in cases)
-              lines.append(f"| {key[0]} ({key[1]}) | {a:.3f} | {candidate:.3f} | {b:.3f} | "
-                           f"{1e9 / a:.2f} | {1e9 / candidate:.2f} | {1e9 / b:.2f} | "
-                           f"{100 * (candidate / a - 1):+.2f}% | {100 * (candidate / b - 1):+.2f}% | "
-                           f"{100 * (b / a - 1):+.2f}% | {allocations} |")
-          lines.extend(["", "## Latency intervals and sample variation", "",
-                        "| Phase | Case | N | Mean ns | Standard deviation ns | CV | 99.9% interval ns |",
-                        "| --- | --- | ---: | ---: | ---: | ---: | --- |"])
-          for phase, cases in phases.items():
-              for key, case in sorted(cases.items()):
-                  stats = case["Statistics"]
-                  interval = stats["ConfidenceInterval"]
-                  lines.append(f"| {phase} | {key[0]} ({key[1]}) | {stats['N']} | {stats['Mean']:.3f} | "
-                               f"{stats['StandardDeviation']:.3f} | {100 * stats['StandardDeviation'] / stats['Mean']:.2f}% | "
-                               f"{interval['Lower']:.3f}/{interval['Upper']:.3f} |")
-          lines.extend(["", "## Process CPU by phase", "",
-                        "CPU time includes the benchmark driver and its child processes. The dry validation phase is omitted.", "",
-                        "| Phase | User CPU s | System CPU s | CPU use |",
-                        "| --- | ---: | ---: | ---: |"])
-          for phase in ("baseline-a", "candidate", "baseline-b"):
-              user, system, percent = Path(f"{phase}.cpu").read_text().split()
-              lines.append(f"| {phase} | {float(user):.2f} | {float(system):.2f} | {percent} |")
-          lines.extend(["", "## Retained memory outside timed methods", "",
-                        "Full-GC samples cover the whole benchmark process. Caller payloads remain referenced in every stage; these are not isolated transport allocations or proof that every byte was reclaimed.", "",
-                        "| Phase | Connections | Stage | Samples | Managed bytes min/max | POH bytes min/max | POH fragmentation min/max | Working set min/max | Private memory min/max |",
-                        "| --- | ---: | --- | ---: | --- | --- | --- | --- | --- |"])
-          for phase in ("baseline-a", "candidate", "baseline-b"):
-              samples = [json.loads(line.split("TRANSPORT_MEMORY ", 1)[1])
-                         for line in Path(f"{phase}.log").read_text().splitlines()
-                         if line.startswith("TRANSPORT_MEMORY ")]
-              for connections in (1, 2):
-                  for stage in ("before-connect", "connected", "after-churn", "after-dispose"):
-                      selected = [sample for sample in samples if sample["connections"] == connections and sample["stage"] == stage]
-                      ranges = [f"{min(sample[field] for sample in selected)}/{max(sample[field] for sample in selected)}"
-                                for field in ("managedBytes", "pohBytes", "pohFragmentedBytes", "workingSetBytes", "privateMemoryBytes")]
-                      lines.append(f"| {phase} | {connections} | {stage} | {len(selected)} | " + " | ".join(ranges) + " |")
-          # Aggregating launches can hide distinct JIT/code-layout regimes. Keep each
-          # process visible alongside the aggregate, and retain disassembly for diagnosis.
-          lines.extend(["", "## Individual process launches", "",
-                        "These are overhead-adjusted result samples, not independent repetitions of the whole experiment.", "",
-                        "| Phase | Case | Launch | Mean ns | Min ns | Max ns |",
-                        "| --- | --- | ---: | ---: | ---: | ---: |"])
-          for phase, cases in phases.items():
-              for key, case in sorted(cases.items()):
-                  launches = {}
-                  for measurement in case["Measurements"]:
-                      if measurement["IterationStage"] == "Result" and measurement["IterationMode"] == "Workload":
-                          value = measurement["Nanoseconds"] / measurement["Operations"]
-                          launches.setdefault(measurement["LaunchIndex"], []).append(value)
-                  assert launches, f"No per-launch result measurements: {phase}, {key}"
-                  for launch, samples in sorted(launches.items()):
-                      lines.append(f"| {phase} | {key[0]} ({key[1]}) | {launch} | "
-                                   f"{sum(samples) / len(samples):.3f} | {min(samples):.3f} | {max(samples):.3f} |")
-          summary = "\n".join(lines) + "\n"
-          Path("results/comparison.md").write_text(summary)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
-              output.write(summary)
-      - name: Publish comparison reports
-        if: always()
+      - name: Publish group reports
+        if: always() && matrix.group != 'batch-diagnostics'
         shell: bash
         run: |
           for phase in baseline-a candidate baseline-b; do
@@ -362,13 +319,21 @@ jobs:
               if [ -f "$report" ]; then cat "$report" >> "$GITHUB_STEP_SUMMARY"; fi
             done
           done
-      # Publish public timing evidence before diagnostics, so diagnostic failures cannot suppress it.
-      - name: Collect separate pinned batch allocation diagnostics
+      - name: Build pinned benchmark sources for batch diagnostics
+        if: matrix.group == 'batch-diagnostics'
         shell: bash
         run: |
           set -euo pipefail
-          # Separate processes after all public timing runs; tracing never changes their regions.
-          # Preserve both controls and every case/launch in both existing metric-mode jobs.
+          for source in baseline candidate; do
+            dotnet build "$source/benchmarks/Respire.Benchmarks" -c Release -f net11.0 > "$source-build.log" 2>&1
+          done
+      - name: Collect separate pinned batch allocation diagnostics
+        if: matrix.group == 'batch-diagnostics'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Tracing runs in its own job, on its own runner, so it never changes a timed region.
+          # Preserve both controls and every case/launch in both metric modes.
           for phase in baseline-a candidate baseline-b; do
             source=baseline
             if [ "$phase" = candidate ]; then source=candidate; fi
@@ -391,6 +356,7 @@ jobs:
             )
           done
       - name: Verify batch diagnostic identities and suspension controls
+        if: matrix.group == 'batch-diagnostics'
         shell: python
         run: |
           import json, os
@@ -417,7 +383,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: transport-acceptance-comparison-${{ matrix.error-metrics }}
+          name: transport-acceptance-${{ matrix.group }}-${{ matrix.error-metrics }}
           path: |
             results/
             *.log
@@ -428,3 +394,43 @@ jobs:
         if: always()
         shell: bash
         run: docker rm -f redis || true
+
+  transport-report:
+    needs: transport-comparison
+    if: ${{ !cancelled() && github.event.label.name == 'run-transport-benchmarks' }}
+    name: Report transport acceptance comparison
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: request
+          sparse-checkout: scripts/benchmarks
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: transport-acceptance-*
+          path: groups
+      - name: Summarize candidate deltas against both controls
+        shell: bash
+        run: |
+          set -euo pipefail
+          python request/scripts/benchmarks/TransportAcceptanceReport.py groups results > summary.md
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: transport-acceptance-comparison
+          path: results/
+          if-no-files-found: ignore
+      - name: Require every measurement job
+        if: always()
+        shell: bash
+        env:
+          MEASUREMENT_RESULT: ${{ needs.transport-comparison.result }}
+        run: |
+          if [ "$MEASUREMENT_RESULT" != success ]; then
+            echo "::error::A transport measurement job did not succeed ($MEASUREMENT_RESULT)"
+            exit 1
+          fi
