@@ -70,15 +70,15 @@ public class ClusterSubscriptionDisposalDeadlineTests
         await using var client = CreateClient(first.Port);
         var existing = await client.SubscribeAsync(RespireChannel.KeySpacePrefix("existing:", 0));
         var stalled = RespireChannel.KeySpacePrefix("stalled:", 0);
-        var suppress = true;
-        second.SuppressReply = command => suppress && command == $"PSUBSCRIBE {stalled}";
+        var suppress = new StrongBox<bool>(true);
+        second.SuppressReply = command => Volatile.Read(ref suppress.Value) && command == $"PSUBSCRIBE {stalled}";
         var pending = client.SubscribeAsync(stalled).AsTask();
         await WaitForCommandCountAsync(second, $"PSUBSCRIBE {stalled}", 1);
 
         await existing.DisposeAsync().AsTask().WaitAsync(Deadline);
 
         // Let a recovered activation finish so it does not outlive the test.
-        suppress = false;
+        Volatile.Write(ref suppress.Value, false);
         await Task.WhenAny(pending, Task.Delay(Deadline));
         await Assert.That(pending.IsCompleted).IsTrue();
 
@@ -100,14 +100,14 @@ public class ClusterSubscriptionDisposalDeadlineTests
         await using var client = CreateClient(first.Port);
         var ordinary = await client.SubscribeAsync("application-channel");
         var stalled = RespireChannel.KeySpacePrefix("stalled:", 0);
-        var suppress = true;
-        second.SuppressReply = command => suppress && command == $"PSUBSCRIBE {stalled}";
+        var suppress = new StrongBox<bool>(true);
+        second.SuppressReply = command => Volatile.Read(ref suppress.Value) && command == $"PSUBSCRIBE {stalled}";
         var pending = client.SubscribeAsync(stalled).AsTask();
         await WaitForCommandCountAsync(second, $"PSUBSCRIBE {stalled}", 1);
 
         await ordinary.DisposeAsync().AsTask().WaitAsync(Deadline);
 
-        suppress = false;
+        Volatile.Write(ref suppress.Value, false);
         await Task.WhenAny(pending, Task.Delay(Deadline));
         await Assert.That(pending.IsCompleted).IsTrue();
 

@@ -24,6 +24,18 @@ internal sealed partial class RespireConnection
 #if DEBUG
         /// <summary>Primitive copy; inspect only while the controlled receive stream is parked.</summary>
         internal int ResumedScalarCount => owner._resumedScalarCountForTests;
+
+        /// <summary>Volatile copy of the reads issued after a complete large bulk payload only to fetch its CRLF.</summary>
+        /// <remarks>Only the receive loop writes it. Read it after the replies under test complete.</remarks>
+        internal int TrailingCrlfReceiveCount => Volatile.Read(ref owner._trailingCrlfReceiveCountForTests);
+
+        /// <summary>Volatile copy of how many times the receive loop published a nonzero count of completed replies.</summary>
+        /// <remarks>Only the receive loop writes it. Read it after the replies under test complete.</remarks>
+        internal int ReplyPublications => Volatile.Read(ref owner._replyPublicationsForTests);
+
+        /// <summary>Volatile copy of the completed replies visible to the idle-read watchdog.</summary>
+        /// <remarks>Read it after the replies under test complete; grants no receive ownership.</remarks>
+        internal long ReceivedReplyCount => Volatile.Read(ref owner._receiveProgress.ReceivedReplyCount);
 #endif
     }
 }

@@ -236,7 +236,8 @@ public class RespireConnectionTests
         await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
         await Assert.That(integerResponse.AsInteger()).IsEqualTo(7);
         // The read that completes the payload also takes its CRLF, so no read is spent on it alone.
-        await Assert.That(connection.TrailingCrlfReceiveCountForTests).IsEqualTo(0);
+        var trailingCrlfReceiveCount = connection.InspectForTests().TrailingCrlfReceiveCount;
+        await Assert.That(trailingCrlfReceiveCount).IsEqualTo(0);
     }
 
     [Test]
@@ -263,8 +264,10 @@ public class RespireConnectionTests
             await Assert.That(response.AsInteger()).IsEqualTo(1);
         }
 
-        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
-        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(Replies);
+        var replyPublications = connection.InspectForTests().ReplyPublications;
+        var receivedReplyCount = connection.InspectForTests().ReceivedReplyCount;
+        await Assert.That(replyPublications).IsEqualTo(1);
+        await Assert.That(receivedReplyCount).IsEqualTo(Replies);
     }
 
     [Test]
@@ -288,8 +291,10 @@ public class RespireConnectionTests
 
         using var response = await send.WaitAsync(deadline.Token);
         await Assert.That(response.AsInteger()).IsEqualTo(1);
-        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
-        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(Discarded + 1);
+        var replyPublications = connection.InspectForTests().ReplyPublications;
+        var receivedReplyCount = connection.InspectForTests().ReceivedReplyCount;
+        await Assert.That(replyPublications).IsEqualTo(1);
+        await Assert.That(receivedReplyCount).IsEqualTo(Discarded + 1);
     }
 
     [Test]
@@ -309,8 +314,10 @@ public class RespireConnectionTests
 
         using var response = await send.WaitAsync(deadline.Token);
         await Assert.That(response.AsInteger()).IsEqualTo(1);
-        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(2);
-        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(2);
+        var replyPublications = connection.InspectForTests().ReplyPublications;
+        var receivedReplyCount = connection.InspectForTests().ReceivedReplyCount;
+        await Assert.That(replyPublications).IsEqualTo(2);
+        await Assert.That(receivedReplyCount).IsEqualTo(2);
     }
 
     [Test]
@@ -332,8 +339,10 @@ public class RespireConnectionTests
         // The loop now waits for the payload read straight into the bulk. The integer reply drained
         // before it must already be visible to the idle-read watchdog.
         await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailPayloadLength - TailPrefixLength);
-        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(1);
-        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
+        var receivedReplyCount = connection.InspectForTests().ReceivedReplyCount;
+        var replyPublications = connection.InspectForTests().ReplyPublications;
+        await Assert.That(receivedReplyCount).IsEqualTo(1);
+        await Assert.That(replyPublications).IsEqualTo(1);
 
         using var integerResponse = await integer.WaitAsync(deadline.Token);
         await Assert.That(integerResponse.AsInteger()).IsEqualTo(1);
@@ -344,8 +353,10 @@ public class RespireConnectionTests
 
         using var bulkResponse = await bulk.WaitAsync(deadline.Token);
         await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
-        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(2);
-        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(2);
+        var finalReceivedReplyCount = connection.InspectForTests().ReceivedReplyCount;
+        var finalReplyPublications = connection.InspectForTests().ReplyPublications;
+        await Assert.That(finalReceivedReplyCount).IsEqualTo(2);
+        await Assert.That(finalReplyPublications).IsEqualTo(2);
     }
 
     [Test]
@@ -362,7 +373,7 @@ public class RespireConnectionTests
                 ReceiveBufferSize = TailReceiveBufferSize,
                 ResponseTimeout = TimeSpan.FromDays(1),
                 // A slow synchronous handler must not leave the reply drained before it unpublished.
-                PushHandler = (in RespValue _) => observed.TrySetResult(connection!.ReceivedReplyCountForTests),
+                PushHandler = (in RespValue _) => observed.TrySetResult(connection!.InspectForTests().ReceivedReplyCount),
                 TestingStreamFactory = (_, _, _) => ValueTask.FromResult<Stream>(stream),
             });
         connection = connected;

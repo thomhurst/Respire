@@ -5,7 +5,6 @@ using BenchmarkDotNet.Reports;
 using BenchmarkDotNet.Running;
 using DotNet.Testcontainers.Containers;
 using StackExchange.Redis;
-using Testcontainers.Redis;
 
 namespace Respire.Benchmarks;
 
@@ -19,11 +18,6 @@ public class RedisThroughputBenchmarks
 {
     private const string SetGetCategory = "SetGet";
     private const string IncrCategory = "Incr";
-
-    // The local fallback runs the Redis image the benchmark workflows pin, with persistence off,
-    // so no snapshot fork runs during a measurement.
-    private const string RedisImage =
-        "mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030";
 
     private IContainer? _redisContainer;
     private RespireClient _kevaClient = null!;
@@ -158,9 +152,8 @@ public class RedisThroughputBenchmarks
 
         if (string.IsNullOrEmpty(host))
         {
-            _redisContainer = new RedisBuilder(RedisImage)
-                .WithCommand("redis-server", "--save", "", "--appendonly", "no")
-                .Build();
+            // The local fallback runs the pinned workflow image with persistence off.
+            _redisContainer = BenchmarkRedisServer.Build();
             await _redisContainer.StartAsync();
             host = "127.0.0.1";
             port = _redisContainer.GetMappedPublicPort(6379);
