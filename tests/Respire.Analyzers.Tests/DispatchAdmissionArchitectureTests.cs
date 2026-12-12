@@ -37,6 +37,7 @@ public class DispatchAdmissionArchitectureTests
     [Arguments("delegate")]
     [Arguments("overload")]
     [Arguments("qualified-publication")]
+    [Arguments("unchecked-publication")]
     [Arguments("property")]
     [Arguments("property-publication")]
     public async Task NativeAdmissionGuardDetectsBypasses(string failure)
@@ -56,6 +57,8 @@ public class DispatchAdmissionArchitectureTests
                 "class RespireConnection { void Bypass() { Action sender = TryEnqueueDirect; }", StringComparison.Ordinal),
             "qualified-publication" => NativeControl.Replace("class RespireConnection {",
                 "class RespireConnection { void Bypass() { this._inflight.TryEnqueue(null, 0); }", StringComparison.Ordinal),
+            "unchecked-publication" => NativeControl.Replace("class RespireConnection {",
+                "class RespireConnection { void Bypass() { _inflight.Enqueue(null, 0); }", StringComparison.Ordinal),
             "property" => NativeControl.Replace("class RespireConnection {",
                 "class RespireConnection { bool Bypass => TryEnqueueDirect();", StringComparison.Ordinal),
             "property-publication" => NativeControl.Replace("class RespireConnection {",
@@ -126,7 +129,7 @@ public class DispatchAdmissionArchitectureTests
         var errors = new List<string>();
         var publications = owners.SelectMany(owner => owner.DescendantNodes().OfType<InvocationExpressionSyntax>()).Where(invocation =>
             invocation.Expression is MemberAccessExpressionSyntax access && IsInflightReceiver(access.Expression)
-            && access.Name.Identifier.ValueText is "TryEnqueue" or "TryEnqueueDiscard").ToArray();
+            && access.Name.Identifier.ValueText is "TryEnqueue" or "TryEnqueueDiscard" or "Enqueue" or "EnqueueDiscard").ToArray();
         var publishers = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var publication in publications)
@@ -171,7 +174,7 @@ public class DispatchAdmissionArchitectureTests
                 var calls = method.DescendantNodes().OfType<InvocationExpressionSyntax>().ToArray();
                 var guard = calls.Where(call => InvokedName(call) == "ValidateDispatchAdmission")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
-                var dispatch = calls.Where(call => InvokedName(call) is "Write" or "TryEnqueue" or "TryEnqueueDiscard"
+                var dispatch = calls.Where(call => InvokedName(call) is "Write" or "TryEnqueue" or "TryEnqueueDiscard" or "Enqueue" or "EnqueueDiscard"
                     or "TryEnqueueDirect" or "TryEnqueueGathered" or "AppendStreamingPreludeAsync" or "AppendStreamingStart" or "AppendStreamingEnd")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
 
