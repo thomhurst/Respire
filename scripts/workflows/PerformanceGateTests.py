@@ -389,6 +389,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.assess.outputs.matrix", jobs["repeat"]["strategy"]["matrix"])
         self.assertEqual(set(jobs["verdict"]["needs"]), {"plan", "compare", "assess", "repeat"})
 
+    def test_both_passes_keep_two_launches_for_the_interval_gate(self):
+        for name in ("compare", "repeat"):
+            with self.subTest(job=name):
+                self.assertEqual(self.workflow["jobs"][name]["with"]["interval-gate"], "true")
+
     def test_artifact_downloads_match_the_matrix_prefixes(self):
         jobs = self.workflow["jobs"]
         patterns = {name: [step["with"]["pattern"] for step in jobs[name]["steps"]

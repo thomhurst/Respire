@@ -36,7 +36,7 @@ Keep benchmark builds cheap:
 
 - A benchmark workflow that installs .NET sets `RunAnalyzers: 'false'` in its top-level `env`; `scripts/workflows/BenchmarkWorkflowPolicy.py` enforces this. Analyzers do not change the measured assemblies, and the environment variable also reaches BenchmarkDotNet's build of its generated project.
 - `Directory.Build.targets` keeps that generated-project build on the normal `bin/obj` outputs. Build the benchmark project once per source (or let the first `dotnet run` build it), and do not pass build properties to only some phases: a property that differs from the first build makes every phase recompile the product.
-- Measure `Medium` with `--launchCount 1` unless the workflow fails on confidence intervals (an improvement or acceptance gate) or reads per-launch data (`LaunchIndex`, per-process counters). One launch keeps the 15 measured iterations at half the cost; a gate on intervals keeps two. `benchmark-compare.yml` chooses this from `improvement-methods`.
+- Measure `Medium` with `--launchCount 1` unless the workflow fails on confidence intervals (an improvement or acceptance gate) or reads per-launch data (`LaunchIndex`, per-process counters). One launch keeps the 15 measured iterations at half the cost; a gate on intervals keeps two. `benchmark-compare.yml` keeps two launches when a caller sets `improvement-methods` or `interval-gate`.
 
 ## Running benchmarks
 

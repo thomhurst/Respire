@@ -67,6 +67,7 @@ jobs:
       retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
       job: ${{ matrix.job }}
+      interval-gate: true
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
   assess:
@@ -123,8 +124,8 @@ jobs:
       retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
       job: ${{ matrix.job }}
+      interval-gate: true
       artifact-prefix: ${{ matrix.artifact_prefix }}
-
 
   verdict:
     name: Performance gate
