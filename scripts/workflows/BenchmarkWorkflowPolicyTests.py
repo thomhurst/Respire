@@ -17,6 +17,22 @@ concurrency: {group: fixed}
             self.assertEqual(len(errors), 1)
             self.assertIn("benchmark-new.yaml: concurrency:", errors[0])
 
+    def test_service_container_is_rejected(self):
+        errors = check_workflow("""
+jobs:
+  compare:
+    services:
+      redis: {image: redis, ports: ['6379:6379']}
+""")
+        self.assertEqual(len(errors), 1)
+        self.assertIn("jobs.compare.services:", errors[0])
+
+    def test_job_without_services_passes_service_check(self):
+        self.assertEqual(check_workflow("""
+jobs:
+  compare: {runs-on: ubuntu-latest}
+"""), [])
+
     def test_unscoped_workflow_group_is_rejected(self):
         errors = check_workflow("""
 on: {pull_request: {types: [labeled]}}

@@ -5,7 +5,6 @@ using BenchmarkDotNet.Diagnosers;
 using DotNet.Testcontainers.Containers;
 using Microsoft.Diagnostics.NETCore.Client;
 using Microsoft.Diagnostics.Tracing.Parsers;
-using Testcontainers.Redis;
 
 namespace Respire.Benchmarks;
 
@@ -48,7 +47,7 @@ public class ClientCacheWriteBenchmarks
 
             if (string.IsNullOrEmpty(host))
             {
-                _container = new RedisBuilder("redis:8.10").Build();
+                _container = BenchmarkRedisServer.Build();
                 await _container.StartAsync();
                 host = _container.Hostname;
                 port = _container.GetMappedPublicPort(6379);

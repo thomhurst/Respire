@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using DotNet.Testcontainers.Containers;
-using Testcontainers.Redis;
 
 namespace Respire.Benchmarks;
 
@@ -29,7 +28,7 @@ public class ConnectionContentionBenchmarks
 
         if (string.IsNullOrEmpty(host))
         {
-            _container = new RedisBuilder("redis:8.10").Build();
+            _container = BenchmarkRedisServer.Build();
             await _container.StartAsync();
             host = _container.Hostname;
             port = _container.GetMappedPublicPort(6379);

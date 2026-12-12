@@ -6,7 +6,7 @@ replica=${2:-6381}
 for port in "$primary" "$replica"; do
   cat > "/tmp/respire-cluster-$port.conf" <<CONF
 port $port
-bind 0.0.0.0
+bind 127.0.0.1
 protected-mode no
 cluster-enabled yes
 cluster-bus-port-protected-mode no

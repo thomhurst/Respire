@@ -3,7 +3,6 @@ using DotNet.Testcontainers.Containers;
 using Respire.Commands;
 using Respire.Networking;
 using Respire.Protocol;
-using Testcontainers.Redis;
 
 namespace Respire.Benchmarks;
 
@@ -104,7 +103,7 @@ public class RespFramingPublicBenchmarks
 
         if (string.IsNullOrEmpty(host))
         {
-            _container = new RedisBuilder("redis:8.10").Build();
+            _container = BenchmarkRedisServer.Build();
             await _container.StartAsync();
             host = _container.Hostname;
             port = _container.GetMappedPublicPort(6379);

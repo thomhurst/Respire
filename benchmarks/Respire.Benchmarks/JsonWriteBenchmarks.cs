@@ -10,7 +10,7 @@ namespace Respire.Benchmarks;
 [MemoryDiagnoser]
 public partial class JsonWriteBenchmarks
 {
-    private readonly RedisContainer _redis = new RedisBuilder("redis:8.10").Build();
+    private readonly RedisContainer _redis = BenchmarkRedisServer.Build();
     private RespireClient _client = null!;
     private RespireJsonClient _json = null!;
     private IRespireJsonCommands _commands = null!;
