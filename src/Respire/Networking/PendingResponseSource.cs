@@ -235,17 +235,41 @@ internal abstract partial class PendingResponse
 
     protected void ReleaseCallerRef()
     {
-        // Dispose waits for a running callback, so it no longer reads the connection.
-        _cancellationRegistration.Dispose();
-        _cancellationRegistration = default;
-        _cancellationConnection = null;
+        // Non-cancellable tokens never register, so most commands have nothing to clean up.
+        if (_cancellationConnection is not null || _cancellationRegistration != default)
+        {
+            // Dispose waits for a running callback, so it no longer reads the connection.
+            _cancellationRegistration.Dispose();
+            _cancellationRegistration = default;
+            _cancellationConnection = null;
+        }
+
         ReleaseRef();
     }
 
     protected void CompleteCallerInspection(ErrorObservation.FinalOwner observation, Exception? failure, bool observeErrors)
     {
+        // Read attribution before the release: the final release returns this source to its
+        // pool, where another command can rent it and overwrite these fields.
         var errorAttempts = ErrorAttempts;
         var endpoint = ErrorEndpoint;
+
+        // A successful command without an observation lease has nothing to publish unless
+        // the release itself fails.
+        if (failure is null && observation.IsEmpty)
+        {
+            try
+            {
+                ReleaseCallerRef();
+            }
+            catch (Exception error)
+            {
+                ErrorObservation.FinishFinal(observation, error, observeErrors, errorAttempts, endpoint);
+                throw;
+            }
+
+            return;
+        }
 
         try
         {
@@ -776,6 +800,8 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
 
             if (_transferOwnership)
             {
+                // The caller owns the payload now; drop the pooled reference without disposing it.
+                _response = default;
                 _hasResponse = false;
             }
 
@@ -814,25 +840,31 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
 
     protected override void ResetAndReturn() => Pool.Return(this);
 
+    // Runs after consumption and again on pool reset; write only fields that still hold state.
     private void ClearResponse()
     {
-        try
+        if (_converter is not null)
         {
-            DisposeResponse(ref _response, ref _hasResponse);
-        }
-        finally
-        {
-            _response = default;
             _state = default!;
             _converter = null;
-            _hasResponse = false;
-            _transferOwnership = false;
-            _observation = default;
-            _observeErrors = false;
-            _duration = default;
-            // The receive loop still needs the operation when a canceled caller finishes first.
-            // Clear it only after both references are released and the source returns to its pool.
         }
+
+        if (!_observation.IsEmpty)
+        {
+            _observation = default;
+        }
+
+        if (_duration.IsActive)
+        {
+            _duration = default;
+        }
+
+        _transferOwnership = false;
+        _observeErrors = false;
+        // DisposeResponse drops ownership before disposal can throw, so it runs last.
+        DisposeResponse(ref _response, ref _hasResponse);
+        // The receive loop still needs the operation when a canceled caller finishes first.
+        // Clear it only after both references are released and the source returns to its pool.
     }
 
     private readonly struct PoolPolicy : IPooledObjectPolicy<ConvertedPendingResponseSource<TState, TResult>>
@@ -1000,23 +1032,29 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
 
     protected override void ResetAndReturn() => Pool.Return(this);
 
+    // Runs after consumption and again on pool reset; write only fields that still hold state.
     private void Clear()
     {
-        try
+        if (_hasDirectResult)
         {
-            DisposeResponse(ref _response, ref _hasResponse);
-        }
-        finally
-        {
-            _response = default;
             _directResult = null;
-            _hasResponse = false;
             _hasDirectResult = false;
-            _observeErrors = false;
-            _observation = default;
-            _duration = default;
-            // Keep the operation until the receive reference releases a canceled reply.
         }
+
+        if (!_observation.IsEmpty)
+        {
+            _observation = default;
+        }
+
+        if (_duration.IsActive)
+        {
+            _duration = default;
+        }
+
+        _observeErrors = false;
+        // DisposeResponse drops ownership before disposal can throw, so it runs last.
+        DisposeResponse(ref _response, ref _hasResponse);
+        // Keep the operation until the receive reference releases a canceled reply.
     }
 
     private readonly struct PoolPolicy : IPooledObjectPolicy<StringPendingResponseSource>

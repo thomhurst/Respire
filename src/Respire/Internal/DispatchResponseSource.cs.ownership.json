@@ -39,16 +39,30 @@
     {
       "Name": "facet-preflight-final",
       "Role": "final",
-      "Member": "Respire.Internal.DispatchResponseSource`1.Fail(Exception):void",
-      "Owner": "Respire.Internal.DispatchResponseSource`1.Fail(Exception):void",
+      "Member": "Respire.Internal.DispatchObservationOwner.Fail(Exception):void",
+      "Owner": "Respire.Internal.DispatchObservationOwner.Fail(Exception):void",
       "Contract": "Span-capable facet ownership starts before preflight. Synchronous preflight failure finishes after unwinding; attachment retains ownership through final response inspection and cleanup."
     },
     {
       "Name": "dispatch-internal-completion",
       "Role": "internal",
-      "Member": "Respire.Internal.DispatchResponseSource`1.CompleteInternal():void",
+      "Member": "Respire.Internal.DispatchObservationOwner.CompleteInternal():void",
       "Owner": null,
       "Contract": "Return the failure-only owner after internal borrowers and cleanup finish, without publishing a caller-facing failure."
+    },
+    {
+      "Name": "void-dispatch-owner-start",
+      "Role": "helper",
+      "Member": "Respire.Internal.VoidDispatchResponseSource.Run`1(TState,Func<TState,RespireTelemetry.ErrorObservation,ValueTask>):ValueTask",
+      "Owner": "Respire.Internal.VoidDispatchResponseSource.IValueTaskSource.GetResult(short):void",
+      "Contract": "Establish the void response owner before invoking dispatch preflight. Synchronous failures and synchronously completed responses finish the same owner before Run returns; pending operations transfer final inspection to GetResult."
+    },
+    {
+      "Name": "void-dispatch-final-inspection",
+      "Role": "final",
+      "Member": "Respire.Internal.VoidDispatchResponseSource.IValueTaskSource.GetResult(short):void",
+      "Owner": "Respire.Internal.VoidDispatchResponseSource.IValueTaskSource.GetResult(short):void",
+      "Contract": "Retain the logical dispatch owner through underlying native inspection and cleanup. Preserve the underlying ValueTask status, continuation flags and original exception."
     }
   ],
   "NonRoutes": []

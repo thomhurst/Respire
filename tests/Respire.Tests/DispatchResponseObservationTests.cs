@@ -398,8 +398,10 @@ public class DispatchResponseObservationTests
             finally { released.Set(); }
 
             var response = await dispatch;
+            // The dispatch owner wraps a pending reply. When the retried reply has already
+            // completed, Attach consumes it, so the owner publishes the failure before Run returns.
             var source = typeof(ValueTask<T>).GetField("_obj", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(response);
-            await Assert.That(source is DispatchResponseSource<T>).IsTrue();
+            await Assert.That(source is DispatchResponseSource<T> || response.IsCompleted).IsTrue();
             Exception? actual = null;
 
             try
@@ -522,13 +524,46 @@ public class DispatchResponseObservationTests
     {
         var native = new CountedResponseSource();
         var response = DispatchResponseSource<int>.Run(native, static (source, _) => new(source, 0));
+        // Attach probes once for a synchronous success; a pending reply stays wrapped.
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        native.StatusCalls = 0;
         await Assert.That(response.IsCompleted).IsFalse();
-        await Assert.That(native.StatusCalls).IsEqualTo(2);
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
         native.StatusCalls = 0;
         native.Status = ValueTaskSourceStatus.Succeeded;
         await Assert.That(response.IsCompletedSuccessfully).IsTrue();
-        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        await Assert.That(native.StatusCalls).IsEqualTo(2);
         await Assert.That(await response).IsEqualTo(42);
+    }
+
+    [Test]
+    public async Task VoidRunWrapsTheNativeResponseInOneSource()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var native = new CountedResponseSource();
+        var response = DispatchResponseSource.Run(native, static (source, _) => new ValueTask(source, 0));
+        var outer = typeof(ValueTask).GetField("_obj", flags)!.GetValue(response);
+        await Assert.That(outer is VoidDispatchResponseSource).IsTrue();
+        var inner = (ValueTask)typeof(VoidDispatchResponseSource).GetField("_response", flags)!.GetValue(outer)!;
+        await Assert.That(ReferenceEquals(typeof(ValueTask).GetField("_obj", flags)!.GetValue(inner), native)).IsTrue();
+        native.StatusCalls = 0;
+        await Assert.That(response.IsCompleted).IsFalse();
+        await Assert.That(native.StatusCalls).IsEqualTo(1);
+        native.Status = ValueTaskSourceStatus.Succeeded;
+        await Assert.That(response.IsCompletedSuccessfully).IsTrue();
+        await response;
+    }
+
+    [Test]
+    public async Task SynchronousSuccessReturnsTheNativeResponse()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var typed = DispatchResponseSource<int>.Run(7, static (value, _) => new ValueTask<int>(value));
+        await Assert.That(typeof(ValueTask<int>).GetField("_obj", flags)!.GetValue(typed)).IsNull();
+        await Assert.That(await typed).IsEqualTo(7);
+        var untyped = DispatchResponseSource.Run(0, static (_, _) => ValueTask.CompletedTask);
+        await Assert.That(typeof(ValueTask).GetField("_obj", flags)!.GetValue(untyped)).IsNull();
+        await untyped;
     }
 
     [Test]
@@ -650,11 +685,17 @@ public class DispatchResponseObservationTests
         // coverage collector or background work left by the suite. Own the process
         // as well as the region; never retry or ignore a lost region in this child.
         var pending = new ValueTask<BurstResult>[10000];
+        var replies = new BurstReply[pending.Length];
+
+        for (var index = 0; index < replies.Length; index++)
+        {
+            replies[index] = new BurstReply();
+        }
 
         for (var index = 0; index < 4; index++)
         {
-            _ = MeasureBurst(pending, false);
-            _ = MeasureBurst(pending, true);
+            _ = MeasureBurst(pending, replies, false);
+            _ = MeasureBurst(pending, replies, true);
         }
 
         var measured = AllocationMeasurement.WithoutConcurrentGc(() =>
@@ -684,7 +725,7 @@ public class DispatchResponseObservationTests
                 ExhaustBurstRegionBudget();
             }
 
-            return (MeasureBurst(pending, mode == "allocating"), MeasureBurst(pending, true));
+            return (MeasureBurst(pending, replies, mode == "allocating"), MeasureBurst(pending, replies, true));
         });
         Console.WriteLine($"Burst: {measured.Item1} bytes; positive control: {measured.Item2} bytes.");
 
@@ -704,13 +745,25 @@ public class DispatchResponseObservationTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long MeasureBurst(ValueTask<BurstResult>[] pending, bool control)
+    private static long MeasureBurst(ValueTask<BurstResult>[] pending, BurstReply[] replies, bool control)
     {
         var before = GC.GetAllocatedBytesForCurrentThread();
 
+        // Keep every reply pending until all dispatches have started, so the burst holds
+        // pending.Length live dispatch owners instead of reusing one completed owner.
         for (var index = 0; index < pending.Length; index++)
         {
-            pending[index] = DispatchResponseSource<BurstResult>.Run(42, static (value, _) => new(new BurstResult(value)));
+            pending[index] = DispatchResponseSource<BurstResult>.Run(replies[index], static (reply, _) => reply.Start());
+
+            if (pending[index].IsCompleted)
+            {
+                throw new InvalidOperationException("Dispatch completed before its reply.");
+            }
+        }
+
+        for (var index = 0; index < pending.Length; index++)
+        {
+            replies[index].Complete(42);
         }
 
         for (var index = 0; index < pending.Length; index++)
@@ -730,6 +783,27 @@ public class DispatchResponseObservationTests
     }
 
     private readonly record struct BurstResult(int Value);
+
+    // A reusable pending reply, allocated before measurement.
+    private sealed class BurstReply : IValueTaskSource<BurstResult>
+    {
+        private ManualResetValueTaskSourceCore<BurstResult> _core;
+
+        public ValueTask<BurstResult> Start()
+        {
+            _core.Reset();
+            return new(this, _core.Version);
+        }
+
+        public void Complete(int value) => _core.SetResult(new BurstResult(value));
+
+        public BurstResult GetResult(short token) => _core.GetResult(token);
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags) => _core.OnCompleted(continuation, state, token, flags);
+    }
 
     [Test]
     [NotInParallel]
@@ -831,6 +905,87 @@ public class DispatchResponseObservationTests
         await Assert.That(state.Converted).IsTrue();
         await Assert.That(capture.Items.Last().Attempts).IsEqualTo(1);
         await Assert.That(capture.Items.Last().Internal).IsFalse();
+    }
+
+    [Test]
+    [NotInParallel]
+    [Arguments("server-error")]
+    [Arguments("converter")]
+    public async Task SynchronouslyCompletedNativeFailureReachesTheDispatchOwner(string mode)
+    {
+        using var configuration = new MetricConfigurationScope();
+        using var capture = new Capture();
+        var state = new PendingState();
+        var response = DispatchResponseSource<int>.Run((State: state, Mode: mode), static (input, observation) =>
+        {
+            input.State.Observation = observation;
+            observation.Handled(new IOException("retired connection"));
+            var native = ConvertedPendingResponseSource<PendingState, int>.Rent(input.State,
+                static (PendingState state, in RespValue _) =>
+                {
+                    state.Converted = true;
+                    throw new InvalidOperationException("converter failure");
+                },
+                false, "GET", observeErrors: false);
+            // The reply is already buffered when the dispatch owner attaches to it.
+            native.TrySetResult(input.Mode == "server-error" ? RespValue.Error("ERR rejected") : RespValue.Integer(42));
+            native.ReleaseRef();
+            return native.Task;
+        });
+
+        await Assert.That(response.IsFaulted).IsTrue();
+        Exception? actual = null;
+
+        try
+        {
+            _ = await response;
+        }
+        catch (Exception error) { actual = error; }
+
+        if (mode == "server-error")
+        {
+            await Assert.That(actual is RespireServerException).IsTrue();
+            await Assert.That(state.Converted).IsFalse();
+        }
+        else
+        {
+            await Assert.That(actual is InvalidOperationException).IsTrue();
+            await Assert.That(state.Converted).IsTrue();
+        }
+
+        await Assert.That(capture.Items.ToArray()).IsEquivalentTo(new[] { (true, 0), (false, 1) });
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task SynchronouslyCompletedVoidFailureReachesTheDispatchOwner()
+    {
+        using var configuration = new MetricConfigurationScope();
+        using var capture = new Capture();
+        var native = new SucceededThenThrowingSource();
+        var response = DispatchResponseSource.Run(native, static (source, observation) =>
+        {
+            observation.Handled(new IOException("retired connection"));
+            return new ValueTask(source, 0);
+        });
+
+        await Assert.That(response.IsFaulted).IsTrue();
+        await Assert.That(async () => await response).Throws<InvalidOperationException>();
+        await Assert.That(capture.Items.ToArray()).IsEquivalentTo(new[] { (true, 0), (false, 1) });
+    }
+
+    [Test]
+    public async Task TransferredResponseIsNotRetainedByThePooledSource()
+    {
+        var native = ConvertedPendingResponseSource<int, RespValue>.Rent(0,
+            static (int _, in RespValue response) => response, true, "GET");
+        native.TrySetResult(RespValue.BulkString(new byte[64]));
+        using var lease = await native.Task;
+        var retained = (RespValue)typeof(ConvertedPendingResponseSource<int, RespValue>)
+            .GetField("_response", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(native)!;
+        await Assert.That(lease.Type).IsEqualTo(RespireDataType.BulkString);
+        await Assert.That(retained.Type).IsEqualTo(default(RespValue).Type);
+        native.ReleaseRef();
     }
 
     [Test]
@@ -1054,13 +1209,17 @@ public class DispatchResponseObservationTests
         internal bool Converted;
     }
 
-    private sealed class CountedResponseSource : IValueTaskSource<int>
+    private sealed class CountedResponseSource : IValueTaskSource<int>, IValueTaskSource
     {
         internal ValueTaskSourceStatus Status;
         internal int StatusCalls;
         internal bool CompleteAfterFirstQuery;
 
         public int GetResult(short token) => 42;
+
+        void IValueTaskSource.GetResult(short token)
+        {
+        }
 
         public ValueTaskSourceStatus GetStatus(short token)
         {
@@ -1074,6 +1233,16 @@ public class DispatchResponseObservationTests
 
             return status;
         }
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags) => throw new InvalidOperationException("Unexpected continuation registration.");
+    }
+
+    private sealed class SucceededThenThrowingSource : IValueTaskSource
+    {
+        public void GetResult(short token) => throw new InvalidOperationException("late failure");
+
+        public ValueTaskSourceStatus GetStatus(short token) => ValueTaskSourceStatus.Succeeded;
 
         public void OnCompleted(Action<object?> continuation, object? state, short token,
             ValueTaskSourceOnCompletedFlags flags) => throw new InvalidOperationException("Unexpected continuation registration.");
