@@ -257,6 +257,7 @@ jobs:
           bind 127.0.0.1
           protected-mode no
           cluster-enabled yes
+          cluster-bus-port-protected-mode no
           cluster-config-file /tmp/retry-cluster-nodes.conf
           cluster-announce-ip 127.0.0.1
           cluster-announce-port 6380

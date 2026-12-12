@@ -16,7 +16,7 @@ redis-server --port 19580 --bind 0.0.0.0 --protected-mode no --save '' --appendo
 redis-server --port 19581 --bind 0.0.0.0 --protected-mode no --save '' --appendonly no \
   --replicaof 127.0.0.1 19580 --daemonize yes
 redis-server --port 19583 --bind 0.0.0.0 --protected-mode no --save '' --appendonly no \
-  --cluster-enabled yes --cluster-config-file /tmp/benchmark-cluster.conf \
+  --cluster-enabled yes --cluster-bus-port-protected-mode no --cluster-config-file /tmp/benchmark-cluster.conf \
   --cluster-announce-ip 127.0.0.1 --cluster-announce-port 19583 --daemonize yes
 
 # A single owner of every slot exercises Cluster routing without redirects or failover noise.
