@@ -35,7 +35,7 @@ internal sealed class BoundedResponseArrayPool<T> : ArrayPool<T>
         for (var index = 0; index < _buckets.Length; index++)
         {
             var length = 16 << index;
-            // Reuse the existing bounded striped CAS stack. Small buckets have
+            // Reuse the bounded processor-striped stack. Small buckets have
             // 256 slots in total; medium buckets have 16; large buckets have one.
             var capacity = LargeBucketCapacity;
 
