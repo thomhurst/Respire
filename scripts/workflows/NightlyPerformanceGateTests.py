@@ -53,8 +53,16 @@ class RevisionSelectionTests(unittest.TestCase):
                 run(2, PREVIOUS, "2026-12-11T09:00:00Z", event="workflow_dispatch")]
         self.assertEqual(previous_head(runs, 3), PREVIOUS)
 
-    def test_run_id_comparison_ignores_type(self):
+    def test_the_current_run_number_is_excluded_whatever_its_type(self):
         self.assertIsNone(previous_head([run(7, PREVIOUS, "2026-12-11T01:30:00Z")], "7"))
+
+    def test_a_rerun_of_an_older_run_ignores_newer_runs(self):
+        runs = [run(1, OLDER, "2026-12-10T01:30:00Z"), run(3, HEAD, "2026-12-12T01:30:00Z")]
+        self.assertEqual(select_revisions(runs, 2, PREVIOUS)[0], OLDER)
+
+    def test_runs_without_a_run_number_are_ignored(self):
+        broken = dict(run(2, PREVIOUS, "2026-12-11T01:30:00Z"), run_number=None)
+        self.assertEqual(previous_head([run(1, OLDER, "2026-12-10T01:30:00Z"), broken], 3), OLDER)
 
     def test_unchanged_main_is_skipped(self):
         control, reason = select_revisions([run(1, HEAD, "2026-12-11T01:30:00Z")], 2, HEAD)
@@ -106,14 +114,16 @@ class PlanTests(unittest.TestCase):
         subprocess.run(["git", "commit", "-q", "-m", path], check=True)
         return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
-    def plan(self, runs, head, control=""):
-        (self.root / "runs.json").write_text(json.dumps({"workflow_runs": runs}))
-        outputs = self.root / "outputs"
+    def plan(self, runs, head, control="", wrap=True):
+        (self.root / "runs.json").write_text(json.dumps({"workflow_runs": runs} if wrap else runs))
+        outputs, summary = self.root / "outputs", self.root / "summary"
         outputs.write_text("")
-        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": ""}):
-            code = NightlyPerformanceGate.main(["--runs", "runs.json", "--run-id", "99", "--head", head,
+        summary.write_text("")
+        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(summary)}):
+            code = NightlyPerformanceGate.main(["--runs", "runs.json", "--run-number", "99", "--head", head,
                                                 "--control", control])
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+        self.summary = summary.read_text()
         return code, values
 
     def test_changed_paths_between_heads_select_classes(self):
@@ -129,6 +139,15 @@ class PlanTests(unittest.TestCase):
         self.assertIn(entry["name"], selected)
         self.assertEqual(values["count"], str(len(selected)))
         self.assertEqual(json.loads(values["matrix"]), matrix(catalog, selected))
+        self.assertTrue(self.summary.startswith("## Nightly performance gate plan\n\nComparing"))
+        self.assertNotIn("## Performance gate plan", self.summary)
+        self.assertIn(entry["name"], self.summary)
+
+    def test_a_plain_list_of_runs_is_read(self):
+        previous = self.commit("README.md", "one\n")
+        head = self.commit("docs.md", "two\n")
+        code, values = self.plan([run(1, previous, "2026-12-11T01:30:00Z")], head, wrap=False)
+        self.assertEqual((code, values["control"]), (0, previous))
 
     def test_unchanged_main_plans_nothing(self):
         head = self.commit("README.md", "one\n")
@@ -137,12 +156,30 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((values["count"], values["control"]), ("0", ""))
         self.assertEqual(json.loads(values["matrix"]), {"include": []})
 
-    def test_control_that_is_not_an_ancestor_fails(self):
+    def diverge(self):
         base = self.commit("README.md", "one\n")
         other = self.commit("docs.md", "two\n")
         subprocess.run(["git", "reset", "-q", "--hard", base], check=True)
         head = self.commit("notes.md", "three\n")
-        code, _ = self.plan([run(1, other, "2026-12-11T01:30:00Z")], head)
+        return base, other, head
+
+    def test_a_previous_head_that_is_not_an_ancestor_measures_from_the_merge_base(self):
+        base, other, head = self.diverge()
+        code, values = self.plan([run(1, other, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 0)
+        self.assertEqual((values["control"], values["candidate"]), (base, head))
+        self.assertIn("merge base", self.summary)
+
+    def test_a_previous_head_ahead_of_main_plans_nothing(self):
+        head = self.commit("README.md", "one\n")
+        ahead = self.commit("docs.md", "two\n")
+        subprocess.run(["git", "reset", "-q", "--hard", head], check=True)
+        code, values = self.plan([run(1, ahead, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual((code, values["count"], values["control"]), (0, "0", ""))
+
+    def test_an_override_that_is_not_an_ancestor_fails(self):
+        _, other, head = self.diverge()
+        code, _ = self.plan([], head, control=other)
         self.assertEqual(code, 1)
 
     def test_invalid_override_fails(self):

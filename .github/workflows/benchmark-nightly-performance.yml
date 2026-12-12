@@ -3,6 +3,9 @@ name: Nightly performance gate
 # Measures the current main head against the head of the last successful nightly run, with the
 # benchmark classes that the pull request performance gate selects for the changed paths. This
 # covers pull requests merged without the run-performance-benchmarks label.
+# The run fails on a measurement or infrastructure failure, not on a slower candidate: it does not
+# yet run the pull request gate's confirmed-regression assessment, so read the per-class
+# comparison summaries for regressions.
 # scripts/workflows/NightlyPerformanceGate.py chooses the two heads and plans the matrix.
 on:
   schedule:
@@ -50,12 +53,12 @@ jobs:
       - name: Plan the comparison matrix
         id: plan
         env:
-          RUN_ID: ${{ github.run_id }}
+          RUN_NUMBER: ${{ github.run_number }}
           HEAD_SHA: ${{ github.sha }}
           CONTROL_SHA: ${{ inputs.control-sha }}
         run: >-
           python3 scripts/workflows/NightlyPerformanceGate.py
-          --runs nightly-runs.json --run-id "$RUN_ID" --head "$HEAD_SHA" --control "$CONTROL_SHA"
+          --runs nightly-runs.json --run-number "$RUN_NUMBER" --head "$HEAD_SHA" --control "$CONTROL_SHA"
 
   compare:
     name: ${{ matrix.name }}

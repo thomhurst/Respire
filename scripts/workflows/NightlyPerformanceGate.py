@@ -1,10 +1,18 @@
 """Choose the two `main` heads that the nightly performance gate compares.
 
 The nightly run measures the current `main` head against the head that the last successful
-nightly run saw. A run succeeds when every comparison passes or when it has nothing to measure,
-so a failed or cancelled run leaves the previous head in place: the next night measures the
-failed range again. A manual run can name the control commit instead, for example to move past
-a known regression.
+nightly run before it saw. A run succeeds when every comparison job passes or when it has nothing
+to measure, so a failed or cancelled run leaves the previous head in place: the next night
+measures the failed range again. A comparison job fails on a measurement or infrastructure
+problem, not on a slower candidate: until the nightly run adopts the pull request gate's
+confirmed-regression assessment, a measured regression passes, the control moves past it, and it
+is visible only in the per-class comparison summaries. A manual run can name the control commit
+instead, for example to measure a range again.
+
+Only runs with a lower run number count as earlier, so a rerun of an older run measures the same
+range it measured the first time. When the previous head is not an ancestor of the current head,
+for example after a force-push to `main`, the run warns and measures from their merge base, so it
+does not fail every night until someone picks a new control.
 
 The run is skipped, with a passing verdict, when `main` has not moved since that head, and when
 no successful run exists yet: the first run only records its head for the next night.
@@ -27,23 +35,32 @@ import PerformanceGate
 
 SHA = re.compile(r"[0-9a-f]{40}")
 EVENTS = ("schedule", "workflow_dispatch")
+# Matches per_page in the workflow's runs API request.
+PAGE_SIZE = 50
 
 
-def previous_head(runs, current_run_id, branch="main"):
-    """Return the head SHA of the newest successful nightly run before this one, or None."""
+def run_number(run):
+    try:
+        return int(run.get("run_number"))
+    except (TypeError, ValueError):
+        return None
+
+
+def previous_head(runs, current_run_number, branch="main"):
+    """Return the head SHA of the newest successful nightly run numbered before this one, or None."""
+    current = int(current_run_number)
     eligible = [run for run in runs
-                if str(run.get("id")) != str(current_run_id)
+                if run_number(run) is not None and run_number(run) < current
                 and run.get("conclusion") == "success"
                 and run.get("head_branch") == branch
                 and run.get("event") in EVENTS
                 and SHA.fullmatch(str(run.get("head_sha", "")))]
     if not eligible:
         return None
-    newest = max(eligible, key=lambda run: (run.get("created_at", ""), run.get("run_number", 0)))
-    return newest["head_sha"]
+    return max(eligible, key=run_number)["head_sha"]
 
 
-def select_revisions(runs, current_run_id, head, override=""):
+def select_revisions(runs, current_run_number, head, override=""):
     """Return (control, reason). A None control means the run measures nothing."""
     if not SHA.fullmatch(head):
         raise ValueError(f"The candidate must be a full commit SHA, not {head!r}.")
@@ -53,9 +70,10 @@ def select_revisions(runs, current_run_id, head, override=""):
         if override == head:
             return None, f"The requested control is the current head `{head}`, so there is nothing to compare."
         return override, f"Comparing `{head}` with the requested control `{override}`."
-    control = previous_head(runs, current_run_id)
+    control = previous_head(runs, current_run_number)
     if control is None:
-        return None, f"No earlier nightly run succeeded, so this run records `{head}` for the next one."
+        return None, (f"No earlier successful nightly run is among the newest {PAGE_SIZE} successful runs, "
+                      f"so this run records `{head}` for the next one.")
     if control == head:
         return None, f"`main` has not moved since the last nightly run measured `{head}`."
     return control, f"Comparing `{head}` with `{control}`, the head of the last successful nightly run."
@@ -87,11 +105,27 @@ def plan(arguments):
         return 1
     runs = json.loads(Path(arguments.runs).read_text(encoding="utf-8"))
     runs = runs.get("workflow_runs", []) if isinstance(runs, dict) else runs
+    override = arguments.control.strip()
     try:
-        control, reason = select_revisions(runs, arguments.run_id, arguments.head, arguments.control.strip())
+        control, reason = select_revisions(runs, arguments.run_number, arguments.head, override)
     except ValueError as error:
         print(f"::error::{error}")
         return 1
+    if control is not None and git("merge-base", "--is-ancestor", control, arguments.head, check=False).returncode != 0:
+        if override:
+            print(f"::error::Control `{control}` is not an ancestor of `{arguments.head}`. "
+                  "Choose a control-sha that is on main.")
+            return 1
+        base = git("merge-base", control, arguments.head, check=False).stdout.strip()
+        if not SHA.fullmatch(base):
+            print(f"::error::The last measured head `{control}` shares no history with `{arguments.head}`. "
+                  "Run the workflow manually with a control-sha on main to choose a new control.")
+            return 1
+        print(f"::warning::The last measured head `{control}` is not an ancestor of `{arguments.head}`, "
+              f"so this run measures from their merge base `{base}`.")
+        reason += (f" That head is not an ancestor of the current head, for example after a force-push, "
+                   f"so the run measures from their merge base `{base}`.")
+        control = None if base == arguments.head else base
     heading = "## Nightly performance gate plan\n\n" + reason + "\n"
     empty = {"control": "", "candidate": arguments.head, "count": "0",
              "matrix": json.dumps({"include": []}, separators=(",", ":"))}
@@ -99,15 +133,12 @@ def plan(arguments):
         write_summary(heading)
         write_outputs(empty)
         return 0
-    if git("merge-base", "--is-ancestor", control, arguments.head, check=False).returncode != 0:
-        print(f"::error::Control `{control}` is not an ancestor of `{arguments.head}`. "
-              "Run the workflow manually with a control-sha on main to choose a new control.")
-        return 1
     changed = [line for line in git("diff", "--no-renames", "--name-only", control, arguments.head).stdout.splitlines()
                if line.strip()]
     names, reasons = PerformanceGate.select(catalog, changed)
     text = PerformanceGate.summary(names, reasons, changed, PerformanceGate.fallback_files(catalog, changed))
-    write_summary(heading + "\n" + text.removeprefix("## Performance gate plan\n\n"))
+    # Replace the pull request gate's heading, whatever its text, with this run's heading.
+    write_summary(heading + "\n" + text.partition("\n\n")[2])
     write_outputs({"control": control, "candidate": arguments.head, "count": str(len(names)),
                    "matrix": json.dumps(PerformanceGate.matrix(catalog, names), separators=(",", ":"))})
     return 0
@@ -116,7 +147,8 @@ def plan(arguments):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--runs", required=True, help="JSON from the workflow runs API for this workflow")
-    parser.add_argument("--run-id", required=True, help="this run's ID, excluded from the previous runs")
+    parser.add_argument("--run-number", required=True, type=int,
+                        help="this run's number; only runs numbered before it count as previous runs")
     parser.add_argument("--head", required=True, help="full SHA of the main head to measure")
     parser.add_argument("--control", default="", help="optional full control SHA that overrides the previous head")
     parser.add_argument("--catalog", default=str(PerformanceGate.CATALOG))
