@@ -78,6 +78,93 @@ public class LockFreeStackTests
     }
 
     [Test]
+    public async Task Pop_FromAnyHomeStripe_FindsItemInAnyOtherStripe()
+    {
+        var stack = new LockFreeStack<object>(32 * 16);
+
+        Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
+
+        for (var pushStripe = 0; pushStripe < stack.StripeCount; pushStripe++)
+        {
+            for (var popStripe = 0; popStripe < stack.StripeCount; popStripe++)
+            {
+                var item = new object();
+
+                await Assert.That(stack.TryPush(pushStripe, item)).IsTrue();
+                await Assert.That(stack.TryPop(popStripe, out var popped)).IsTrue();
+                await Assert.That(popped).IsSameReferenceAs(item);
+                await Assert.That(stack.TryPop(popStripe, out _)).IsFalse();
+            }
+        }
+    }
+
+    [Test]
+    public async Task ContendedHomeStripe_IsSkippedForAnotherStripe()
+    {
+        var stack = new LockFreeStack<object>(32 * 16);
+
+        Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
+
+        var homeItem = new object();
+        var item = new object();
+
+        await Assert.That(stack.TryPush(0, homeItem)).IsTrue();
+        await Assert.That(stack.TryEnterStripe(0)).IsTrue();
+
+        try
+        {
+            // Both calls run on this thread while it holds stripe 0, which has room and an item,
+            // so they return only if the first pass skips the held stripe instead of waiting.
+            await Assert.That(stack.TryPush(0, item)).IsTrue();
+            await Assert.That(stack.TryPop(0, out var popped)).IsTrue();
+            await Assert.That(popped).IsSameReferenceAs(item);
+        }
+        finally
+        {
+            stack.ExitStripe(0);
+        }
+
+        await Assert.That(stack.TryPop(0, out var remaining)).IsTrue();
+        await Assert.That(remaining).IsSameReferenceAs(homeItem);
+    }
+
+    [Test]
+    public async Task EveryStripeContended_WaitsInsteadOfReportingFullOrEmpty()
+    {
+        var stack = new LockFreeStack<object>(4);
+        var item = new object();
+
+        await Assert.That(stack.StripeCount).IsEqualTo(1);
+        await Assert.That(stack.TryEnterStripe(0)).IsTrue();
+
+        var push = Task.Factory.StartNew(
+            () => stack.TryPush(0, item),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        await Task.Delay(50);
+        await Assert.That(push.IsCompleted).IsFalse();
+
+        stack.ExitStripe(0);
+        await Assert.That(await push).IsTrue();
+
+        await Assert.That(stack.TryEnterStripe(0)).IsTrue();
+
+        var pop = Task.Factory.StartNew(
+            () => stack.TryPop(0, out var popped) ? popped : null,
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        await Task.Delay(50);
+        await Assert.That(pop.IsCompleted).IsFalse();
+
+        stack.ExitStripe(0);
+        await Assert.That(await pop).IsSameReferenceAs(item);
+    }
+
+    [Test]
     public async Task ConcurrentPushPop_NeverLosesOrDuplicatesItems()
     {
         const int capacity = 256;

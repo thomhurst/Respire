@@ -55,11 +55,12 @@ internal sealed class LockFreeStack<T> where T : class
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryPush(T item)
-    {
-        var start = GetStartStripe();
-        return TryPush(start, item, wait: false, out var contended)
+        => TryPush(GetStartStripe(), item);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPush(int start, T item)
+        => TryPush(start, item, wait: false, out var contended)
             || (contended && TryPush(start, item, wait: true, out _));
-    }
 
     private bool TryPush(int start, T item, bool wait, out bool contended)
     {
@@ -106,11 +107,12 @@ internal sealed class LockFreeStack<T> where T : class
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryPop([NotNullWhen(true)] out T? item)
-    {
-        var start = GetStartStripe();
-        return TryPop(start, wait: false, out item, out var contended)
+        => TryPop(GetStartStripe(), out item);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPop(int start, [NotNullWhen(true)] out T? item)
+        => TryPop(start, wait: false, out item, out var contended)
             || (contended && TryPop(start, wait: true, out item, out _));
-    }
 
     private bool TryPop(int start, bool wait, [NotNullWhen(true)] out T? item, out bool contended)
     {
@@ -194,6 +196,9 @@ internal sealed class LockFreeStack<T> where T : class
             return false;
         }
 
+        // Only the second pass waits, after every candidate stripe was contended. A holder keeps the
+        // gate for one array store, and SpinWait yields the processor between attempts, so a
+        // descheduled holder costs the waiters yields rather than a pool miss.
         var spinner = default(SpinWait);
 
         do
@@ -208,6 +213,14 @@ internal sealed class LockFreeStack<T> where T : class
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static void Exit(ref LockFreeStackStripe stripe)
         => Volatile.Write(ref stripe.Gate, 0);
+
+    /// <summary>Takes a stripe's lock as another operation would. Tests use this to force contention.</summary>
+    internal bool TryEnterStripe(int index)
+        => Enter(ref _stripes[index], wait: false);
+
+    /// <summary>Releases a stripe lock taken by <see cref="TryEnterStripe"/>.</summary>
+    internal void ExitStripe(int index)
+        => Exit(ref _stripes[index]);
 
     private static int ComputeStripeCount(int capacity)
     {
