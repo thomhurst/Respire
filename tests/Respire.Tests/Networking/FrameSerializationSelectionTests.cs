@@ -177,6 +177,25 @@ public class FrameSerializationSelectionTests
     }
 
     [Test]
+    public async Task GateAdmittedSendWithoutTheWriteGateThrowsAndPublishesNothing()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await ConnectAsync(server);
+
+        // The send fails synchronously, before any reply slot or bytes are published.
+        await Assert.That(() =>
+        {
+            _ = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame), admittedUnderWriteGate: true);
+        }).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+
+        using var reply = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(reply.AsString()).IsEqualTo("PONG");
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING"]);
+    }
+
+    [Test]
     public async Task StreamGatheredSetSerializesIntoTheActiveBufferWithoutScratch()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
@@ -227,9 +246,9 @@ public class FrameSerializationSelectionTests
     private sealed class BatchMember(ObservedCommand command) : RespireConnection.IBatchCommand
     {
         public ValueTask<RespValue> StartSend(RespireConnection connection, CancellationToken cancellationToken,
-            RespireTelemetry.ErrorObservation observation, bool deferFlush, CommandDeadline deadline)
+            RespireTelemetry.ErrorObservation observation, bool admittedUnderWriteGate, CommandDeadline deadline)
             => connection.SendAsync(command, cancellationToken, observation: observation, commandDeadline: deadline,
-                deferFlush: deferFlush);
+                admittedUnderWriteGate: admittedUnderWriteGate);
     }
 
     private static Func<bool> ObserveWriteGate(RespireConnection connection)
