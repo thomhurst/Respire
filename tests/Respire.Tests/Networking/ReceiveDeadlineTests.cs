@@ -261,7 +261,8 @@ public class ReceiveDeadlineTests
         {
             Gate = (Lock)StateType.GetField("DeadlineGate", Members)!.GetValue(_state)!;
             Send = StateType.GetMethod("MarkRepliesSent", Members)!.CreateDelegate<Action<int>>(_state);
-            Receive = StateType.GetMethod("MarkReplyReceived", Members)!.CreateDelegate<Action>(_state);
+            var receive = StateType.GetMethod("MarkRepliesReceived", Members)!.CreateDelegate<Action<int>>(_state);
+            Receive = () => receive(1);
             Restart = StateType.GetMethod("RestartDeadline", Members)!.CreateDelegate<Action>(_state);
             Claim = StateType.GetMethod("TryClaimTimeout", Members)!.CreateDelegate<Func<long, bool>>(_state);
         }

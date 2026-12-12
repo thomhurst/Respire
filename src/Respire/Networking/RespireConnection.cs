@@ -4505,11 +4505,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (RespireTelemetry.ShouldRecordPublication(in value))
         {
+            // Metric listeners run synchronously; a slow one must not leave this reply looking overdue.
+            PublishReceivedReplies();
             RespireTelemetry.RecordPublication(discardedOperation ?? source.CommandName, in value);
         }
 
         if (ReferenceEquals(source, InflightRing.DiscardSentinel))
         {
+            PublishReceivedReplies();
             RespireTelemetry.RecordDiscardedError(in value, discardedOperation, discardedErrorAttempts, new(Host, Port));
             value.Dispose();
             return;
@@ -4736,7 +4739,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     /// <summary>
     /// Publishes the replies counted since the last call to the idle-read watchdog and wakes
-    /// producers parked on capacity. The receive loop calls it before every await and when it exits.
+    /// producers parked on capacity. The receive loop calls it before every await, before synchronous
+    /// push handlers and metric listeners, and when it exits.
     /// </summary>
     private void PublishReceivedReplies()
     {
@@ -4836,6 +4840,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// <summary>Runs on the receive loop; the value is only valid during the callback.</summary>
     private void DeliverPush(in RespValue value)
     {
+        // The push handler runs synchronously; publish replies drained before it first.
+        PublishReceivedReplies();
+
         try
         {
             _pushHandler?.Invoke(in value);

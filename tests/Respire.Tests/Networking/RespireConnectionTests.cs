@@ -301,6 +301,37 @@ public class RespireConnectionTests
         await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(2);
         await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(2);
     }
+
+    [Test]
+    public async Task BufferedReplies_PublishReceivedProgressBeforePushHandler()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var stream = new ControlledStream();
+        RespireConnection? connection = null;
+        var observed = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var connected = await RespireConnection.ConnectAsync("scripted", 6379,
+            new RespireConnectionOptions
+            {
+                Protocol = RespireProtocol.Resp2,
+                ReceiveBufferSize = TailReceiveBufferSize,
+                ResponseTimeout = TimeSpan.FromDays(1),
+                // A slow synchronous handler must not leave the reply drained before it unpublished.
+                PushHandler = (in RespValue _) => observed.TrySetResult(connection!.ReceivedReplyCountForTests),
+                TestingStreamFactory = (_, _, _) => ValueTask.FromResult<Stream>(stream),
+            });
+        connection = connected;
+
+        var send = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        // The reply and a pub/sub message arrive in one read, so one drain handles both.
+        stream.Publish(":1\r\n*3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$1\r\nx\r\n"u8.ToArray());
+
+        await Assert.That(await observed.Task.WaitAsync(deadline.Token)).IsEqualTo(1);
+
+        using var response = await send.WaitAsync(deadline.Token);
+        await Assert.That(response.AsInteger()).IsEqualTo(1);
+    }
 #endif
 
     [Test]
