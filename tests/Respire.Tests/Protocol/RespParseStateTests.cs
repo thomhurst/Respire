@@ -213,4 +213,55 @@ public class RespParseStateTests
         await Assert.That(status).IsEqualTo(RespParseStatus.Done);
         await Assert.That(value.AsInteger()).IsEqualTo(99);
     }
+
+    [Test]
+    public async Task ResumedAggregate_CompletesBufferedBulkChildrenInOneCall()
+    {
+        using var parser = new RespParseState(int.MaxValue);
+        var pos = 0;
+        await Assert.That(parser.TryParse("*4\r\n$1\r\na\r\n$"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+        await Assert.That(parser.IsIdle).IsFalse();
+
+        var rest = "$2\r\nbb\r\n=7\r\ntxt:ccc\r\n$-1\r\n:9\r\n"u8.ToArray();
+        pos = 0;
+        var status = parser.TryParse(rest, ref pos, out var value, out _);
+
+        await Assert.That(status).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(pos).IsEqualTo(rest.Length - 4);
+        await Assert.That(parser.IsIdle).IsTrue();
+        await Assert.That(value.AsArray().Length).IsEqualTo(4);
+        await Assert.That(value.AsArray()[0].AsString()).IsEqualTo("a");
+        await Assert.That(value.AsArray()[1].AsString()).IsEqualTo("bb");
+        await Assert.That(value.AsArray()[2].Type).IsEqualTo(RespireDataType.VerbatimString);
+        await Assert.That(value.AsArray()[3].IsNull).IsTrue();
+        value.Dispose();
+    }
+
+    [Test]
+    public async Task ResumedAggregate_RejectsBufferedBulkWithMalformedTerminator()
+    {
+        using var parser = new RespParseState(int.MaxValue);
+        var pos = 0;
+        await Assert.That(parser.TryParse("*2\r\n:1\r\n"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+        pos = 0;
+        await Assert.That(parser.TryParse("$2\r\nbbX\n"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.InvalidData);
+    }
+
+    [Test]
+    public async Task ResumedAggregate_ParksPartialBulkUntilItsPayloadArrives()
+    {
+        using var parser = new RespParseState(int.MaxValue);
+        var pos = 0;
+        await Assert.That(parser.TryParse("*1\r\n$5\r\nab"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+        await Assert.That(pos).IsEqualTo(8);
+
+        pos = 0;
+        await Assert.That(parser.TryParse("abcd\r"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+        await Assert.That(pos).IsEqualTo(0);
+
+        await Assert.That(parser.TryParse("abcde\r\n"u8, ref pos, out var value, out _)).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(pos).IsEqualTo(7);
+        await Assert.That(value.AsArray()[0].AsString()).IsEqualTo("abcde");
+        value.Dispose();
+    }
 }

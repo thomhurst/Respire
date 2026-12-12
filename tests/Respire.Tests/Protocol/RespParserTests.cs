@@ -377,4 +377,98 @@ public class RespParserTests
         await Assert.That(pos).IsEqualTo(expectedConsumed);
         value.Dispose();
     }
+
+    [Test]
+    [Arguments("+OK\r\n", "OK")]
+    [Arguments("+PONG\r\n", "PONG")]
+    [Arguments("+QUEUED\r\n", "QUEUED")]
+    public async Task FixedSimpleStrings_ShareInternedPayloadAtTopLevelAndInAggregates(string frame, string expected)
+    {
+        var bytes = Encoding.ASCII.GetBytes(frame + "trailing\r\n");
+        var first = Parse(bytes);
+        var second = Parse(bytes);
+        var cursor = 0;
+        var scalarStatus = RespParser.TryParseScalar(bytes, ref cursor, out var scalar);
+
+        await Assert.That(first.Status).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(first.Consumed).IsEqualTo(frame.Length);
+        await Assert.That(first.Value.Type).IsEqualTo(RespireDataType.SimpleString);
+        await Assert.That(first.Value.AsString()).IsEqualTo(expected);
+        await Assert.That(scalarStatus).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(cursor).IsEqualTo(frame.Length);
+        await Assert.That(SamePayload(first.Value, second.Value)).IsTrue();
+        await Assert.That(SamePayload(first.Value, scalar)).IsTrue();
+
+        var aggregate = Parse(Encoding.ASCII.GetBytes("*2\r\n" + frame + frame));
+        await Assert.That(aggregate.Status).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(aggregate.Consumed).IsEqualTo(4 + frame.Length * 2);
+        await Assert.That(aggregate.Value.AsArray()[0].AsString()).IsEqualTo(expected);
+        await Assert.That(SamePayload(first.Value, aggregate.Value.AsArray()[1])).IsTrue();
+        aggregate.Value.Dispose();
+    }
+
+    private static bool SamePayload(RespValue left, RespValue right)
+        => left.AsMemory().Span.Overlaps(right.AsMemory().Span);
+
+    [Test]
+    [Arguments("+OKAY\r\n", RespParseStatus.Done, 7, "OKAY")]
+    [Arguments("+OK \r\n", RespParseStatus.Done, 6, "OK ")]
+    [Arguments("+PONGS\r\n", RespParseStatus.Done, 8, "PONGS")]
+    [Arguments("+QUEUE\r\n", RespParseStatus.Done, 8, "QUEUE")]
+    [Arguments("+OK\r", RespParseStatus.NeedMoreData, 0, null)]
+    [Arguments("+PONG", RespParseStatus.NeedMoreData, 0, null)]
+    [Arguments("+QUEUED\r", RespParseStatus.NeedMoreData, 0, null)]
+    internal async Task FixedSimpleStringLookalikes_ParseAsOrdinaryLines(
+        string frame, RespParseStatus expectedStatus, int expectedConsumed, string? expected)
+    {
+        var bytes = Encoding.ASCII.GetBytes(frame);
+        var (status, value, consumed) = Parse(bytes);
+
+        await Assert.That(status).IsEqualTo(expectedStatus);
+        await Assert.That(consumed).IsEqualTo(expectedConsumed);
+
+        if (expected is not null)
+        {
+            await Assert.That(value.AsString()).IsEqualTo(expected);
+        }
+
+        value.Dispose();
+    }
+
+    [Test]
+    [Arguments("_\r\n", RespParseStatus.Done, 3)]
+    [Arguments("_\r", RespParseStatus.NeedMoreData, 0)]
+    [Arguments("_", RespParseStatus.NeedMoreData, 0)]
+    [Arguments("#t\r\n", RespParseStatus.Done, 4)]
+    [Arguments("#f\r\n", RespParseStatus.Done, 4)]
+    [Arguments("#t\r", RespParseStatus.NeedMoreData, 0)]
+    [Arguments("#t", RespParseStatus.NeedMoreData, 0)]
+    [Arguments("#x\r\n", RespParseStatus.InvalidData, 0)]
+    [Arguments("#tt\r\n", RespParseStatus.InvalidData, 0)]
+    [Arguments("#\r\n", RespParseStatus.InvalidData, 0)]
+    internal async Task NullAndBooleanFastPaths_KeepLineSemantics(string frame, RespParseStatus expectedStatus, int expectedConsumed)
+    {
+        foreach (var nested in new[] { false, true })
+        {
+            var prefix = nested ? "*1\r\n" : string.Empty;
+            var trailing = nested || expectedStatus != RespParseStatus.Done ? string.Empty : ":1\r\n";
+            var (status, value, consumed) = Parse(Encoding.ASCII.GetBytes(prefix + frame + trailing));
+            await Assert.That(status).IsEqualTo(expectedStatus);
+            await Assert.That(consumed).IsEqualTo(status == RespParseStatus.Done ? prefix.Length + expectedConsumed : 0);
+
+            if (status == RespParseStatus.Done)
+            {
+                var scalar = nested ? value.AsArray()[0] : value;
+                var expectedType = frame[0] == '_' ? RespireDataType.Null : RespireDataType.Boolean;
+                await Assert.That(scalar.Type).IsEqualTo(expectedType);
+
+                if (expectedType == RespireDataType.Boolean)
+                {
+                    await Assert.That(scalar.AsBoolean()).IsEqualTo(frame[1] == 't');
+                }
+            }
+
+            value.Dispose();
+        }
+    }
 }

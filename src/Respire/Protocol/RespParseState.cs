@@ -141,11 +141,6 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
                     continue;
                 }
 
-                if (status == RespParseStatus.NeedMoreData && _hasPendingBulk)
-                {
-                    continue;
-                }
-
                 return status;
             }
 
@@ -315,7 +310,22 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
         };
         var length = (int)declaredLength;
 
-        if (length >= directFillThreshold && buffer.Length - pos < length + 2)
+        // Complete an already buffered payload here, rather than parking it as pending
+        // and finishing it on another loop iteration.
+        if (buffer.Length - pos >= length + 2)
+        {
+            if (buffer[pos + length] != RespConstants.CarriageReturn
+                || buffer[pos + length + 1] != RespConstants.LineFeed)
+            {
+                return RespParseStatus.InvalidData;
+            }
+
+            value = RespParser.CopyToPooled(type, buffer.Slice(pos, length));
+            pos += length + 2;
+            return RespParseStatus.Done;
+        }
+
+        if (length >= directFillThreshold)
         {
             directFill = new RespDirectFillRequest(type, length);
             return RespParseStatus.NeedDirectFill;
@@ -423,19 +433,16 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
         Debug.Assert(_depth == 0
             || (depth + 1 < _depth && _frames[depth + 1].Elements is not null));
         // Stateless recursion unwinds from the deepest incomplete aggregate first.
-        // Retain only incremental capacity, rather than its speculative full-count rent.
-        _frames[depth] = new AggregateFrame(type, [], count, discard: false);
+        // Retain capacity for the completed children only, rather than the speculative
+        // full-count rent, and rent it once instead of growing child by child.
+        var elements = completed.Length == 0 ? [] : RespirePools.ValueArrays.Rent(completed.Length);
+        _frames[depth] = new AggregateFrame(type, elements, count, discard: false);
         _depth = Math.Max(_depth, depth + 1);
         ref var frame = ref _frames[depth];
 
         for (var i = 0; i < completed.Length; i++)
         {
-            if (frame.Index == frame.Elements.Length)
-            {
-                RespAggregateStorage.Grow(ref frame.Elements, count);
-            }
-
-            frame.Elements[frame.Index] = completed[i].CopyDeferredPayloadsIndividually(buffer);
+            elements[i] = completed[i].CopyDeferredPayloadsIndividually(buffer);
             frame.Index++;
             completed[i] = default;
         }

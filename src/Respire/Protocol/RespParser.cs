@@ -48,10 +48,9 @@ internal static class RespParser
     internal static RespParseStatus TryParseValue(
         ReadOnlySpan<byte> buffer, ref int pos, out RespValue value, RespParseState? progressOwner)
     {
-        value = default;
-
         if (pos >= buffer.Length)
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
@@ -152,7 +151,6 @@ internal static class RespParser
         ReadOnlySpan<byte> buffer, ref int pos, out RespValue value, ParseContext context,
         RespParseState? progressOwner, out int valueStart)
     {
-        value = default;
         var cursor = pos;
         valueStart = cursor;
 
@@ -161,6 +159,7 @@ internal static class RespParser
         {
             if (cursor >= buffer.Length)
             {
+                value = default;
                 return RespParseStatus.NeedMoreData;
             }
 
@@ -175,6 +174,7 @@ internal static class RespParser
 
             if (attrStatus != RespParseStatus.Done)
             {
+                value = default;
                 return attrStatus;
             }
 
@@ -257,8 +257,6 @@ internal static class RespParser
         ReadOnlySpan<byte> buffer, ref int pos, RespireDataType type, long payloadLength, int headerEnd,
         out RespValue value, ParseContext context)
     {
-        value = default;
-
         if (payloadLength == -1)
         {
             value = RespValue.NullFromWire(type);
@@ -268,6 +266,7 @@ internal static class RespParser
 
         if (payloadLength < 0 || payloadLength > int.MaxValue - 2)
         {
+            value = default;
             return RespParseStatus.InvalidData;
         }
 
@@ -276,12 +275,14 @@ internal static class RespParser
 
         if (buffer.Length - headerEnd < total)
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
         if (buffer[headerEnd + length] != RespConstants.CarriageReturn
             || buffer[headerEnd + length + 1] != RespConstants.LineFeed)
         {
+            value = default;
             return RespParseStatus.InvalidData;
         }
 
@@ -295,13 +296,10 @@ internal static class RespParser
 
     private static RespParseStatus TryParseScalar(ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value, ParseContext context)
     {
-        value = default;
-        var typeByte = buffer[cursor];
-
-        switch (typeByte)
+        switch (buffer[cursor])
         {
             case (byte)'+':
-                return TryParseLineString(buffer, ref cursor, RespireDataType.SimpleString, out value, context);
+                return TryParseSimpleString(buffer, ref cursor, out value, context);
             case (byte)'-':
                 return TryParseLineString(buffer, ref cursor, RespireDataType.Error, out value, context);
             case (byte)'(':
@@ -321,16 +319,24 @@ internal static class RespParser
             case (byte)'!':
                 return TryParseBulk(buffer, ref cursor, RespireDataType.BulkError, out value, context);
             default:
+                value = default;
                 return RespParseStatus.InvalidData;
         }
     }
 
+    // Aggregate children dispatch once here, rather than through a second scalar switch.
     private static RespParseStatus TryParseCore(
         ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value, ParseContext context,
         RespParseState? progressOwner)
     {
         switch (buffer[cursor])
         {
+            case (byte)'$':
+                return TryParseBulk(buffer, ref cursor, RespireDataType.BulkString, out value, context);
+            case (byte)'+':
+                return TryParseSimpleString(buffer, ref cursor, out value, context);
+            case (byte)':':
+                return TryParseInteger(buffer, ref cursor, out value);
             case (byte)'*':
                 return TryParseAggregate(buffer, ref cursor, RespireDataType.Array, pairCount: false, out value, context, progressOwner);
             case (byte)'~':
@@ -341,19 +347,67 @@ internal static class RespParser
                 return TryParseAggregate(buffer, ref cursor, RespireDataType.Map, pairCount: true, out value, context, progressOwner);
             case (byte)'|':
                 return TryParseValue(buffer, ref cursor, out value, context, progressOwner, out _);
+            case (byte)'-':
+                return TryParseLineString(buffer, ref cursor, RespireDataType.Error, out value, context);
+            case (byte)'(':
+                return TryParseLineString(buffer, ref cursor, RespireDataType.BigNumber, out value, context);
+            case (byte)'#':
+                return TryParseBoolean(buffer, ref cursor, out value);
+            case (byte)',':
+                return TryParseDouble(buffer, ref cursor, out value);
+            case (byte)'_':
+                return TryParseNull(buffer, ref cursor, out value);
+            case (byte)'=':
+                return TryParseBulk(buffer, ref cursor, RespireDataType.VerbatimString, out value, context);
+            case (byte)'!':
+                return TryParseBulk(buffer, ref cursor, RespireDataType.BulkError, out value, context);
             default:
-                return TryParseScalar(buffer, ref cursor, out value, context);
+                value = default;
+                return RespParseStatus.InvalidData;
         }
+    }
+
+    /// <summary>
+    /// Matches the constant simple-string replies (+OK, +PONG, +QUEUED) at their exact wire
+    /// length, so they need neither a CRLF scan over the rest of the buffer nor a payload copy.
+    /// </summary>
+    private static RespParseStatus TryParseSimpleString(
+        ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value, ParseContext context)
+    {
+        var line = buffer[(cursor + 1)..];
+
+        if (line.StartsWith("OK\r\n"u8))
+        {
+            value = RespValue.SimpleString(InternedOk);
+            cursor += 5;
+            return RespParseStatus.Done;
+        }
+
+        if (line.StartsWith("PONG\r\n"u8))
+        {
+            value = RespValue.SimpleString(InternedPong);
+            cursor += 7;
+            return RespParseStatus.Done;
+        }
+
+        if (line.StartsWith("QUEUED\r\n"u8))
+        {
+            value = RespValue.SimpleString(InternedQueued);
+            cursor += 9;
+            return RespParseStatus.Done;
+        }
+
+        return TryParseLineString(buffer, ref cursor, RespireDataType.SimpleString, out value, context);
     }
 
     private static RespParseStatus TryParseLineString(
         ReadOnlySpan<byte> buffer, ref int cursor, RespireDataType type, out RespValue value, ParseContext context)
     {
-        value = default;
         var pos = cursor + 1;
 
         if (!TryReadLine(buffer, ref pos, out var line))
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
@@ -364,12 +418,12 @@ internal static class RespParser
 
     private static RespParseStatus TryParseInteger(ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value)
     {
-        value = default;
         var pos = cursor + 1;
         var status = TryReadInt64Line(buffer, ref pos, out var integer);
 
         if (status != RespParseStatus.Done)
         {
+            value = default;
             return status;
         }
 
@@ -380,16 +434,28 @@ internal static class RespParser
 
     private static RespParseStatus TryParseBoolean(ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value)
     {
-        value = default;
         var pos = cursor + 1;
+
+        // "#t\r\n" and "#f\r\n" are the only valid lines; match them without scanning for CRLF.
+        if ((uint)(pos + 2) < (uint)buffer.Length
+            && buffer[pos + 1] == RespConstants.CarriageReturn
+            && buffer[pos + 2] == RespConstants.LineFeed
+            && buffer[pos] is ((byte)'t' or (byte)'f'))
+        {
+            value = buffer[pos] == (byte)'t' ? RespValue.True : RespValue.False;
+            cursor = pos + 3;
+            return RespParseStatus.Done;
+        }
 
         if (!TryReadLine(buffer, ref pos, out var line))
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
         if (line.Length != 1 || line[0] is not ((byte)'t' or (byte)'f'))
         {
+            value = default;
             return RespParseStatus.InvalidData;
         }
 
@@ -400,11 +466,11 @@ internal static class RespParser
 
     private static RespParseStatus TryParseDouble(ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value)
     {
-        value = default;
         var pos = cursor + 1;
 
         if (!TryReadLine(buffer, ref pos, out var line))
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
@@ -425,6 +491,7 @@ internal static class RespParser
             }
             else
             {
+                value = default;
                 return RespParseStatus.InvalidData;
             }
         }
@@ -436,11 +503,21 @@ internal static class RespParser
 
     private static RespParseStatus TryParseNull(ReadOnlySpan<byte> buffer, ref int cursor, out RespValue value)
     {
-        value = default;
         var pos = cursor + 1;
+
+        // "_\r\n" is the canonical null; match it without scanning for CRLF.
+        if ((uint)(pos + 1) < (uint)buffer.Length
+            && buffer[pos] == RespConstants.CarriageReturn
+            && buffer[pos + 1] == RespConstants.LineFeed)
+        {
+            value = RespValue.Null;
+            cursor = pos + 2;
+            return RespParseStatus.Done;
+        }
 
         if (!TryReadLine(buffer, ref pos, out _))
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
@@ -452,12 +529,12 @@ internal static class RespParser
     private static RespParseStatus TryParseBulk(
         ReadOnlySpan<byte> buffer, ref int cursor, RespireDataType type, out RespValue value, ParseContext context)
     {
-        value = default;
         var pos = cursor + 1;
         var status = TryReadInt64Line(buffer, ref pos, out var length);
 
         if (status != RespParseStatus.Done)
         {
+            value = default;
             return status;
         }
 
@@ -468,12 +545,12 @@ internal static class RespParser
         ReadOnlySpan<byte> buffer, ref int cursor, RespireDataType type, bool pairCount, out RespValue value,
         ParseContext context, RespParseState? progressOwner)
     {
-        value = default;
         var pos = cursor + 1;
         var headerStatus = TryReadInt64Line(buffer, ref pos, out var declaredCount);
 
         if (headerStatus != RespParseStatus.Done)
         {
+            value = default;
             return headerStatus;
         }
 
@@ -486,11 +563,13 @@ internal static class RespParser
 
         if (!RespAggregateStorage.TryValidate(declaredCount, pairCount, context.Depth, out var count))
         {
+            value = default;
             return RespParseStatus.InvalidData;
         }
 
         if (!context.TryReserve(count))
         {
+            value = default;
             return RespParseStatus.NeedMoreData;
         }
 
@@ -502,9 +581,11 @@ internal static class RespParser
         }
 
         var elements = RespirePools.ValueArrays.Rent(count);
+        // The pool rounds up; a span of exactly count slots lets the loop drop bounds checks.
+        var elementSpan = elements.AsSpan(0, count);
         var childContext = context.ForChildren();
 
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < elementSpan.Length; i++)
         {
 #if DEBUG
             var childStart = pos;
@@ -517,7 +598,7 @@ internal static class RespParser
             }
             else
             {
-                status = TryParseCore(buffer, ref pos, out elements[i], childContext, progressOwner);
+                status = TryParseCore(buffer, ref pos, out elementSpan[i], childContext, progressOwner);
             }
 
             if (status != RespParseStatus.Done)
@@ -532,6 +613,7 @@ internal static class RespParser
 #endif
                 ReleaseIncompleteAggregate(buffer, ref cursor, pos, type, count, context.Depth,
                     elements, i, status, progressOwner);
+                value = default;
                 return status;
             }
         }
