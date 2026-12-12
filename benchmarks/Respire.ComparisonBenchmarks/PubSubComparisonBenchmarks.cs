@@ -1,7 +1,5 @@
 using BenchmarkDotNet.Attributes;
-using DotNet.Testcontainers.Containers;
 using StackExchange.Redis;
-using Testcontainers.Redis;
 
 namespace Respire.ComparisonBenchmarks;
 
@@ -9,7 +7,7 @@ namespace Respire.ComparisonBenchmarks;
 [MemoryDiagnoser]
 public class PubSubComparisonBenchmarks
 {
-    private IContainer? _redisContainer;
+    private BenchmarkServer _server = null!;
     private RespireClient _respire = null!;
     private RespireSubscription _subscription = null!;
     private IAsyncEnumerator<RespireMessage> _messages = null!;
@@ -20,35 +18,36 @@ public class PubSubComparisonBenchmarks
     private readonly RedisChannel _stackExchangeChannel = RedisChannel.Literal($"respire:benchmark:pubsub:{Guid.NewGuid():N}");
     private readonly string _payload = "Hello, subscriber!";
 
-    [GlobalSetup]
-    public async Task Setup()
+    // Each process connects only the measured client. RESP3 on both clients exercises the 3.4
+    // dedicated pub/sub connection.
+    [GlobalSetup(Target = nameof(StackExchange_PublishAndConsume))]
+    public async Task SetupStackExchange()
     {
-        var host = Environment.GetEnvironmentVariable("REDIS_HOST");
-        var port = int.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var configuredPort)
-            ? configuredPort : 6379;
-
-        if (string.IsNullOrEmpty(host))
-        {
-            _redisContainer = new RedisBuilder("redis:8.10").Build();
-            await _redisContainer.StartAsync();
-            host = "localhost";
-            port = _redisContainer.GetMappedPublicPort(6379);
-        }
-
-        // Use RESP3 on both clients so the 3.4 dedicated pub/sub connection is exercised.
-        _respire = await RespireClient.ConnectAsync(
-            RespireOptions.Parse($"{host}:{port}") with { Protocol = RespireProtocol.Resp3 });
-        var options = ConfigurationOptions.Parse($"{host}:{port}");
-        options.Protocol = RedisProtocol.Resp3;
-        _stackExchange = await ConnectionMultiplexer.ConnectAsync(options);
+        _server = await BenchmarkServer.StartAsync();
+        _stackExchange = await ConnectionMultiplexer.ConnectAsync(_server.CreateStackExchangeOptions());
+        await BenchmarkServer.RequireResp3Async(_stackExchange.GetDatabase());
         _subscriber = _stackExchange.GetSubscriber();
-        _subscription = await _respire.SubscribeAsync(_respireChannel);
-        _messages = _subscription.GetAsyncEnumerator();
         _queue = await _subscriber.SubscribeAsync(_stackExchangeChannel);
 
-        // Verify delivery and drain both queues before timing. A setup failure is bounded.
-        if (await Respire_PublishAndConsume().WaitAsync(TimeSpan.FromSeconds(10)) != _payload ||
-            await StackExchange_PublishAndConsume().WaitAsync(TimeSpan.FromSeconds(10)) != _payload)
+        // Verify delivery and drain the queue before timing. A setup failure is bounded.
+        VerifyDelivery(await StackExchange_PublishAndConsume().WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [GlobalSetup(Target = nameof(Respire_PublishAndConsume))]
+    public async Task SetupRespire()
+    {
+        _server = await BenchmarkServer.StartAsync();
+        _respire = await RespireClient.ConnectAsync(_server.CreateRespireOptions());
+        await BenchmarkServer.RequireResp3Async(_respire);
+        _subscription = await _respire.SubscribeAsync(_respireChannel);
+        _messages = _subscription.GetAsyncEnumerator();
+
+        VerifyDelivery(await Respire_PublishAndConsume().WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    private void VerifyDelivery(string? received)
+    {
+        if (received != _payload)
         {
             throw new InvalidOperationException("Pub/sub did not deliver the expected payload.");
         }
@@ -83,15 +82,19 @@ public class PubSubComparisonBenchmarks
     [GlobalCleanup]
     public async Task Cleanup()
     {
-        await _messages.DisposeAsync();
-        await _subscription.DisposeAsync();
-        await _queue.UnsubscribeAsync();
-        await _respire.DisposeAsync();
-        await _stackExchange.DisposeAsync();
-
-        if (_redisContainer is not null)
+        if (_respire is not null)
         {
-            await _redisContainer.DisposeAsync();
+            await _messages.DisposeAsync();
+            await _subscription.DisposeAsync();
+            await _respire.DisposeAsync();
         }
+
+        if (_stackExchange is not null)
+        {
+            await _queue.UnsubscribeAsync();
+            await _stackExchange.DisposeAsync();
+        }
+
+        await _server.DisposeAsync();
     }
 }

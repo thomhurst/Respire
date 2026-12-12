@@ -29,17 +29,30 @@ separate runners when multi-run verification is needed (artifact names carry
 `-round-<n>`, and multi-run docs chart the median Respire / StackExchange.Redis
 ratio).
 
+Both clients use RESP3. StackExchange.Redis defaults to RESP2, so every suite sets
+RESP3 on both clients explicitly, and setup fails unless `CLIENT INFO` reports
+`resp=3` for each measured connection. Each BenchmarkDotNet process connects only
+the client it measures (`[GlobalSetup(Targets = ...)]`), so the other client's
+heartbeat timers and socket threads never run alongside a measurement. Setup reads
+the seeded values back through each measured decoding path before timing starts.
+
+Both clients decode string replies to `string`. Methods that decode a single reply
+await it inside the same `async ValueTask` wrapper on both clients, so neither pays
+a benchmark-only state machine the other avoids; the wrapper allocates only when
+the operation completes asynchronously. The `x100 sequential` categories amortize
+it across 100 operations.
+
 | Suite | Measurement |
 | --- | --- |
-| `CommonOperationsBenchmarks` | Single operations, 1/10 KB writes, 50 concurrent GETs and 200 pipelined GETs; StackExchange uses the established `IDatabase` Task API in both versions. |
-| `PubSubComparisonBenchmarks` | One publish through consumption of its message by one subscriber, including UTF-8 string decoding; both clients use RESP3 with separate command/subscription connections. |
+| `CommonOperationsBenchmarks` | Single operations, 1/10 KB writes, 100 sequential operations, 50 concurrent GETs, 200 auto-pipelined GETs (individually issued, overlapping calls) and 200 GETs in an explicit batch (`IDatabase.CreateBatch()` and `RespireClient.CreateBatch()`). StackExchange uses the established `IDatabase` Task API as the baseline; on 4.0, `GET` and `GET x100 sequential` also measure its `Strings.GetAsync` ValueTask API. |
+| `PubSubComparisonBenchmarks` | One publish through consumption of its message by one subscriber, including UTF-8 string decoding; both clients use separate command/subscription connections. |
 | `ClientSideCachingBenchmarks` | Respire local hits and both clients' uncached server reads. StackExchange caching is deliberately disabled here, including on 4.0. |
 | `ClientCacheComparisonBenchmarks` | 4.0 only: both clients' local GET hits, for existing and missing keys. StackExchange uses `Strings.GetAsync` (ValueTask); both return strings. |
 
 The 4.0 cache comparison uses RESP3 broadcast tracking, isolated prefixes, 64 MiB /
 10,000-entry bounds and one-day local lifetimes so expiry does not interrupt steady
 hits. Setup warms the default admission policy and checks Redis GET counters with
-an uncached positive control, then verifies that repeated reads on both clients
+an uncached positive control on a short-lived connection from the same library, then verifies that repeated reads on both clients
 produce the expected value without reaching Redis. Use an isolated Redis instance:
 other GET traffic makes that check fail. These cases measure hot hits, not cache
 admission, invalidation or expiration cost.

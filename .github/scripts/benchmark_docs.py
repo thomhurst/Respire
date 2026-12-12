@@ -20,7 +20,8 @@ CACHE_COMPARISON_NOTE = (
 )
 COMMON_OPERATION_CATEGORIES = {
     "GET",
-    "GET x200 pipelined",
+    "GET x200 auto-pipelined",
+    "GET x200 batch",
     "GET x50 concurrent",
     "HGET",
     "HSET",
