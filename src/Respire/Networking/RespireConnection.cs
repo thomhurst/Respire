@@ -2674,7 +2674,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private const int ScratchInitialSize = 4 * 1024;
     // Also selects direct serialization: known frames larger than retained scratch bypass the scratch copy.
-    internal const int ScratchRetainLimit = 64 * 1024;
+    private const int ScratchRetainLimit = CommandWriteSizeHint.DirectSerializationThreshold;
 
     /// <summary>
     /// Appends the command and its pending source atomically: buffer byte order must exactly

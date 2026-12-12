@@ -920,7 +920,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
             // Text longer than the scratch retention limit encodes to more bytes than that limit even as ASCII.
             // An exact bound lets the connection serialize it once into its send buffer instead of growing,
             // copying and then discarding its scratch buffer. The UTF-8 count is cheap next to that copy.
-            return text.Length > Networking.RespireConnection.ScratchRetainLimit
+            return text.Length > Commands.CommandWriteSizeHint.DirectSerializationThreshold
                 ? Commands.CommandWriteSizeHint.Bulk(GetWireLength())
                 : -1;
         }
