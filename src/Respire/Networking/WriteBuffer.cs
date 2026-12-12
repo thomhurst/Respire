@@ -150,6 +150,9 @@ internal sealed class WriteBuffer
     /// <summary>Bytes in this buffer's owned array; gathered payloads have separate storage.</summary>
     public int Count => _count;
 
+    /// <summary><see cref="Count"/> read without the write gate, for a lock-free emptiness check.</summary>
+    public int VolatileCount => Volatile.Read(ref _count);
+
     public int Capacity => _array.Length;
 
     public ReadOnlyMemory<byte> WrittenMemory

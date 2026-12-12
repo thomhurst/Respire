@@ -13,6 +13,10 @@ internal sealed partial class RespireConnection
 
         /// <summary>Primitive copy of the receive watchdog budget this connection enforces.</summary>
         internal TimeSpan? ResponseTimeout => owner._responseTimeout;
+
+        /// <summary>Volatile copy of how many times the flush loop forced a thread-pool yield.</summary>
+        /// <remarks>Only the flush loop writes it. Read it after the commands under test complete.</remarks>
+        internal long FlushForcedYieldCount => Volatile.Read(ref owner._flushForcedYields);
 #if DEBUG
         /// <summary>Primitive copy; inspect only while the controlled receive stream is parked.</summary>
         internal int ResumedScalarCount => owner._resumedScalarCountForTests;

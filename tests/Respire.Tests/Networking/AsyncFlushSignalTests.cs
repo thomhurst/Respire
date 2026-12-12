@@ -38,6 +38,42 @@ public class AsyncFlushSignalTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task ConsumeParkedReportsOnlyAnAwaitThatSuspended(bool preferInline)
+    {
+        var signal = new AsyncFlushSignal();
+
+        // A pending signal completes the wait before it is awaited.
+        signal.Signal(preferInline);
+        await signal.WaitAsync();
+        await Assert.That(signal.ConsumeParked()).IsFalse();
+
+        // A signal landing after an IsCompleted read but before the await keeps the thread.
+        var raced = signal.WaitAsync();
+        await Assert.That(raced.IsCompleted).IsFalse();
+        signal.Signal(preferInline);
+        // A dispatched wake completes the wait on the pool; let it land before the await.
+        await Assert.That(SpinWait.SpinUntil(() => raced.IsCompleted, TimeSpan.FromSeconds(5))).IsTrue();
+        await raced;
+        await Assert.That(signal.ConsumeParked()).IsFalse();
+
+        // An await that finds the wait incomplete parks, and the record is cleared once read.
+        var parked = signal.WaitAsync();
+        var waiter = AwaitAndConsumeParked(signal, parked);
+        await Assert.That(waiter.IsCompleted).IsFalse();
+        signal.Signal(preferInline);
+        await Assert.That(await waiter.WaitAsync(TimeSpan.FromSeconds(5))).IsTrue();
+        await Assert.That(signal.ConsumeParked()).IsFalse();
+    }
+
+    private static async Task<bool> AwaitAndConsumeParked(AsyncFlushSignal signal, ValueTask wait)
+    {
+        await wait;
+        return signal.ConsumeParked();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task ConcurrentPublicationAndRearmingDrainEveryPublishedItem(bool preferInline)
     {
         const int producers = 50;
