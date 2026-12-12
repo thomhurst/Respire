@@ -2796,6 +2796,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         startedBatch = false;
         writeTask = null;
 
+        // Check before path selection: the gathered and capacity paths would otherwise take the
+        // gate themselves and publish a reply slot whose flush the batch caller suppresses.
+        // Only batch members pass gateHeld, so ordinary sends do not pay for the check.
+        if (gateHeld && !_writeGate.IsHeldByCurrentThread)
+        {
+            throw new InvalidOperationException("A command admitted under the write gate was sent without holding it.");
+        }
+
         if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
         {
             source.ErrorEndpoint = new(Host, Port);
@@ -2965,12 +2973,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     {
         if (gateHeld)
         {
-            // Only batch members take this branch, so ordinary sends do not pay for the check.
-            if (!_writeGate.IsHeldByCurrentThread)
-            {
-                throw new InvalidOperationException("A command admitted under the write gate was sent without holding it.");
-            }
-
+            // TryEnqueue already rejected a gate-admitted send made without the gate.
+            Debug.Assert(_writeGate.IsHeldByCurrentThread, "A gate-held append requires the write gate.");
             Debug.Assert(!IsDead && !_streamingActive && _inflight.HasCapacity(discardRepliesBefore + 1),
                 "The gate holder must have checked admission before appending.");
             return AppendDirect(in command, writeSizeHint, source, commandDeadline, out startedBatch,
