@@ -27,6 +27,7 @@ suspected regression only when the repeat measurement shows it again.
 import argparse
 import json
 import os
+import re
 import sys
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -38,6 +39,7 @@ FIXTURE_ROOT = "benchmarks/Respire.Benchmarks/"
 JOBS = ("Short", "Default", "Medium")
 RUNNERS = ("ubuntu-latest", "windows-latest")
 BOOLEANS = ("redis-server", "retained-memory", "require-eventpipe-traces", "retry-topologies", "large-set-stress")
+TOPOLOGY_SCRIPT = re.compile(r"benchmarks/Respire\.Benchmarks/infra/[A-Za-z0-9._-]+\.sh")
 
 # Optional class inputs and the benchmark-compare.yml defaults they fall back to.
 DEFAULTS = {
@@ -51,6 +53,7 @@ DEFAULTS = {
     "require-eventpipe-traces": False,
     "retry-topologies": False,
     "large-set-stress": False,
+    "topology-script": "",
     "job": "Medium",
     "runner": "ubuntu-latest",
 }
@@ -110,6 +113,11 @@ def validate(catalog, files=None):
         for key in BOOLEANS:
             if key in entry and not isinstance(entry[key], bool):
                 errors.append(f"{name}: {key} must be a boolean")
+        if entry.get("retry-topologies") and not entry.get("redis-server"):
+            errors.append(f"{name}: retry-topologies needs redis-server")
+        script = entry.get("topology-script", "")
+        if script and (not isinstance(script, str) or not TOPOLOGY_SCRIPT.fullmatch(script)):
+            errors.append(f"{name}: topology-script must be a .sh file directly under {FIXTURE_ROOT}infra/")
         if "regression-threshold" in entry:
             value = entry["regression-threshold"]
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
@@ -125,9 +133,10 @@ def validate(catalog, files=None):
         patterns += [("unmeasured", pattern) for pattern in catalog.get("unmeasured", [])]
         for entry in classes:
             patterns += [(entry.get("name"), pattern) for pattern in entry.get("paths", [])]
-            fixture = entry.get("fixture")
-            if fixture and fixture not in files:
-                errors.append(f"{entry.get('name')}: fixture {fixture} does not exist")
+            for key in ("fixture", "topology-script"):
+                path = entry.get(key)
+                if path and path not in files:
+                    errors.append(f"{entry.get('name')}: {key} {path} does not exist")
         for owner, pattern in patterns:
             if not any(fnmatchcase(path, pattern) for path in files):
                 errors.append(f"{owner}: pattern {pattern} matches no file")

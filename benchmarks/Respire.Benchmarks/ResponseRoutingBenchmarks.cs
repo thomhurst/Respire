@@ -4,8 +4,8 @@ namespace Respire.Benchmarks;
 
 /// <summary>
 /// End-to-end string GET latency through the pooled conversion routes, with a native
-/// standalone control. Start infra/response-routing.sh in the pinned Redis container
-/// and publish ports 19580-19583, as in benchmark-response-routing.yml.
+/// standalone control. Start infra/response-routing.sh in a Redis container that publishes
+/// ports 19580-19583, or on the host network as the performance gate does.
 /// </summary>
 [MemoryDiagnoser]
 [ThreadingDiagnoser]

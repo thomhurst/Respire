@@ -90,6 +90,7 @@ jobs:
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
       retry-topologies: ${{ matrix.retry_topologies }}
       large-set-stress: ${{ matrix.large_set_stress }}
+      topology-script: ${{ matrix.topology_script }}
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true
@@ -153,6 +154,7 @@ jobs:
       require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
       retry-topologies: ${{ matrix.retry_topologies }}
       large-set-stress: ${{ matrix.large_set_stress }}
+      topology-script: ${{ matrix.topology_script }}
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true

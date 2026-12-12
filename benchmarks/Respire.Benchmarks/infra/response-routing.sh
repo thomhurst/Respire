@@ -1,6 +1,15 @@
 #!/bin/sh
 set -eu
 
+# With the argument "ready", exit 0 only once every route is serving: Sentinel answers,
+# the Cluster owns every slot and the replica is linked to the primary.
+if [ "${1:-}" = ready ]; then
+  redis-cli -p 19582 PING | grep -q PONG
+  redis-cli -p 19583 CLUSTER INFO | grep -q 'cluster_state:ok'
+  redis-cli -p 19581 INFO replication | grep -q 'master_link_status:up'
+  exit 0
+fi
+
 # All advertised endpoints use the same ports inside and outside this one container.
 # This also works with Docker Desktop without host networking or host DNS aliases.
 redis-server --port 19580 --bind 0.0.0.0 --protected-mode no --save '' --appendonly no --daemonize yes

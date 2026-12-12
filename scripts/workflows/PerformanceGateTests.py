@@ -119,6 +119,36 @@ class CatalogTests(unittest.TestCase):
         catalog["classes"][0]["regression-threshold"] = 10
         self.assertNotIn("regression_threshold", matrix(catalog, ["parser"])["include"][0])
 
+    def test_retry_topologies_must_be_a_boolean_beside_the_redis_server(self):
+        for options, expected in (({"retry-topologies": True, "redis-server": True}, []),
+                                  ({"retry-topologies": "true", "redis-server": True},
+                                   ["parser: retry-topologies must be a boolean"]),
+                                  ({"retry-topologies": True}, ["parser: retry-topologies needs redis-server"])):
+            with self.subTest(options=options):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0].update(options)
+                self.assertEqual([error for error in validate(catalog) if "retry-topologies" in error], expected)
+
+    def test_topology_script_must_be_an_infra_shell_script(self):
+        for script, valid in (("benchmarks/Respire.Benchmarks/infra/topology.sh", True),
+                              ("benchmarks/Respire.Benchmarks/infra/nested/topology.sh", False),
+                              ("benchmarks/Respire.Benchmarks/infra/../../../evil.sh", False),
+                              ("benchmarks/Respire.Benchmarks/infra/topology.py", False),
+                              ("scripts/benchmarks/start-cluster-replica.sh", False),
+                              (True, False)):
+            with self.subTest(script=script):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0]["topology-script"] = script
+                errors = [error for error in validate(catalog) if "topology-script" in error]
+                self.assertEqual(errors, [] if valid else
+                                 ["parser: topology-script must be a .sh file directly under benchmarks/Respire.Benchmarks/infra/"])
+
+    def test_validation_rejects_a_topology_script_that_does_not_exist(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0]["topology-script"] = "benchmarks/Respire.Benchmarks/infra/missing.sh"
+        errors = validate(catalog, ["benchmarks/Respire.Benchmarks/ParserBenchmarks.cs"])
+        self.assertIn("parser: topology-script benchmarks/Respire.Benchmarks/infra/missing.sh does not exist", errors)
+
     def test_validation_rejects_patterns_and_fixtures_that_match_nothing(self):
         files = ["benchmarks/Respire.Benchmarks/ParserBenchmarks.cs", "src/Respire/Protocol/RespParser.cs",
                  ".github/workflows/benchmark-compare.yml", "src/Respire/RespireClient.cs"]

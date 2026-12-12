@@ -99,6 +99,10 @@ on:
         description: Start Sentinel and a single Cluster primary beside the Redis service
         default: false
         type: boolean
+      topology-script:
+        description: Optional candidate script under benchmarks/Respire.Benchmarks/infra that starts the fixture's own Redis topology; run with the argument ready, it must exit 0 once the topology serves
+        default: ''
+        type: string
       default-policy-only:
         description: Restrict compatible retry fixtures to default dispatch for historical controls
         default: false
@@ -268,6 +272,32 @@ jobs:
             sleep 1
           done
           echo 'Retry comparison topologies did not become ready.' >&2
+          exit 1
+      # The script comes from the candidate, like the fixture that connects to its endpoints, and
+      # runs in its own host-network container so its ports match what the fixture expects.
+      - name: Start the fixture's Redis topology
+        if: inputs.topology-script != ''
+        shell: bash
+        env:
+          REDIS_IMAGE: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
+          TOPOLOGY_SCRIPT: ${{ inputs.topology-script }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TOPOLOGY_SCRIPT" =~ ^benchmarks/Respire\.Benchmarks/infra/[A-Za-z0-9._-]+\.sh$ ]]; then
+            echo "::error::topology-script must be a .sh file directly under benchmarks/Respire.Benchmarks/infra" >&2
+            exit 1
+          fi
+          docker run -d --name benchmark-topology --network host \
+            --mount "type=bind,source=$GITHUB_WORKSPACE/candidate/$TOPOLOGY_SCRIPT,target=/topology.sh,readonly" \
+            "$REDIS_IMAGE" sh /topology.sh
+          for _ in $(seq 1 60); do
+            if docker exec benchmark-topology sh /topology.sh ready >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::The $TOPOLOGY_SCRIPT topology did not become ready within 60 seconds" >&2
+          docker logs benchmark-topology
           exit 1
       - name: Verify pinned sources and use an identical fixture
         shell: python
@@ -563,4 +593,6 @@ jobs:
       - name: Stop Redis
         if: always()
         shell: bash
-        run: docker rm -f redis || true
+        run: |
+          docker rm -f redis || true
+          docker rm -f benchmark-topology || true
