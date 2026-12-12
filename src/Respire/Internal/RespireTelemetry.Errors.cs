@@ -648,10 +648,13 @@ internal static partial class RespireTelemetry
         finally { observation.Dispose(); }
     }
 
+    /// <summary>True when <see cref="RecordDiscardedError"/> would run error-metric listeners for this reply.</summary>
+    internal static bool ShouldRecordDiscardedError(in RespValue value) => value.IsError && ErrorsEnabled;
+
     internal static void RecordDiscardedError(in RespValue value, string? commandName, int retryAttempts = 0,
         RespireEndpoint? endpoint = null)
     {
-        if (value.IsError && ErrorsEnabled)
+        if (ShouldRecordDiscardedError(in value))
         {
             RecordError(ResponseReader.ServerError(in value, commandName), internallyHandled: true, retryAttempts, endpoint);
         }

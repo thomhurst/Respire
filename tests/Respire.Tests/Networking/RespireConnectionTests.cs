@@ -268,6 +268,31 @@ public class RespireConnectionTests
     }
 
     [Test]
+    public async Task BufferedFireAndForgetReplies_PublishReceivedProgressOncePerDrain()
+    {
+        const int Discarded = 50;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream, TimeSpan.FromDays(1));
+
+        for (var i = 0; i < Discarded; i++)
+        {
+            await connection.SendFireAndForgetAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask().WaitAsync(deadline.Token);
+        }
+
+        var send = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        // Successful discarded replies run no listener, so they wait for the drain's single publication.
+        stream.Publish(Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat("+OK\r\n", Discarded)) + ":1\r\n"));
+
+        using var response = await send.WaitAsync(deadline.Token);
+        await Assert.That(response.AsInteger()).IsEqualTo(1);
+        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
+        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(Discarded + 1);
+    }
+
+    [Test]
     public async Task BufferedReplies_PublishReceivedProgressBeforeDirectFillAwait()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
