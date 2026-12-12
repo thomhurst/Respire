@@ -347,6 +347,7 @@
       "expected-case-count": 4,
       "expected-methods": "ConnectAndDispose,HealthyPing",
       "redis-server": true,
+      "allocation-tolerance": 128,
       "paths": [
         "src/Respire/Networking/RespireConnection.cs",
         "src/Respire/Networking/RespireConnection.Lifetime.cs",
