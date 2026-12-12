@@ -70,6 +70,7 @@ dotnet run --project benchmarks/Respire.ComparisonBenchmarks -c Release -f net11
 ```
 
 `REDIS_HOST` and `REDIS_PORT` select an existing isolated server; without them,
-each benchmark case owns a throwaway Testcontainer. Agents must invoke local .NET
+each benchmark case owns a throwaway Testcontainer running the same pinned Redis
+8.12 image as CI, with persistence disabled. Agents must invoke local .NET
 commands through `scripts/Invoke-AgentDotNet.ps1` and leave full measurement runs
 to CI. Dry runs are correctness checks, not publishable performance results.

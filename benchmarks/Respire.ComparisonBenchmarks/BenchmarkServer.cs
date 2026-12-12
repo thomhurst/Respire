@@ -14,6 +14,10 @@ namespace Respire.ComparisonBenchmarks;
 /// </remarks>
 internal sealed class BenchmarkServer : IAsyncDisposable
 {
+    /// <summary>The pinned Redis image that the benchmark workflows also run.</summary>
+    private const string RedisImage =
+        "mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030";
+
     private readonly IContainer? _container;
 
     private BenchmarkServer(string endpoint, IContainer? container)
@@ -39,7 +43,10 @@ internal sealed class BenchmarkServer : IAsyncDisposable
             return new BenchmarkServer($"{host}:{port}", null);
         }
 
-        var container = new RedisBuilder("redis:8.10").Build();
+        // Persistence off, so no snapshot fork runs during a measurement.
+        var container = new RedisBuilder(RedisImage)
+            .WithCommand("redis-server", "--save", "", "--appendonly", "no")
+            .Build();
         await container.StartAsync();
         return new BenchmarkServer($"localhost:{container.GetMappedPublicPort(6379)}", container);
     }
