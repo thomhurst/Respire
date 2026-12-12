@@ -1,4 +1,8 @@
-name: Connection contention benchmarks
+name: Connection contention improvement benchmarks
+
+# The performance gate (run-performance-benchmarks) measures this fixture for regressions. This
+# workflow stays for explicit speedup claims: it fails unless the candidate's interval sits below
+# both baseline intervals, and it summarises the c=50 process CPU samples the fixture logs.
 
 on:
   pull_request:
@@ -13,9 +17,7 @@ concurrency:
 
 jobs:
   compare:
-    if: >-
-      github.event.label.name == 'run-connection-contention-benchmarks' ||
-      github.event.label.name == 'run-connection-contention-improvement-benchmarks'
+    if: github.event.label.name == 'run-connection-contention-improvement-benchmarks'
     uses: ./.github/workflows/benchmark-compare.yml
     with:
       event-base-sha: ${{ github.event.pull_request.base.sha }}
@@ -25,16 +27,14 @@ jobs:
       filter: '*ConnectionContentionBenchmarks*'
       expected-case-count: 2
       expected-methods: GetPipeline,ConcurrentGetPipelines
-      # Explicit improvement comparisons require separated intervals for both public
-      # workloads. Ordinary comparisons still report measurements without a speedup claim.
-      improvement-methods: ${{ github.event.label.name == 'run-connection-contention-improvement-benchmarks' && 'GetPipeline,ConcurrentGetPipelines' || '' }}
+      # Improvement comparisons require separated intervals for both public workloads.
+      improvement-methods: GetPipeline,ConcurrentGetPipelines
       artifact-prefix: connection-contention-comparison
 
   process-cpu:
     if: >-
       !cancelled() &&
-      (github.event.label.name == 'run-connection-contention-benchmarks' ||
-      github.event.label.name == 'run-connection-contention-improvement-benchmarks')
+      github.event.label.name == 'run-connection-contention-improvement-benchmarks'
     needs: compare
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -23,10 +23,8 @@
     "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReplicaRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/CommandInputBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/CommandRetryOwnerBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/CommandRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/CommandTimeoutCancellationBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ConnectionContentionBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ConnectionSelectionBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/DedicatedPoolBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/DiagnosticsPipelineBenchmarks.cs",
@@ -37,7 +35,6 @@
     "benchmarks/Respire.Benchmarks/JobQueueBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/JsonWriteBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/LargeCommandSerializationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/MapperBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PipelineBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PrimitiveSerializationBenchmarks.cs",
@@ -58,7 +55,6 @@
     "benchmarks/Respire.Benchmarks/ThreadPoolMonitoringBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/TransportAcceptanceBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/TypedSerializationBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/UnixSocketBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ValueCodecBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ValueCodecChecksumBenchmarks.cs",
@@ -285,6 +281,30 @@
       ]
     },
     {
+      "name": "command-retry-owners",
+      "fixture": "benchmarks/Respire.Benchmarks/CommandRetryOwnerBenchmarks.cs",
+      "filter": "*CommandRetryOwnerBenchmarks*",
+      "expected-case-count": 18,
+      "expected-methods": "Read",
+      "redis-server": true,
+      "retry-topologies": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-dimensions": "owner,policy",
+      "job": "Short",
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/RespireCommandRetryCategory.cs",
+        "src/Respire/RespireClient.CommandRetries.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/Internal/RetryCategorySet.cs",
+        "src/Respire/Internal/ImmediateRetryState.cs",
+        "src/Respire/RespireClientSideCache.Dispatch.cs",
+        "src/Respire/RespireSentinelClient.cs"
+      ]
+    },
+    {
       "name": "command-retry-profile",
       "fixture": "benchmarks/Respire.Benchmarks/CommandRetryBenchmarks.cs",
       "filter": "*CommandRetryScriptProfileBenchmarks.ScriptLength*",
@@ -302,6 +322,23 @@
         "src/Respire/Internal/CommandRetryPolicy.cs",
         "src/Respire/Internal/LogicalCommandRetry.cs",
         "src/Respire/Internal/ScriptSubmission.cs"
+      ]
+    },
+    {
+      "name": "connection-contention",
+      "fixture": "benchmarks/Respire.Benchmarks/ConnectionContentionBenchmarks.cs",
+      "filter": "*ConnectionContentionBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "GetPipeline,ConcurrentGetPipelines",
+      "paths": [
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/WriteBuffer.cs",
+        "src/Respire/Networking/InflightRing.cs",
+        "src/Respire/Networking/CompletionScheduler.cs",
+        "src/Respire/Networking/AsyncFlushSignal.cs",
+        "src/Respire/Networking/AsyncCapacitySignal.cs",
+        "src/Respire/Networking/PendingResponseSource.cs",
+        "src/Respire/Networking/ReceiveBuffer.cs"
       ]
     },
     {
@@ -394,6 +431,26 @@
       ]
     },
     {
+      "name": "large-command-serialization",
+      "fixture": "benchmarks/Respire.Benchmarks/LargeCommandSerializationBenchmarks.cs",
+      "filter": "*LargeCommandSerializationBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "Set10KiB,Set1MiB,Set5MiB,LargeThenSmallPipeline,ConcurrentSmallSetPipelines,SustainedSet5MiB",
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-sustained,after-dispose",
+      "large-set-stress": true,
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/Commands/CommandStructs.cs",
+        "src/Respire/Commands/GatheredSetCommand.cs",
+        "src/Respire/Networking/WriteBuffer.cs",
+        "src/Respire/Networking/GatheredSocketSend.cs",
+        "src/Respire/Networking/OversizedBufferTrim.cs",
+        "src/Respire/Networking/RespireConnection.GatheredSet.cs",
+        "src/Respire/Networking/RespireConnection.WriteOutcomes.cs"
+      ]
+    },
+    {
       "name": "receive-compaction",
       "fixture": "benchmarks/Respire.Benchmarks/ReceiveCompactionBenchmarks.cs",
       "filter": "*ReceiveCompactionBenchmarks*",
@@ -483,6 +540,20 @@
       "filter": "*PinnedReceiveBenchmarks*",
       "expected-case-count": 5,
       "expected-methods": "Ping,Get64,GetLarge64KiB,GetPipeline128,GetConcurrent50",
+      "retained-memory": true,
+      "paths": [
+        "src/Respire/Networking/*.cs",
+        "src/Respire/Protocol/RespParser.cs"
+      ]
+    },
+    {
+      "name": "single-reply-socket-windows",
+      "fixture": "benchmarks/Respire.Benchmarks/PinnedReceiveBenchmarks.cs",
+      "filter": "*PinnedReceiveBenchmarks*",
+      "expected-case-count": 5,
+      "expected-methods": "Ping,Get64,GetLarge64KiB,GetPipeline128,GetConcurrent50",
+      "retained-memory": true,
+      "runner": "windows-latest",
       "paths": [
         "src/Respire/Networking/*.cs",
         "src/Respire/Protocol/RespParser.cs"
@@ -500,6 +571,26 @@
         "src/Respire/RespireCommandHook.cs",
         "src/Respire/RespireClient.CommandHooks.cs",
         "src/Respire/Internal/CommandHookScope.cs"
+      ]
+    },
+    {
+      "name": "unit-retry",
+      "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
+      "filter": "*UnitRetryBenchmarks*",
+      "expected-case-count": 18,
+      "expected-methods": "Batch,Transaction",
+      "redis-server": true,
+      "retry-topologies": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-dimensions": "owner,policy,method",
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/RespireBatch*.cs",
+        "src/Respire/RespireTransaction*.cs",
+        "src/Respire/Batching/*.cs"
       ]
     },
     {

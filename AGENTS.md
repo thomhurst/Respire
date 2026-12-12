@@ -50,15 +50,13 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-client-cache.yml` | `run-client-cache-benchmarks` |
 | `benchmark-cluster-routing.yml` | `run-cluster-ready-benchmarks` |
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
-| `benchmark-command-retry-owners.yml` | `run-command-retry-owner-benchmarks`, `run-unit-retry-benchmarks` |
-| `benchmark-connection-contention.yml` | `run-connection-contention-benchmarks`, `run-connection-contention-improvement-benchmarks` |
+| `benchmark-connection-contention.yml` | `run-connection-contention-improvement-benchmarks` |
 | `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
 | `benchmark-fair-locks.yml` | `run-fair-lock-benchmarks` |
 | `benchmark-fenced-locks.yml` | `run-fenced-locks-benchmarks` |
 | `benchmark-inflight.yml` | `run-inflight-benchmarks` |
 | `benchmark-job-metrics.yml` | `run-job-metrics-benchmarks` |
 | `benchmark-job-queue.yml` | `run-job-queue-benchmarks` |
-| `benchmark-large-command-serialization.yml` | `run-large-command-serialization-benchmarks` |
 | `benchmark-local-initialization.yml` | `run-local-initialization-benchmarks` |
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
 | `benchmark-performance-gate.yml` | `run-performance-benchmarks` |
@@ -79,7 +77,9 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-value-codecs.yml` | `benchmark-value-codecs` |
 | `benchmark-vector.yml` | `run-vector-benchmarks` |
 
-`run-connection-contention-improvement-benchmarks` requires the candidate's timing confidence interval to sit below both control intervals for each of the two GET workloads.
+`run-connection-contention-improvement-benchmarks` requires the candidate's timing confidence interval to sit below both control intervals for each of the two GET workloads, and summarises process CPU per GET. The performance gate covers ordinary regression checks for that fixture.
+
+`run-pinned-receive-benchmarks` runs no benchmark: it runs the receive-path lifetime tests on Windows and Linux. The performance gate measures `PinnedReceiveBenchmarks` on both runners.
 
 A comparison against a pinned historical `control-sha` measures that commit on net11.0, so the control must target net11.0. Commits from before the net11.0 retarget cannot be controls; `benchmark-compare.yml` fails early when a control does not target the benchmark framework.
 
