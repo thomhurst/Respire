@@ -14,6 +14,17 @@ This is an engineering evidence log, not a usage guide. **Application developers
 
 **Comparison layout.** `benchmark-transport.yml` runs each metric mode as four parallel jobs: the `selection` timing group (`SelectConnection`, `ClientPing`, `ClientServerError`, the separate selection causal controls and `VerifySelectionEvidence.py`), the `pipeline` and `writes` timing groups, and the pinned `batch-diagnostics` traces. Each timing group brackets baseline/candidate/baseline on its own runner, so compare a case only with the controls from its own group. Each job uploads `transport-acceptance-<group>-<mode>`. The final `transport-report` job checks that every group measured the same revisions and that the timing groups together cover every discovered case once, then uploads the combined tables as `transport-acceptance-comparison`. Audits recorded before this layout name the older per-mode `transport-acceptance-comparison-<mode>` artifacts.
 
+**Why it stays outside the performance gate.** The path-selected performance gate (`benchmark-performance-gate.yml`) runs each class as one `benchmark-compare.yml` comparison of the merge base against the PR merge, and fails on a confirmed timing or allocation regression. `benchmark-transport.yml` keeps its own workflow and `run-transport-benchmarks` label because these checks do not fit that comparison:
+
+- **Pinned selection request.** The baseline, candidate and fixture revisions can come from the `selection-comparison-request` block below instead of the merge base and PR merge, and the workflow records hashes of the copied fixture files and the production selection source for the audit.
+- **Selection causal controls and launch provenance.** The `selection` group runs a second CPU-pinned baseline/candidate/baseline bracket, and `VerifySelectionEvidence.py` checks per-launch JIT output, perf maps, scheduling records and raw workload and overhead samples.
+- **Two error-metric settings.** Every group runs with error metrics disabled and enabled, and requires the candidate to publish the errors instrument.
+- **Retained memory.** Each phase must log a complete set of `TRANSPORT_MEMORY` full-GC samples for every stage and both connection profiles, with the expected caller payload.
+- **Batch allocation traces.** The `batch-diagnostics` group records EventPipe allocation traces per case and launch and checks their identities, lost events and suspension controls; it does not time anything.
+- **Cross-group coverage.** `transport-report` checks that the timing groups measured the same revisions and together cover every discovered case once.
+
+`TransportAcceptanceBenchmarks.cs` is therefore in the catalog's `unmeasured` list, and the gate never runs transport acceptance. Add `run-transport-benchmarks` to a pull request that needs the checks above.
+
 Write evidence never retries anything by itself. An ambiguous outcome cannot authorize an unsafe resend, and an unwritten streaming frame does not make the caller's stream replayable.
 
 The separate [lifetime validation follow-up](https://github.com/thomhurst/Respire/issues/1694)
