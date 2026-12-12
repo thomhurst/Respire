@@ -158,7 +158,7 @@ public class DeadlinePublicationTests
         using var reply = await response;
     }
 
-    private readonly struct AcceptanceCommand(Action accepted, int sizeHint = 0) : IRespCommand
+    private readonly struct AcceptanceCommand(Action accepted, int sizeHint = 0) : ICustomAdmissionCommand
     {
         public int GetWriteSizeHint() => sizeHint;
 

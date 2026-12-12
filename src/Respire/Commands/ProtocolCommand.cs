@@ -25,14 +25,14 @@ internal readonly struct ProtocolCommand<TCommand>(TCommand command) : IRespComm
 
     public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => command.GetClientCacheMetadata(operation);
 
-    public void OnAccepted() => command.OnAccepted();
+    public void OnAccepted() => CommandDispatchAdmission<TCommand>.OnAccepted(in command);
 
-    public void ValidateAdmission() => command.ValidateAdmission();
+    public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
     public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
 
     public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
-        => command.GetResponseCancellationToken(admissionToken);
+        => CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, admissionToken);
 
     public ClientSideCacheCoordinator.MutationFence GetMutationFence() => CommandDispatchAdmission<TCommand>.GetMutationFence(in command);
 }

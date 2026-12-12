@@ -7,6 +7,12 @@ namespace Respire.Commands;
 internal static class CommandWriteSizeHint
 {
     internal const int HeaderLength = RespWriter.MaxIntegerLineLength;
+
+    /// <summary>
+    /// The largest serialization scratch buffer a connection retains. A known frame larger than this
+    /// is serialized directly into the send buffer instead of through the scratch copy.
+    /// </summary>
+    internal const int DirectSerializationThreshold = 64 * 1024;
     internal static readonly int ExpiryOptions = CommandOptionFrames.PXAT.Length + Bulk(20)
         + CommandOptionFrames.KEEPTTL.Length;
     internal static readonly int SetOptions = ExpiryOptions + CommandOptionFrames.NX.Length + CommandOptionFrames.GET.Length;

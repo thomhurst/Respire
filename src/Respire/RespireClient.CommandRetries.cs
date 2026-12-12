@@ -851,7 +851,7 @@ public sealed partial class RespireClient
 
         public bool IsConnectionProtocol => false;
 
-        public void ValidateAdmission() => command.ValidateAdmission();
+        public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken) => admissionToken;
 
@@ -862,7 +862,7 @@ public sealed partial class RespireClient
                 state.Accepted();
             }
 
-            command.OnAccepted();
+            CommandDispatchAdmission<TCommand>.OnAccepted(in command);
         }
 
         internal ImmediateRetryCommand<TCommand> WithoutTracking() => new(command, state, track: false);

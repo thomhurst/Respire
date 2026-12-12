@@ -17,7 +17,7 @@ public class ClusterRetirementTests
     private const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(5);
 
-    private readonly struct AdmissionCallbackCommand(Action onAccepted) : IRespCommand
+    private readonly struct AdmissionCallbackCommand(Action onAccepted) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 

@@ -118,7 +118,7 @@ public sealed partial class RespireClient
                 // that allowance across the redirect, once, before checking or renting.
                 deadline = connection.GetReroutedCommandDeadline(deadline);
                 acquisition.Dispose();
-                cancellationToken = command.GetRedirectCancellationToken(cancellationToken);
+                cancellationToken = CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in command, cancellationToken);
                 acquisition = new CommandAcquisitionScope(cancellationToken, deadline, _core.Options.CommandTimeout);
 
                 if (!retainTracking)
@@ -126,7 +126,7 @@ public sealed partial class RespireClient
                     _core.ClientCache?.FlushForContinuityLoss();
                 }
 
-                command.ValidateAdmission();
+                CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
                 acquisition.CheckDeadline(operation, _core);
 
                 if (observation.IsEmpty)

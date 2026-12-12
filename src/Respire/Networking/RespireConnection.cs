@@ -1676,7 +1676,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             }
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
         ScheduleFlush(startedBatch);
         return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, deadline);
     }
@@ -2463,7 +2463,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 observation, errorAttempts, writeObservation, armCommandDeadline);
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
 
         if (command is TransactionCommand transactionCommand)
         {
@@ -2546,7 +2546,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (enqueued)
         {
-            source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+            source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
 
             if (!admittedUnderWriteGate)
             {
@@ -2674,7 +2674,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private const int ScratchInitialSize = 4 * 1024;
     // Also selects direct serialization: known frames larger than retained scratch bypass the scratch copy.
-    private const int ScratchRetainLimit = 64 * 1024;
+    private const int ScratchRetainLimit = CommandWriteSizeHint.DirectSerializationThreshold;
 
     /// <summary>
     /// Appends the command and its pending source atomically: buffer byte order must exactly
@@ -2730,7 +2730,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             return accepted;
         }
 
-        if (command.GetMutationFence().IsRequired)
+        if (CommandDispatchAdmission<TCommand>.GetMutationFence(in command).IsRequired)
         {
             return TryEnqueueMutationForWrite(in command, commandName, out startedBatch, out writeTask);
         }
@@ -2811,7 +2811,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         _cacheMutationAdmission?.ValidateDispatchAdmission(in command);
 
-        Debug.Assert(!ReferenceEquals(source, InflightRing.DiscardSentinel) || !command.GetMutationFence().IsRequired,
+        Debug.Assert(!ReferenceEquals(source, InflightRing.DiscardSentinel) || !CommandDispatchAdmission<TCommand>.GetMutationFence(in command).IsRequired,
             "A mutation command requires an owned native response, even when its reply is discarded.");
         ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
         // Racy cached pre-check; the authoritative one runs under the gate below. This keeps
@@ -2881,11 +2881,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 // buffered and nothing awaiting a reply. With responses still in flight the
                 // flush loop is already cycling, and stealing the producer thread for the
                 // send costs more than the dispatch it saves.
-                command.ValidateAdmission();
+                CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
                 if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
                 {
-                    source.BindMutationFence(command.GetMutationFence());
+                    source.BindMutationFence(CommandDispatchAdmission<TCommand>.GetMutationFence(in command));
                 }
 
                 startedBatch = _activeBuffer.Count == 0 && _inflight.IsEmptyForProducer();
@@ -2921,7 +2921,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
                 }
 
-                command.OnAccepted();
+                CommandDispatchAdmission<TCommand>.OnAccepted(in command);
 
                 if (_zoneReads is not null && command.ReadKind != ReadCommandKind.None)
                 {
@@ -3030,11 +3030,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             var writer = new RespWriter(_activeBuffer, writeSizeHint);
             command.Write(ref writer);
-            command.ValidateAdmission();
+            CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
 
             if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
             {
-                source.BindMutationFence(command.GetMutationFence());
+                source.BindMutationFence(CommandDispatchAdmission<TCommand>.GetMutationFence(in command));
             }
 
             writer.Complete();
@@ -3075,7 +3075,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
         }
 
-        command.OnAccepted();
+        CommandDispatchAdmission<TCommand>.OnAccepted(in command);
 
         if (_zoneReads is not null && command.ReadKind != ReadCommandKind.None)
         {
@@ -3225,7 +3225,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 observation: observation, errorAttempts: errorAttempts + 1, writeObservation: writeObservation).ConfigureAwait(false);
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
         ScheduleFlush(startedBatch);
         return await ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, commandDeadline).ConfigureAwait(false);
     }
@@ -3301,7 +3301,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             throw;
         }
 
-        source.RegisterCancellation(command.GetResponseCancellationToken(cancellationToken), this);
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
 
         if (command is TransactionCommand transactionCommand)
         {
@@ -4931,7 +4931,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// Only an exclusive caller that already confirmed MULTI may omit it.</summary>
     private readonly struct TransactionCommand(ReadOnlyMemory<byte> serializedCommands, bool includeMulti,
         RespireTransactionBase? transaction, ClientSideCacheCoordinator.MutationFence mutationFence,
-        Action? onAccepted = null, bool skipTracking = false) : IMutationAdmissionCommand
+        Action? onAccepted = null, bool skipTracking = false) : IMutationAdmissionCommand, ICustomAdmissionCommand
     {
         public void OnAccepted() => onAccepted?.Invoke();
 
@@ -5011,7 +5011,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             _command.Write(ref writer);
         }
 
-        public void OnAccepted() => _command.OnAccepted();
+        public void OnAccepted() => CommandDispatchAdmission<TCommand>.OnAccepted(in _command);
 
         public bool IsConnectionProtocol => CommandDispatchAdmission<TCommand>.IsConnectionProtocol(in _command);
 
@@ -5024,10 +5024,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         // The span belongs to the final command; the prelude is connection setup.
         public bool TryGetTraceKey(out RespireValue key) => _command.TryGetTraceKey(out key);
 
-        public void ValidateAdmission() => _command.ValidateAdmission();
+        public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in _command);
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
-            => _command.GetResponseCancellationToken(admissionToken);
+            => CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in _command, admissionToken);
 
         public ReadCommandKind ReadKind => _command.ReadKind;
 

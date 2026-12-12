@@ -318,13 +318,13 @@ public sealed partial class RespireClient
 
         public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => _command.GetClientCacheMetadata(operation);
 
-        public void ValidateAdmission() => _command.ValidateAdmission();
+        public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in _command);
 
-        public CancellationToken GetResponseCancellationToken(CancellationToken token) => _command.GetResponseCancellationToken(token);
+        public CancellationToken GetResponseCancellationToken(CancellationToken token) => CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in _command, token);
 
         public CancellationToken GetRedirectCancellationToken(CancellationToken callerToken)
-            => _command.GetRedirectCancellationToken(callerToken);
+            => CommandDispatchAdmission<TCommand>.GetRedirectCancellationToken(in _command, callerToken);
 
-        public void OnAccepted() => _command.OnAccepted();
+        public void OnAccepted() => CommandDispatchAdmission<TCommand>.OnAccepted(in _command);
     }
 }

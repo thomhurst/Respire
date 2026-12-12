@@ -915,9 +915,14 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         }
         // Avoid over-reserving large ASCII values or scanning their text twice. Such
         // commands use the cached writer's growth fallback instead of a guessed bound.
-        if (_string is { Length: > 1024 })
+        if (_string is { Length: > 1024 } text)
         {
-            return -1;
+            // Text longer than the scratch retention limit encodes to more bytes than that limit even as ASCII.
+            // An exact bound lets the connection serialize it once into its send buffer instead of growing,
+            // copying and then discarding its scratch buffer. The UTF-8 count is cheap next to that copy.
+            return text.Length > Commands.CommandWriteSizeHint.DirectSerializationThreshold
+                ? Commands.CommandWriteSizeHint.Bulk(GetWireLength())
+                : -1;
         }
 
         var payloadLength = _kind switch

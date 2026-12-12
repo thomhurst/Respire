@@ -57,7 +57,7 @@ public class ReplicaRedirectCacheTests
         await Assert.That(target.ReceivedCommands.Count).IsEqualTo(0);
     }
 
-    private readonly struct RedirectCancellationCommand(Func<bool> redirected, CancellationTokenSource caller) : IRespCommand
+    private readonly struct RedirectCancellationCommand(Func<bool> redirected, CancellationTokenSource caller) : ICustomAdmissionCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.Read;
 

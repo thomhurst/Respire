@@ -38,16 +38,16 @@ internal readonly struct ReadOnlyCommand<TCommand> : IRespCommandWrapper
 
     public bool HasOpaqueCursor => _command.HasOpaqueCursor;
 
-    public void OnAccepted() => _command.OnAccepted();
+    public void OnAccepted() => CommandDispatchAdmission<TCommand>.OnAccepted(in _command);
 
     public void ValidateAdmission()
     {
         _scriptAdmissionToken.ThrowIfCancellationRequested();
-        _command.ValidateAdmission();
+        CommandDispatchAdmission<TCommand>.ValidateAdmission(in _command);
     }
 
     public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken)
-        => _scriptAdmissionToken.CanBeCanceled ? CancellationToken.None : _command.GetResponseCancellationToken(admissionToken);
+        => _scriptAdmissionToken.CanBeCanceled ? CancellationToken.None : CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in _command, admissionToken);
 
     public ClientSideCacheCoordinator.MutationFence GetMutationFence() => CommandDispatchAdmission<TCommand>.GetMutationFence(in _command);
 

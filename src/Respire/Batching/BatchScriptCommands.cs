@@ -82,7 +82,7 @@ internal sealed class BatchScriptCommands(IPendingSink sink) : IRespireBatchScri
 internal readonly struct BatchScriptCommand(
     Verb verb, RespireValue source, RespireValue[] tail, int keyCount,
     RespireCommandRetryCategory retryCategory = RespireCommandRetryCategory.Never,
-    ScriptSubmission? submission = null, RespireScript? script = null, bool digestEligible = false) : IRespCommand
+    ScriptSubmission? submission = null, RespireScript? script = null, bool digestEligible = false) : ICustomAdmissionCommand
 {
     internal bool AccessesOnlyDeclaredKeys => script?.AccessesOnlyDeclaredKeys == true;
 

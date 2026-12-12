@@ -52,8 +52,8 @@ public class RawCommandCancellationAllocationTests
 
         for (var index = 0; index < 1_000; index++)
         {
-            if (command.GetResponseCancellationToken(token) != token ||
-                command.GetResponseCancellationToken(default) != default)
+            if (CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, token) != token ||
+                CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, default) != default)
             {
                 throw new InvalidOperationException("The raw command changed its response cancellation token.");
             }
