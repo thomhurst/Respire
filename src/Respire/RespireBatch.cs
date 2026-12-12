@@ -1369,7 +1369,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         public abstract ValueTask<RespValue> StartSend(RespireConnection connection,
-            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool deferFlush,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool admittedUnderWriteGate,
             CommandDeadline deadline);
 
         public abstract ValueTask<(ValueTask<RespValue> Reply, RespireConnection? Connection)> StartOrderedSendAsync(RespireClient client, RespireConnection connection,
@@ -1504,13 +1504,13 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         private ValueTask<RespValue> StartScriptDigestSend(RespireConnection connection, BatchScriptCommand digest,
             CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline,
-            bool deferFlush)
+            bool admittedUnderWriteGate)
         {
             RetainScriptSource(connection, cancellationToken, observation, deadline);
             var digestBound = new MutationCommand<BatchScriptCommand>(digest, MutationFence);
             return connection.SendAsync(in digestBound, cancellationToken,
                 commandName: digest.Script!.EvalShaOperation, observation: observation, commandDeadline: deadline,
-                deferFlush: deferFlush);
+                admittedUnderWriteGate: admittedUnderWriteGate);
         }
 
         private async ValueTask<(ValueTask<RespValue> Reply, RespireConnection? Connection)> StartOrderedScriptDigestSendAsync(
@@ -1659,7 +1659,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         public override ValueTask<RespValue> StartSend(RespireConnection connection,
-            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool deferFlush,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool admittedUnderWriteGate,
             CommandDeadline deadline)
         {
             var bound = new MutationCommand<TCommand>(command, MutationFence);
@@ -1673,16 +1673,16 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             {
                 var replay = new SnapshotCommand<TCommand>(bound, snapshot);
                 return connection.SendAsync(in replay, cancellationToken,
-                    commandName: Operation, observation: observation, commandDeadline: deadline, deferFlush: deferFlush);
+                    commandName: Operation, observation: observation, commandDeadline: deadline, admittedUnderWriteGate: admittedUnderWriteGate);
             }
 
             if (TryUseScriptDigest(connection, out var digest))
             {
-                return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, deferFlush);
+                return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, admittedUnderWriteGate);
             }
 
             return connection.SendAsync(in bound, cancellationToken,
-                commandName: Operation, observation: observation, commandDeadline: deadline, deferFlush: deferFlush);
+                commandName: Operation, observation: observation, commandDeadline: deadline, admittedUnderWriteGate: admittedUnderWriteGate);
         }
 
 #if NET

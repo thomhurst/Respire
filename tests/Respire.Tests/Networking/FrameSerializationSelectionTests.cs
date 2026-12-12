@@ -1,6 +1,8 @@
+using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
 using Respire.Commands;
+using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
 using TUnit.Assertions;
@@ -87,6 +89,166 @@ public class FrameSerializationSelectionTests
         await Assert.That(next.AsString()).IsEqualTo("PONG");
         await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING"]);
         await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task BatchMembersSerializeIntoTheActiveBufferWithoutScratch()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await ConnectAsync(server);
+        var gateHeld = ObserveWriteGate(connection);
+        var observations = new List<bool>();
+        var members = Enumerable.Range(0, 3).Select(_ => new BatchMember(new ObservedCommand(FakeRespServer.PingFrame,
+            FakeRespServer.PingFrame.Length, static () =>
+            {
+            }, () => observations.Add(gateHeld())))).ToArray();
+        var sends = new ValueTask<RespValue>[members.Length];
+        var errors = new RespireTelemetry.ErrorObservation[members.Length];
+        var accepted = false;
+        var scratchAfterBatch = true;
+        var scratchAfterSingle = false;
+        ValueTask<RespValue> single = default;
+        // Scratch is per thread, so a dedicated producer starts without one.
+        await Task.Factory.StartNew(() =>
+        {
+            SerializeScratch.SetValue(null, null);
+            accepted = connection.TryEnqueueMany(members, sends, errors, CancellationToken.None, default);
+            scratchAfterBatch = SerializeScratch.GetValue(null) is not null;
+            // Positive control: an ordinary small send on the same thread does rent scratch.
+            single = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame));
+            scratchAfterSingle = SerializeScratch.GetValue(null) is not null;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(accepted).IsTrue();
+        await Assert.That(scratchAfterBatch).IsFalse();
+        await Assert.That(scratchAfterSingle).IsTrue();
+        await Assert.That(observations.Count).IsEqualTo(3);
+        await Assert.That(observations.All(held => held)).IsTrue();
+
+        foreach (var send in sends.Append(single))
+        {
+            using var reply = await send.AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.That(reply.AsString()).IsEqualTo("PONG");
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING", "PING", "PING", "PING"]);
+        await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task BatchMemberSerializationFailurePublishesNeitherPartialFrameNorResponseSlot()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await ConnectAsync(server);
+        var failure = new InvalidOperationException("Serialization rejected.");
+
+        static void NoHint()
+        {
+        }
+
+        static void Written()
+        {
+        }
+
+        BatchMember[] members =
+        [
+            new(new ObservedCommand(FakeRespServer.PingFrame, FakeRespServer.PingFrame.Length, NoHint, Written)),
+            new(new ObservedCommand(FakeRespServer.PingFrame, FakeRespServer.PingFrame.Length, NoHint, () => throw failure)),
+            new(new ObservedCommand(FakeRespServer.PingFrame, FakeRespServer.PingFrame.Length, NoHint, Written)),
+        ];
+        var sends = new ValueTask<RespValue>[members.Length];
+        var errors = new RespireTelemetry.ErrorObservation[members.Length];
+        await Assert.That(connection.TryEnqueueMany(members, sends, errors, CancellationToken.None, default)).IsTrue();
+
+        using (var first = await sends[0].AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+        {
+            await Assert.That(first.AsString()).IsEqualTo("PONG");
+        }
+
+        var error = await Assert.That(async () => await sends[1]).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(ReferenceEquals(error, failure)).IsTrue();
+
+        using (var third = await sends[2].AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+        {
+            await Assert.That(third.AsString()).IsEqualTo("PONG");
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING", "PING"]);
+        await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task GateAdmittedSendWithoutTheWriteGateThrowsAndPublishesNothing()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await ConnectAsync(server);
+
+        // The send fails synchronously, before any reply slot or bytes are published.
+        await Assert.That(() =>
+        {
+            _ = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame), admittedUnderWriteGate: true);
+        }).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+
+        using var reply = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(reply.AsString()).IsEqualTo("PONG");
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING"]);
+    }
+
+    [Test]
+    public async Task StreamGatheredSetSerializesIntoTheActiveBufferWithoutScratch()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply);
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions
+            {
+                Protocol = RespireProtocol.Resp2,
+                CommandTimeout = null,
+                // A caller-supplied stream takes the same copied-write path as TLS.
+                TestingStreamFactory = static async (host, port, token) =>
+                {
+                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                    await socket.ConnectAsync(host, port, token);
+                    return new NetworkStream(socket, ownsSocket: true);
+                },
+            });
+        var bytes = Enumerable.Range(0, 32 * 1024 + 8).Select(index => (byte)index).ToArray();
+        var payload = new ArraySegment<byte>(bytes, 3, 32 * 1024);
+        var command = new SetCommand("gathered", new RespireValue(payload.AsMemory()),
+            RespireExpiry.Keep, RespireSetWhen.Always, returnOld: false);
+        await Assert.That(command.GetWriteSizeHint()).IsLessThanOrEqualTo(65_536);
+        var lease = GatheredSetWriteLease.Rent();
+        var scratchAfterSet = true;
+        ValueTask<RespValue> send = default;
+        await Task.Factory.StartNew(() =>
+        {
+            SerializeScratch.SetValue(null, null);
+            send = connection.SendAsync(new GatheredSetCommand(command, payload, lease));
+            scratchAfterSet = SerializeScratch.GetValue(null) is not null;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(scratchAfterSet).IsFalse();
+
+        using (var reply = await send.AsTask().WaitAsync(TimeSpan.FromSeconds(10)))
+        {
+            await Assert.That(reply.AsString()).IsEqualTo("OK");
+        }
+
+        await Assert.That(await lease.CompleteResponseAsync(ValueTask.FromResult(true)).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10))).IsTrue();
+        await Assert.That(server.ReceivedArguments.Count).IsEqualTo(1);
+        await Assert.That(server.ReceivedArguments[0][1].AsSpan().SequenceEqual("gathered"u8)).IsTrue();
+        await Assert.That(server.ReceivedArguments[0][2].AsSpan().SequenceEqual(payload)).IsTrue();
+    }
+
+    private static readonly FieldInfo SerializeScratch = typeof(RespireConnection)
+        .GetField("_serializeScratch", BindingFlags.Static | BindingFlags.NonPublic)!;
+
+    private sealed class BatchMember(ObservedCommand command) : RespireConnection.IBatchCommand
+    {
+        public ValueTask<RespValue> StartSend(RespireConnection connection, CancellationToken cancellationToken,
+            RespireTelemetry.ErrorObservation observation, bool admittedUnderWriteGate, CommandDeadline deadline)
+            => connection.SendAsync(command, cancellationToken, observation: observation, commandDeadline: deadline,
+                admittedUnderWriteGate: admittedUnderWriteGate);
     }
 
     private static Func<bool> ObserveWriteGate(RespireConnection connection)

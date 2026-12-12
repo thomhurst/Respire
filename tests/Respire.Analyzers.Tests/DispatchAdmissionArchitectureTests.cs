@@ -10,10 +10,11 @@ namespace Respire.Analyzers.Tests;
 public class DispatchAdmissionArchitectureTests
 {
     private static readonly string[] PublicationMethods =
-        ["TryEnqueue", "TryEnqueueDirect", "TryEnqueueGathered", "AppendStreamingPreludeAsync", "TryAppendStreamingFrame"];
+        ["TryEnqueue", "AppendDirect", "TryEnqueueGathered", "AppendStreamingPreludeAsync", "TryAppendStreamingFrame"];
     private static readonly Dictionary<string, string[]> HelperCallers = new(StringComparer.Ordinal)
     {
         ["TryEnqueueDirect"] = ["TryEnqueue", "TryEnqueueGathered"],
+        ["AppendDirect"] = ["TryEnqueueDirect"],
         ["TryEnqueueGathered"] = ["TryEnqueue"],
         ["AppendStreamingPreludeAsync"] = ["SendStreamedSetAsync"],
         ["AppendStreamingFrame"] = ["SendStreamedSetAsync", "CopySequencePayloadAsync", "CopyStreamPayloadAsync"],
@@ -40,6 +41,7 @@ public class DispatchAdmissionArchitectureTests
     [Arguments("late")]
     [Arguments("publication")]
     [Arguments("helper")]
+    [Arguments("append-helper")]
     [Arguments("delegate")]
     [Arguments("overload")]
     [Arguments("qualified-publication")]
@@ -60,6 +62,8 @@ public class DispatchAdmissionArchitectureTests
                 "class RespireConnection { void Bypass() { _inflight.TryEnqueue(null, 0); }", StringComparison.Ordinal),
             "helper" => NativeControl.Replace("class RespireConnection {",
                 "class RespireConnection { void Bypass() { TryEnqueueDirect(); }", StringComparison.Ordinal),
+            "append-helper" => NativeControl.Replace("class RespireConnection {",
+                "class RespireConnection { void Bypass() { AppendDirect(); }", StringComparison.Ordinal),
             "delegate" => NativeControl.Replace("class RespireConnection {",
                 "class RespireConnection { void Bypass() { Action sender = TryEnqueueDirect; }", StringComparison.Ordinal),
             "qualified-publication" => NativeControl.Replace("class RespireConnection {",
@@ -184,7 +188,7 @@ public class DispatchAdmissionArchitectureTests
                 var guard = calls.Where(call => InvokedName(call) == "ValidateDispatchAdmission")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
                 var dispatch = calls.Where(call => InvokedName(call) is "Write" or "TryEnqueue" or "TryEnqueueDiscard" or "Enqueue" or "EnqueueDiscard"
-                    or "TryEnqueueDirect" or "TryEnqueueGathered" or "AppendStreamingPreludeAsync" or "AppendStreamingFrame" or "TryAppendStreamingFrame")
+                    or "TryEnqueueDirect" or "AppendDirect" or "TryEnqueueGathered" or "AppendStreamingPreludeAsync" or "AppendStreamingFrame" or "TryAppendStreamingFrame")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
 
                 if (guard == int.MaxValue || guard >= dispatch)
@@ -255,7 +259,8 @@ public class DispatchAdmissionArchitectureTests
         class RespireConnection {
             void TryEnqueue(int unused) => TryEnqueue();
             void TryEnqueue() { _cacheMutationAdmission?.ValidateDispatchAdmission(in command); command.Write(ref writer); TryEnqueueDirect(); TryEnqueueGathered(); _inflight.TryEnqueue(null, 0); }
-            void TryEnqueueDirect() { _inflight.TryEnqueue(null, 0); }
+            void TryEnqueueDirect() { AppendDirect(); }
+            void AppendDirect() { _inflight.TryEnqueue(null, 0); }
             void TryEnqueueGathered() { TryEnqueueDirect(); _inflight.TryEnqueue(null, 0); }
             void SendStreamedSetAsync() { _cacheMutationAdmission?.ValidateDispatchAdmission(in command); AppendStreamingPreludeAsync(); AppendStreamingFrame(command, true, chunk, source); CopySequencePayloadAsync(); }
             void CopySequencePayloadAsync() { AppendStreamingFrame(command, false, chunk, null); }
