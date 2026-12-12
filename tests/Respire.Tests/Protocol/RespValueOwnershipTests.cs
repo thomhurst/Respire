@@ -100,8 +100,8 @@ public class RespValueOwnershipTests
         value.Dispose();
         input.AsSpan().Fill(0);
 
-        var children = owned.AsArray();
-        var inner = children[2].AsArray();
+        var children = owned.AsArray().ToArray();
+        var inner = children[2].AsArray().ToArray();
         MemoryMarshal.TryGetArray(children[0].AsMemory(), out var first);
         MemoryMarshal.TryGetArray(inner[0].AsMemory(), out var nested);
         MemoryMarshal.TryGetArray(children[3].AsMemory(), out var last);
