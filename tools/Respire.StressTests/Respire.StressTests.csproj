@@ -3,6 +3,9 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>Respire.StressTests</RootNamespace>
+    <!-- 50 concurrent workers allocate at hundreds of thousands of operations per second;
+         Server GC is the configuration such a load generator runs with in production. -->
+    <ServerGarbageCollection>true</ServerGarbageCollection>
   </PropertyGroup>
 
   <ItemGroup>

@@ -12,10 +12,13 @@ internal sealed class RedisEndpoint : IAsyncDisposable
 {
     private readonly IContainer? _container;
 
-    private RedisEndpoint(string host, int port, IContainer? container)
+    private const string LocalImage = "redis:8.10";
+
+    private RedisEndpoint(string host, int port, string? image, IContainer? container)
     {
         Host = host;
         Port = port;
+        Image = image;
         _container = container;
     }
 
@@ -29,6 +32,15 @@ internal sealed class RedisEndpoint : IAsyncDisposable
         get;
     }
 
+    /// <summary>
+    /// The server image, for the report: REDIS_IMAGE for an external endpoint (CI sets
+    /// it), or the Testcontainer image. Null when an external endpoint does not name one.
+    /// </summary>
+    public string? Image
+    {
+        get;
+    }
+
     public static async Task<RedisEndpoint> CreateAsync()
     {
         var host = Environment.GetEnvironmentVariable("REDIS_HOST");
@@ -36,12 +48,13 @@ internal sealed class RedisEndpoint : IAsyncDisposable
         if (!string.IsNullOrEmpty(host))
         {
             var port = int.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var p) ? p : 6379;
-            return new RedisEndpoint(host, port, container: null);
+            var image = Environment.GetEnvironmentVariable("REDIS_IMAGE");
+            return new RedisEndpoint(host, port, string.IsNullOrEmpty(image) ? null : image, container: null);
         }
 
-        var container = new RedisBuilder("redis:8.10").Build();
+        var container = new RedisBuilder(LocalImage).Build();
         await container.StartAsync().ConfigureAwait(false);
-        return new RedisEndpoint("localhost", container.GetMappedPublicPort(6379), container);
+        return new RedisEndpoint("localhost", container.GetMappedPublicPort(6379), LocalImage, container);
     }
 
     public async ValueTask DisposeAsync()

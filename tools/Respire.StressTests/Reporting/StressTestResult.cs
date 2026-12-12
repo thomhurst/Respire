@@ -25,6 +25,11 @@ internal sealed class StressTestResult
         get; init;
     }
 
+    public required string Protocol
+    {
+        get; init;
+    }
+
     public required int DurationSeconds
     {
         get; init;
