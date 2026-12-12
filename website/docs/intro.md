@@ -24,6 +24,26 @@ No multiplexer to tune, no `RedisValue` to unwrap, no extra libraries to glue to
 
 ## Why teams choose Respire
 
+### Hot reads never leave your app
+
+Turn on [client-side caching](./fundamentals/client-side-caching) and Respire keeps the values
+you read in your app's memory. Redis tracks those keys (`CLIENT TRACKING`) and tells Respire the
+moment one changes, so the stale copy is dropped and the next read fetches the new value. You
+don't write any invalidation code, and you keep the same typed API.
+
+```csharp
+await using var redis = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("localhost") },
+    ClientSideCache = new(),
+});
+```
+
+In our benchmarks against a local Redis container, a cached `GET` took 93 ns and allocated
+nothing, against 62.1 μs for the same read from Redis: roughly 670 times faster. Over a real
+network the gap is bigger, and every hit is one less request for your server. See
+[Performance](./performance) for the full comparison.
+
 ### It reads like normal C#
 
 Commands return `string?`, `long`, `bool`, `TimeSpan`, or your own `T?`, serialized with
@@ -43,9 +63,7 @@ await foreach (var key in redis.Keys.ScanAsync(match: "user:*"))
 
 ### It's fast without tuning
 
-- **Hot reads come from memory.** With [server-assisted client-side caching](./fundamentals/client-side-caching),
-  a cached `GET` takes about 150 ns and allocates nothing. Redis tells Respire when a key
-  changes, so you never write invalidation code.
+- **Hot reads come from memory.** See [above](#hot-reads-never-leave-your-app).
 - **Pipelined by default.** Concurrent calls share socket writes automatically, with no
   batching switch.
 - **Blocking commands just work.** `BLPOP` and blocking stream reads get their own pooled

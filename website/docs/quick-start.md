@@ -76,6 +76,23 @@ That's it: no multiplexer, no `RedisValue`, no configuration. The client pipelin
 concurrent calls automatically and reconnects if the connection drops. Create one client
 when your app starts and share it everywhere.
 
+## 5. Make hot reads local (optional)
+
+Want repeat reads to skip the network? Turn on client-side caching when you connect:
+
+```csharp
+await using var redis = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("localhost") },
+    ClientSideCache = new(),
+});
+```
+
+Nothing else changes. The first `GetStringAsync("greeting")` goes to Redis; the next ones come
+from memory in well under a microsecond. If another client changes `greeting`, Redis tells
+Respire, and the next read fetches the new value. It needs RESP3, so Redis 6 or later. See
+[Client-side caching](./fundamentals/client-side-caching) for the details.
+
 :::tip Connection strings
 
 `ConnectAsync` accepts Redis URIs (`rediss://user:password@host:6380` for TLS), connection

@@ -34,13 +34,47 @@ A couple of tips:
   for you and reconnects by itself if the connection drops.
 - On ASP.NET Core? Grab `Respire.DependencyInjection` and call `services.AddRespire(connectionString)`.
 
+## Standout feature: client-side caching
+
+Most of the time, your app reads the same keys over and over. Respire can keep those values in
+your app's memory, so a repeat read never leaves the process.
+
+The clever bit is that Redis keeps the cache honest. Respire asks Redis to track the keys it reads
+(`CLIENT TRACKING`), and when one of them changes, Redis tells Respire and the entry is dropped.
+The next read fetches the fresh value. You don't write any invalidation code, and you use the same
+typed API as before.
+
+```csharp
+await using var redis = await RespireClient.ConnectAsync(new RespireOptions
+{
+    Endpoints = { new RespireEndpoint("localhost") },
+    ClientSideCache = new(),
+});
+```
+
+**What it does for performance:** in our benchmarks against a local Redis container, a `GET`
+served from the cache took **93 ns** with no allocation. The same read from Redis took 62.1 μs,
+so a cache hit was roughly 670 times faster. Over a real network the gap only gets bigger, and
+every hit is one less request for your Redis server to handle.
+
+A few things worth knowing:
+
+- It needs RESP3, so Redis 6 or later (or a compatible server).
+- It's bounded out of the box: 10,000 entries, 64 MiB, and a 5-minute local lifetime by default.
+  You can change all three, and limit caching to hot key prefixes.
+- Writes made through the client evict the keys they touch, and the cache is cleared on reconnect.
+- Like any server-assisted cache, it can't hear about changes during a network partition it hasn't
+  noticed yet. Keep a finite local lifetime as a safety net.
+
+The [client-side caching guide](https://respire.tomlonghurst.dev/docs/fundamentals/client-side-caching)
+covers which commands are cached and how to tune it.
+
 ## Why you might like it
 
 - **You get real types back.** `string?`, `long`, `bool`, `TimeSpan`, or your own `T?`. No
   wrapper types to unpack.
-- **Hot reads come straight from memory.** Turn on client-side caching and a cached `GET` takes
-  about 150 ns and allocates nothing. Redis itself tells Respire when something changed, so the
-  cache doesn't go stale.
+- **Hot reads come straight from memory.** Client-side caching, kept fresh by Redis itself (see
+  above).
 - **Pipelining just happens.** Calls made at the same time share socket writes. There's no
   batching switch to remember.
 - **Blocking commands don't block everyone else.** `BLPOP` and blocking stream reads get their

@@ -35,7 +35,7 @@ against 337 B; EXISTS, INCR, PING, SADD, HSET and SET allocated 0 B against roug
 
 **Client-side cache hits.** With [client-side caching](./fundamentals/client-side-caching), a
 repeated read is served from local memory instead of a server round trip. A Respire GET cache
-hit took 127 ns, against 83.7 μs for a Respire server read and 93.3 μs for a StackExchange.Redis
+hit took 93 ns, against 62.1 μs for a Respire server read and 68.1 μs for a StackExchange.Redis
 server read. StackExchange.Redis 3.5.0 has no built-in client-side cache.
 
 **Pub/sub.** Publish-to-consume latency for a single subscriber is on par (114.0 vs 114.8 μs),

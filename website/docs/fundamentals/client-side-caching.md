@@ -13,6 +13,18 @@ typed API.
 This is Redis's server-assisted cache, not an application object cache. Application
 [keyspace notifications](../guides/keyspace-notifications.md) are a separate Pub/Sub feature.
 
+## When to use it
+
+Use it when your app reads the same keys again and again: product catalogs, configuration,
+feature flags, session data, user profiles. Each hit is answered from memory, so it's much faster
+and puts no load on Redis. Keys that are written far more often than they're read gain little,
+because every write evicts the cached copy. You can limit caching to your hot keys with
+[`KeyPrefixes`](#choose-what-gets-cached).
+
+How much faster? Against a local Redis container, a cached `GET` took 93 ns with no allocation,
+against 62.1 μs for the same read from Redis. Over a real network the difference is larger. See
+[Measured impact](#measured-impact) for more.
+
 ## Enable it
 
 ```csharp
@@ -437,9 +449,9 @@ needed.
 
 ## Measured impact
 
-A cache hit skips the network round trip entirely. Against a local Redis container, where a server
-read takes roughly 80–100 μs, a Respire `GET` hit takes about 110–120 ns and `HGET` or `EXISTS`
-hits about 300 ns, with no allocation. Over a real network the difference is larger. See
+A cache hit skips the network round trip entirely. Against a local Redis container, a Respire
+`GET` hit took 93 ns against 62.1 μs for a server read, and `HGET` or `EXISTS` hits take a few
+hundred nanoseconds, all with no allocation. Over a real network the difference is larger. See
 [Performance](../performance.md#results-against-stackexchangeredis) and
 [Benchmarks](../benchmarks.md) for the full results.
 
