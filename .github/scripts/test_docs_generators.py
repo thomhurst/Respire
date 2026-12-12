@@ -372,10 +372,30 @@ class StressDocsTests(unittest.TestCase):
             "Unknown client": [{**respire, "Client": "Other"}],
             "get/Respire failed": [{**respire, "Failed": True, "Status": "FAILED"}, other],
             "disagree on Concurrency": [respire, {**other, "Concurrency": 10}],
+            "get/Respire has no throughput samples": [{**respire, "OperationsPerSecondSamples": []}, other],
+            "get/StackExchange.Redis has no throughput samples": [
+                respire,
+                {**other, "OperationsPerSecond": 0, "CpuMicrosecondsPerOperation": None},
+            ],
+            "zero baseline for allocatedBytes": [respire, {**other, "AllocatedBytesPerOperation": 0}],
         }
         for message, results in cases.items():
             with self.subTest(message), self.assertRaisesRegex(ValueError, message):
                 self.build(results)
+
+    def test_accepts_an_unknown_redis_version_and_zero_respire_allocation(self) -> None:
+        data = stress_docs.build_data(
+            [
+                stress_result("get", "Respire", "1", AllocatedBytesPerOperation=0),
+                stress_result("get", "StackExchange.Redis", "2"),
+            ],
+            {**STRESS_ENVIRONMENT, "RedisVersion": None},
+            "abc",
+            "now",
+        )
+
+        self.assertEqual("unknown version", data["environment"]["redis"])
+        self.assertEqual(0, data["scenarios"][0]["respire"]["allocatedBytes"])
 
     def test_averages_long_runs_down_to_a_fixed_number_of_samples(self) -> None:
         self.assertEqual([1, 5], stress_docs._downsample([0, 2, 4, 6], limit=2))

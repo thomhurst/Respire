@@ -29,6 +29,10 @@ def _downsample(samples: list[float], limit: int = MAX_SAMPLES) -> list[int]:
 
 
 def _metrics(result: dict) -> dict:
+    """The figures the page shows. Rejects a pass that measured nothing, which the harness reports as OK."""
+    if not result["OperationsPerSecond"] or not result["OperationsPerSecondSamples"]:
+        raise ValueError(f"{result['Scenario']}/{result['Client']} has no throughput samples")
+
     latency = result["Latency"]
     return {
         "opsPerSecond": round(result["OperationsPerSecond"]),
@@ -76,6 +80,11 @@ def build_data(results: list[dict], environment: dict, commit: str, generated_at
         if missing:
             raise ValueError(f"Scenario '{name}' has no result for {', '.join(missing)}")
 
+        # The page divides by the StackExchange.Redis figures to show ratios.
+        zero = [metric for metric, value in scenario["other"].items() if value == 0]
+        if zero:
+            raise ValueError(f"Scenario '{name}' has a zero baseline for {', '.join(zero)}")
+
     return {
         "commit": commit[:12],
         "generatedAt": generated_at,
@@ -89,7 +98,7 @@ def build_data(results: list[dict], environment: dict, commit: str, generated_at
             "operatingSystem": environment["OperatingSystem"],
             "cpu": environment["CpuModel"],
             "clientCores": environment["ProcessorCount"],
-            "redis": environment["RedisVersion"],
+            "redis": environment["RedisVersion"] or "unknown version",
             "stackExchange": environment["StackExchangeRedisVersion"],
         },
         "scenarios": list(scenarios.values()),
@@ -116,10 +125,10 @@ def render(data: dict) -> str:
     """Indented JSON with each sample series on one line, so weekly diffs stay readable."""
     samples: list[str] = []
 
-    def collapse(value):
+    def collapse(value, key=None):
         if isinstance(value, dict):
-            return {key: collapse(item) for key, item in value.items()}
-        if isinstance(value, list) and all(isinstance(item, int) for item in value):
+            return {name: collapse(item, name) for name, item in value.items()}
+        if key == "samples":
             samples.append(json.dumps(value))
             return f"@samples:{len(samples) - 1}@"
         if isinstance(value, list):
