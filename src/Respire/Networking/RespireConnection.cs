@@ -3580,7 +3580,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 {
                     // Only this loop swaps _activeBuffer, and every producer and Abort signal
                     // after publishing, so an empty buffer seen here parks without the gate.
-                    if (_activeBuffer.VolatileCount == 0 && !Volatile.Read(ref _dead))
+                    if (_activeBuffer.VolatileCount == 0 && !IsDead)
                     {
                         break;
                     }
@@ -3703,7 +3703,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         // A drained buffer parks instead: the thread is released without a
                         // pool hop that would only find nothing to send. The count stays, so
                         // a pending signal that keeps the loop running yields at the wake.
-                        if (_activeBuffer.VolatileCount == 0 && !Volatile.Read(ref _dead))
+                        if (_activeBuffer.VolatileCount == 0 && !IsDead)
                         {
                             break;
                         }
