@@ -147,6 +147,7 @@ jobs:
           set -euo pipefail
           docker exec -i "$REDIS_CONTAINER" sh -c 'cat > /tmp/sentinel.conf' <<'CONF'
           port 26379
+          bind 127.0.0.1
           protected-mode no
           sentinel monitor mymaster 127.0.0.1 6379 1
           sentinel down-after-milliseconds mymaster 30000
