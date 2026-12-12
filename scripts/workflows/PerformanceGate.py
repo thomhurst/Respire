@@ -8,9 +8,12 @@ Selection rules, applied to every changed file:
 
 - A file that matches a `shared` pattern (comparison infrastructure, the benchmark project, build
   settings) selects every class.
-- A file that is a class's fixture, or matches one of its `paths`, selects that class.
-- A file that selects no class but matches a `fallback` pattern (core library source) selects
-  every class, because no narrower class is known to cover it.
+- A file that is a class's fixture, or matches one of its `paths`, selects that class. Classes may
+  claim overlapping paths on purpose: a file that several classes measure selects all of them.
+- A file that selects no class and matches an `unmeasured` pattern (a benchmark fixture that the
+  gate does not run) selects nothing.
+- A file that selects no class but matches a `fallback` pattern (core library source, shared
+  benchmark helpers) selects every class, because no narrower class is known to cover it.
 
 `plan` writes the selected classes as a GitHub Actions matrix. `verdict` turns the plan and
 comparison job results into one pass or fail.
@@ -87,10 +90,13 @@ def validate(catalog, files=None):
                 errors.append(f"{name}: {key} must be a boolean")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
+        if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
+            errors.append(f"{name}: fixture {fixture} is listed as unmeasured")
     if files is not None:
         files = list(files)
         patterns = [("shared", pattern) for pattern in catalog.get("shared", [])]
         patterns += [("fallback", pattern) for pattern in catalog.get("fallback", [])]
+        patterns += [("unmeasured", pattern) for pattern in catalog.get("unmeasured", [])]
         for entry in classes:
             patterns += [(entry.get("name"), pattern) for pattern in entry.get("paths", [])]
             fixture = entry.get("fixture")
@@ -116,10 +122,26 @@ def select(catalog, changed):
             if path == entry["fixture"] or any(fnmatchcase(path, pattern) for pattern in entry["paths"]):
                 reasons[entry["name"]].append(path)
                 matched = True
-        if not matched and any(fnmatchcase(path, pattern) for pattern in catalog.get("fallback", [])):
+        if matched or any(fnmatchcase(path, pattern) for pattern in catalog.get("unmeasured", [])):
+            continue
+        if any(fnmatchcase(path, pattern) for pattern in catalog.get("fallback", [])):
             for files in reasons.values():
                 files.append(path)
     return [entry["name"] for entry in classes if reasons[entry["name"]]], reasons
+
+
+def fallback_files(catalog, changed):
+    """Return the changed files that selected every class only through a `fallback` pattern."""
+    def claimed(path):
+        return any(path == entry["fixture"] or any(fnmatchcase(path, pattern) for pattern in entry["paths"])
+                   for entry in catalog["classes"])
+
+    def matches(path, key):
+        return any(fnmatchcase(path, pattern) for pattern in catalog.get(key, []))
+
+    return [path for path in changed
+            if matches(path, "fallback") and not matches(path, "shared") and not matches(path, "unmeasured")
+            and not claimed(path)]
 
 
 def matrix(catalog, names):
@@ -142,7 +164,7 @@ def matrix(catalog, names):
     return {"include": include}
 
 
-def summary(names, reasons, changed):
+def summary(names, reasons, changed, fallback=()):
     lines = ["## Performance gate plan", ""]
     if not names:
         lines.append(f"No benchmark class covers the {len(changed)} changed files, so nothing is measured.")
@@ -155,6 +177,10 @@ def summary(names, reasons, changed):
         if len(files) > 3:
             shown += f" and {len(files) - 3} more"
         lines.append(f"| {name} | {shown} |")
+    if fallback:
+        lines += ["", "No class claims these files, so they selected every class. Claim them with a class's "
+                  "`paths` in `benchmarks/performance-gate.json` to narrow later runs:", ""]
+        lines += [f"- `{path}`" for path in fallback]
     return "\n".join(lines) + "\n"
 
 
@@ -166,7 +192,7 @@ def plan(arguments):
         return 1
     changed = [line.strip() for line in Path(arguments.changed).read_text(encoding="utf-8").splitlines() if line.strip()]
     names, reasons = select(catalog, changed)
-    text = summary(names, reasons, changed)
+    text = summary(names, reasons, changed, fallback_files(catalog, changed))
     print(text)
     outputs = {"matrix": json.dumps(matrix(catalog, names), separators=(",", ":")),
                "count": str(len(names))}
@@ -197,7 +223,10 @@ def verdict(arguments):
     if error:
         print(f"::error::{error}")
         return 1
-    print("No benchmark class was selected." if count == 0 else f"All {count} benchmark comparisons passed.")
+    if count == 0:
+        print("::notice::No benchmark class covers the changed files, so the gate measured nothing.")
+    else:
+        print(f"All {count} benchmark comparisons passed.")
     return 0
 
 

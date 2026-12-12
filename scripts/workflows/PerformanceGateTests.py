@@ -3,13 +3,14 @@ import os
 import re
 import subprocess
 import unittest
+from fnmatch import fnmatchcase
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
 import yaml
 
-from PerformanceGate import DEFAULTS, ROOT, judge, load_catalog, main, matrix, select, validate
+from PerformanceGate import DEFAULTS, ROOT, fallback_files, judge, load_catalog, main, matrix, select, summary, validate
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
@@ -18,7 +19,8 @@ COMPARE = ROOT / ".github/workflows/benchmark-compare.yml"
 SAMPLE = {
     "label": "run-performance-benchmarks",
     "shared": [".github/workflows/benchmark-compare.yml"],
-    "fallback": ["src/Respire/*.cs"],
+    "fallback": ["src/Respire/*.cs", "benchmarks/Respire.Benchmarks/*.cs"],
+    "unmeasured": ["benchmarks/Respire.Benchmarks/TransportBenchmarks.cs"],
     "classes": [
         {"name": "parser", "fixture": "benchmarks/Respire.Benchmarks/ParserBenchmarks.cs",
          "filter": "*ParserBenchmarks*", "expected-case-count": 2, "expected-methods": "Parse",
@@ -54,17 +56,35 @@ class CatalogTests(unittest.TestCase):
             self.assertNotIn(key, seen, f"{entry['name']} repeats {seen.get(key)}")
             seen[key] = entry["name"]
 
+    def test_every_benchmark_source_is_a_fixture_unmeasured_or_a_helper(self):
+        catalog = load_catalog()
+        fixtures = {entry["fixture"] for entry in catalog["classes"]}
+        unmeasured = catalog.get("unmeasured", [])
+        sources = [path for path in tracked_files()
+                   if path.startswith("benchmarks/Respire.Benchmarks/") and path.endswith(".cs")]
+        for path in sources:
+            with self.subTest(path=path):
+                declares = "[Benchmark" in (ROOT / path).read_text(encoding="utf-8")
+                listed = any(fnmatchcase(path, pattern) for pattern in unmeasured)
+                if declares:
+                    self.assertTrue(path in fixtures or listed,
+                                    "add the fixture as a class, or to unmeasured if the gate does not run it")
+                else:
+                    self.assertFalse(listed, "a helper must fall back to every class, not be unmeasured")
+                    self.assertEqual(select(catalog, [path])[0], [entry["name"] for entry in catalog["classes"]])
+
     def test_validation_rejects_malformed_classes(self):
         catalog = json.loads(json.dumps(SAMPLE))
         catalog["classes"][0].update({"fixture": "../Parser.cs", "expected-case-count": 0, "typo": 1,
                                       "zero-allocation-methods": "Other", "job": "Long",
                                       "redis-server": "true", "retained-memory-group-field": "policy"})
+        catalog["unmeasured"] = ["benchmarks/Respire.Benchmarks/CacheBenchmarks.cs"]
         catalog["classes"][1]["name"] = "parser"
         del catalog["classes"][1]["paths"]
         errors = "\n".join(validate(catalog))
         for expected in ("unknown key typo", "duplicate class name", "fixture must be", "expected-case-count",
                          "zero-allocation-methods", "job must be", "redis-server must be a boolean",
-                         "group field and values", "missing paths"):
+                         "group field and values", "missing paths", "is listed as unmeasured"):
             self.assertIn(expected, errors)
 
     def test_validation_rejects_patterns_and_fixtures_that_match_nothing(self):
@@ -94,6 +114,19 @@ class SelectionTests(unittest.TestCase):
     def test_unclaimed_core_source_falls_back_to_every_class(self):
         self.assertEqual(self.selected("src/Respire/RespireClient.cs"), ["parser", "cache"])
         self.assertEqual(self.selected("src/Respire/Internal/ClientCore.cs"), ["parser", "cache"])
+
+    def test_unclaimed_benchmark_helpers_fall_back_to_every_class(self):
+        self.assertEqual(self.selected("benchmarks/Respire.Benchmarks/BenchmarkRedisServer.cs"), ["parser", "cache"])
+
+    def test_unmeasured_fixtures_select_nothing(self):
+        self.assertEqual(self.selected("benchmarks/Respire.Benchmarks/TransportBenchmarks.cs"), [])
+
+    def test_fallback_files_lists_only_files_that_fell_back(self):
+        changed = ["src/Respire/RespireClient.cs", "src/Respire/Protocol/RespParser.cs",
+                   "benchmarks/Respire.Benchmarks/TransportBenchmarks.cs", ".github/workflows/benchmark-compare.yml",
+                   "benchmarks/Respire.Benchmarks/BenchmarkRedisServer.cs", "docs/README.md"]
+        self.assertEqual(fallback_files(SAMPLE, changed),
+                         ["src/Respire/RespireClient.cs", "benchmarks/Respire.Benchmarks/BenchmarkRedisServer.cs"])
 
     def test_claimed_source_does_not_fall_back(self):
         self.assertEqual(self.selected("src/Respire/Protocol/RespParser.cs", "docs/README.md"), ["parser"])
@@ -142,6 +175,14 @@ class MatrixTests(unittest.TestCase):
             self.assertEqual(outputs["count"], "1")
             self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
             self.assertIn("| parser | `src/Respire/Protocol/RespParser.cs` |", (root / "summary").read_text())
+            self.assertNotIn("No class claims these files", (root / "summary").read_text())
+
+    def test_summary_lists_fallback_files(self):
+        changed = ["src/Respire/RespireClient.cs"]
+        names, reasons = select(SAMPLE, changed)
+        text = summary(names, reasons, changed, fallback_files(SAMPLE, changed))
+        self.assertIn("No class claims these files", text)
+        self.assertIn("- `src/Respire/RespireClient.cs`", text)
 
 
 class VerdictTests(unittest.TestCase):
@@ -156,8 +197,11 @@ class VerdictTests(unittest.TestCase):
         self.assertIn("did not pass", judge("success", "skipped", 2))
 
     def test_verdict_command_exit_codes(self):
-        with mock.patch("builtins.print"):
+        with mock.patch("builtins.print") as output:
             self.assertEqual(main(["verdict", "--plan-result", "success", "--compare-result", "skipped", "--count", ""]), 0)
+        printed = [str(call.args[0]) for call in output.call_args_list]
+        self.assertTrue(any(line.startswith("::notice::") for line in printed), printed)
+        with mock.patch("builtins.print"):
             self.assertEqual(main(["verdict", "--plan-result", "success", "--compare-result", "failure", "--count", "4"]), 1)
 
 
