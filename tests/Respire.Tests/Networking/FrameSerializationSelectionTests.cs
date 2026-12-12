@@ -196,6 +196,30 @@ public class FrameSerializationSelectionTests
     }
 
     [Test]
+    public async Task GateAdmittedSocketGatheredSetWithoutTheWriteGateThrowsAndPublishesNothing()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply);
+        await using var connection = await ConnectAsync(server);
+        var bytes = Enumerable.Range(0, 32 * 1024).Select(index => (byte)index).ToArray();
+        var payload = new ArraySegment<byte>(bytes);
+        var command = new SetCommand("gathered", new RespireValue(payload.AsMemory()),
+            RespireExpiry.Keep, RespireSetWhen.Always, returnOld: false);
+        await Assert.That(command.GetWriteSizeHint()).IsGreaterThan(0);
+
+        // A plain socket selects the borrowed-payload gathered path, which takes the gate itself.
+        await Assert.That(() =>
+        {
+            _ = connection.SendAsync(new GatheredSetCommand(command, payload, GatheredSetWriteLease.Rent()),
+                admittedUnderWriteGate: true);
+        }).ThrowsExactly<InvalidOperationException>();
+        await Assert.That(connection.InspectForTests().Inflight.Count).IsEqualTo(0);
+
+        using var reply = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["PING"]);
+    }
+
+    [Test]
     public async Task StreamGatheredSetSerializesIntoTheActiveBufferWithoutScratch()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
