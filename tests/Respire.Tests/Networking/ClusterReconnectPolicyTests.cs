@@ -647,11 +647,9 @@ public class ClusterReconnectPolicyTests
     [Arguments("dedicated")]
     public async Task FailedNewAskTargetReportsFailedDiscovery(string path)
     {
-        // Keep the port reserved without listening so the redirect deterministically fails.
-        using var unavailable = new System.Net.Sockets.Socket(System.Net.Sockets.AddressFamily.InterNetwork,
-            System.Net.Sockets.SocketType.Stream, System.Net.Sockets.ProtocolType.Tcp);
-        unavailable.Bind(new System.Net.IPEndPoint(System.Net.IPAddress.Loopback, 0));
-        var endpoint = new RespireEndpoint("127.0.0.1", ((System.Net.IPEndPoint)unavailable.LocalEndPoint!).Port);
+        // Keep the port reserved and refusing connections so the redirect deterministically fails fast.
+        using var unavailable = new ReservedUnavailablePort();
+        var endpoint = new RespireEndpoint("127.0.0.1", unavailable.Port);
         await using var seed = new FakeRespServer(FakeRespServer.OkReply, "*0\r\n"u8.ToArray());
 #pragma warning disable RESP010 // Test-owned client isolates discovery retry budgets, backoff, and observer state for this scenario.
         await using var client = await RespireClient.ConnectAsync(Options(seed.Port) with

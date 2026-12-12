@@ -149,11 +149,10 @@ public class TlsFailureHintTests
     [Test]
     public async Task RefusedConnection_KeepsItsMessage()
     {
-        // A bound socket that never listens refuses connections and keeps the port, so a
-        // listener started by a parallel test cannot take it.
-        using var bound = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        bound.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var port = ((IPEndPoint)bound.LocalEndPoint!).Port;
+        // The reserved port refuses connections on every platform, and a listener started by a
+        // parallel test cannot take it.
+        using var reserved = new ReservedUnavailablePort();
+        var port = reserved.Port;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
 
         foreach (var useTls in new[] { false, true })
