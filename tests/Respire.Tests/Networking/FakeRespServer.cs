@@ -362,7 +362,20 @@ internal sealed class FakeRespServer : IAsyncDisposable
                     continue;
                 }
 
-                socket.NoDelay = true;
+                try
+                {
+                    socket.NoDelay = true;
+                }
+                catch (SocketException error) when (!_cts.IsCancellationRequested
+                    && error.SocketErrorCode == SocketError.InvalidArgument)
+                {
+                    // macOS returns a queued connection that its peer already reset, and setting
+                    // TCP_NODELAY on it fails with EINVAL. Like the Windows accept failure above,
+                    // this peer consumes no accepted-connection slot; keep serving replacements.
+                    socket.Dispose();
+                    _peerClosed.TrySetResult();
+                    continue;
+                }
 
                 lock (_receivedCommands)
                 {
