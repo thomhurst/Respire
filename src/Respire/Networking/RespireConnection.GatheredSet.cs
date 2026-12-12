@@ -33,7 +33,7 @@ internal sealed partial class RespireConnection
             {
                 return TryEnqueueDirect(in command, command.GetWriteSizeHint(), source, deadline,
                     out startedBatch, out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore,
-                    discardedOperation, discardedErrorAttempts, writeObservation);
+                    discardedOperation, discardedErrorAttempts, writeObservation, gateHeld: true);
             }
 
             var mark = _activeBuffer.Count;

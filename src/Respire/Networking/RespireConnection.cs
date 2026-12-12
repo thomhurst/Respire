@@ -1561,27 +1561,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             RespireTelemetry.ErrorObservation observation, bool deferFlush, CommandDeadline deadline);
     }
 
-    // Own only gates entered here; batch admission already holds its outer gate on this thread.
-    private readonly struct WriteGateScope : IDisposable
-    {
-        private readonly Lock? _ownedGate;
-
-        internal WriteGateScope(Lock gate)
-        {
-            if (gate.IsHeldByCurrentThread)
-            {
-                _ownedGate = null;
-            }
-            else
-            {
-                gate.Enter();
-                _ownedGate = gate;
-            }
-        }
-
-        public void Dispose() => _ownedGate?.Exit();
-    }
-
     /// <summary>Captures the original timeout budget for an ordered pipeline's admission.</summary>
     internal CommandDeadline CreateCommandDeadline() => CommandDeadline.After(_commandTimeoutMilliseconds);
 
@@ -2533,9 +2512,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         try
         {
+            // Only batch admission defers the flush, and it holds this connection's write gate.
             enqueued = TryEnqueue(
                 in command, source, commandDeadline, out startedBatch, discardRepliesBefore,
-                retainRepliesBefore: false, writeObservation: writeObservation);
+                retainRepliesBefore: false, writeObservation: writeObservation, gateHeld: deferFlush);
         }
         catch (RespireConnectionRetiredException error) when (!IsMaintenanceDrainBarrier<TCommand>()
             && TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone))
@@ -2710,7 +2690,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         out bool startedBatch,
         int discardRepliesBefore = 0,
         bool retainRepliesBefore = false,
-        CommandWriteObservation? writeObservation = null)
+        CommandWriteObservation? writeObservation = null,
+        bool gateHeld = false)
         where TCommand : struct, IRespCommand
         => TryEnqueue(
             in command,
@@ -2720,7 +2701,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             out _,
             trackWrite: false,
             discardRepliesBefore,
-            retainRepliesBefore, writeObservation: writeObservation);
+            retainRepliesBefore, writeObservation: writeObservation, gateHeld: gateHeld);
 
     private bool TryEnqueueForWrite<TCommand>(
         in TCommand command,
@@ -2805,7 +2786,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         int discardRepliesBefore = 0,
         bool retainRepliesBefore = false,
         string? discardedOperation = null,
-        int discardedErrorAttempts = 0, CommandWriteObservation? writeObservation = null)
+        int discardedErrorAttempts = 0, CommandWriteObservation? writeObservation = null,
+        bool gateHeld = false)
         where TCommand : struct, IRespCommand
     {
         startedBatch = false;
@@ -2831,7 +2813,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         var writeSizeHint = command.GetWriteSizeHint();
 
-        if (_stream is null && writeSizeHint > 0 && typeof(TCommand) == typeof(GatheredSetCommand))
+        var gatheredSet = writeSizeHint > 0 && typeof(TCommand) == typeof(GatheredSetCommand);
+
+        if (gatheredSet && _stream is null)
         {
             var gathered = Unsafe.As<TCommand, GatheredSetCommand>(ref Unsafe.AsRef(in command));
             return TryEnqueueGathered(in gathered, source, commandDeadline, out startedBatch,
@@ -2839,7 +2823,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 discardedErrorAttempts, writeObservation);
         }
 
-        if (writeSizeHint > ScratchRetainLimit)
+        // A batch member already holds the gate, so scratch would only add a copy. A TLS gathered
+        // SET is an 8 KiB or larger raw value with no encoding work to move outside the gate.
+        if (gateHeld || gatheredSet || writeSizeHint > ScratchRetainLimit)
         {
             return TryEnqueueDirect(
                 in command,
@@ -2851,7 +2837,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 trackWrite,
                 discardRepliesBefore,
                 retainRepliesBefore,
-                discardedOperation, discardedErrorAttempts, writeObservation);
+                discardedOperation, discardedErrorAttempts, writeObservation, gateHeld);
         }
 
         var scratch = _serializeScratch ??= new WriteBuffer(ScratchInitialSize);
@@ -2864,7 +2850,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             writer.Complete();
             var frame = scratch.WrittenMemory.Span;
 
-            using (new WriteGateScope(_writeGate))
+            lock (_writeGate)
             {
                 ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
 
@@ -2955,6 +2941,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// Commands whose complete-frame bound exceeds scratch retention serialize directly into
     /// the active buffer under the gate, avoiding an oversized scratch rental and frame copy.
     /// The current command's bound selects this path independently of earlier traffic.
+    /// With <paramref name="gateHeld"/>, the caller already holds the gate and has checked
+    /// death, streaming, credential renewal and ring capacity under it; only the gate changes
+    /// those, so they still hold.
     /// </summary>
     private bool TryEnqueueDirect<TCommand>(
         in TCommand command,
@@ -2967,13 +2956,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         int discardRepliesBefore,
         bool retainRepliesBefore,
         string? discardedOperation,
-        int discardedErrorAttempts, CommandWriteObservation? writeObservation = null)
+        int discardedErrorAttempts, CommandWriteObservation? writeObservation = null,
+        bool gateHeld = false)
         where TCommand : struct, IRespCommand
     {
-        startedBatch = false;
-        writeTask = null;
+        if (gateHeld)
+        {
+            Debug.Assert(_writeGate.IsHeldByCurrentThread, "The caller must hold the write gate.");
+            Debug.Assert(!IsDead && !_streamingActive && _inflight.HasCapacity(discardRepliesBefore + 1),
+                "The gate holder must have checked admission before appending.");
+            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out startedBatch,
+                out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore, discardedOperation,
+                discardedErrorAttempts, writeObservation);
+        }
 
-        using (new WriteGateScope(_writeGate))
+        lock (_writeGate)
         {
             ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
 
@@ -2986,75 +2983,99 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 || (_credentialRenewalPending && typeof(TCommand) != typeof(CredentialRenewalAuthCommand))
                 || !_inflight.HasCapacity(discardRepliesBefore + 1))
             {
+                startedBatch = false;
+                writeTask = null;
                 return false;
             }
 
-            var mark = _activeBuffer.Count;
-            startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
+            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out startedBatch,
+                out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore, discardedOperation,
+                discardedErrorAttempts, writeObservation);
+        }
+    }
 
-            try
+    /// <summary>Serializes an admitted command into the active buffer; the caller holds the gate.</summary>
+    private bool AppendDirect<TCommand>(
+        in TCommand command,
+        int writeSizeHint,
+        PendingResponse source,
+        CommandDeadline commandDeadline,
+        out bool startedBatch,
+        out Task? writeTask,
+        bool trackWrite,
+        int discardRepliesBefore,
+        bool retainRepliesBefore,
+        string? discardedOperation,
+        int discardedErrorAttempts, CommandWriteObservation? writeObservation)
+        where TCommand : struct, IRespCommand
+    {
+        writeTask = null;
+
+        var mark = _activeBuffer.Count;
+        startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
+
+        try
+        {
+            var writer = new RespWriter(_activeBuffer, writeSizeHint);
+            command.Write(ref writer);
+            command.ValidateAdmission();
+
+            if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
             {
-                var writer = new RespWriter(_activeBuffer, writeSizeHint);
-                command.Write(ref writer);
-                command.ValidateAdmission();
-
-                if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
-                {
-                    source.BindMutationFence(command.GetMutationFence());
-                }
-
-                writer.Complete();
-            }
-            catch
-            {
-                _activeBuffer.TruncateTo(mark);
-                throw;
-            }
-
-            if (_responseTimeout is not null)
-            {
-                _activeReplyCount += discardRepliesBefore + 1;
-            }
-
-            var writeStart = StampWritePosition(source, _activeBuffer.Count - mark);
-            writeObservation?.RecordQueued(this, writeStart, _producerProgress.EnqueuedBytes);
-            StampDeadline(source, commandDeadline);
-
-            for (var i = 0; i < discardRepliesBefore; i++)
-            {
-                if (!retainRepliesBefore && source.ErrorAttempts != 0)
-                {
-                    _inflight.EnqueueDiscard(null, writeStart, source.ErrorAttempts);
-                }
-                else
-                {
-                    _inflight.Enqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
-                }
+                source.BindMutationFence(command.GetMutationFence());
             }
 
-            if (discardedOperation is not null || discardedErrorAttempts != 0)
+            writer.Complete();
+        }
+        catch
+        {
+            _activeBuffer.TruncateTo(mark);
+            throw;
+        }
+
+        if (_responseTimeout is not null)
+        {
+            _activeReplyCount += discardRepliesBefore + 1;
+        }
+
+        var writeStart = StampWritePosition(source, _activeBuffer.Count - mark);
+        writeObservation?.RecordQueued(this, writeStart, _producerProgress.EnqueuedBytes);
+        StampDeadline(source, commandDeadline);
+
+        for (var i = 0; i < discardRepliesBefore; i++)
+        {
+            if (!retainRepliesBefore && source.ErrorAttempts != 0)
             {
-                _inflight.EnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
+                _inflight.EnqueueDiscard(null, writeStart, source.ErrorAttempts);
             }
             else
             {
-                _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
+                _inflight.Enqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, writeStart);
             }
-
-            command.OnAccepted();
-
-            if (_zoneReads is not null && command.ReadKind != ReadCommandKind.None)
-            {
-                _zoneReads.Increment();
-            }
-
-            if (trackWrite)
-            {
-                writeTask = _activeBuffer.WriteCompletion;
-            }
-
-            return true;
         }
+
+        if (discardedOperation is not null || discardedErrorAttempts != 0)
+        {
+            _inflight.EnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
+        }
+        else
+        {
+            _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
+        }
+
+        command.OnAccepted();
+
+        if (_zoneReads is not null && command.ReadKind != ReadCommandKind.None)
+        {
+            _zoneReads.Increment();
+        }
+
+        if (trackWrite)
+        {
+            writeTask = _activeBuffer.WriteCompletion;
+        }
+
+        return true;
     }
 
     // Stamp byte offsets under the write gate before publishing reply slots.
