@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using Microsoft.Extensions.VectorData;
+using Respire.Search;
 using VectorData.ConformanceTests.Support;
 
 namespace Respire.VectorData.Conformance.Tests;
@@ -11,6 +13,17 @@ internal sealed class HashTestStore(RedisServerFixture server, RespireProtocol p
     private readonly List<IDisposable> _handles = [];
     private readonly HashSet<string> _collections = [];
     private RespireClient? _client;
+
+    internal ValueTask<RespireSearchIndexInfo> GetIndexInfoAsync(string collectionName, CancellationToken cancellationToken)
+        => InitialIndexScan.GetIndexInfoAsync(_client!, (RespireVectorStore)DefaultVectorStore, collectionName, cancellationToken);
+
+    public override async Task WaitForDataAsync<TKey, TRecord>(VectorStoreCollection<TKey, TRecord> collection,
+        int recordCount, Expression<Func<TRecord, bool>>? filter = null,
+        Expression<Func<TRecord, object?>>? vectorProperty = null, int? vectorSize = null, object? dummyVector = null)
+    {
+        await InitialIndexScan.WaitAsync(_client!, (RespireVectorStore)DefaultVectorStore, collection.Name).ConfigureAwait(false);
+        await base.WaitForDataAsync(collection, recordCount, filter, vectorProperty, vectorSize, dummyVector).ConfigureAwait(false);
+    }
 
     public override string DefaultDistanceFunction => DistanceFunction.CosineDistance;
 
