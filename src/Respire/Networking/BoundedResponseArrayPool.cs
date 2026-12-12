@@ -9,7 +9,7 @@ internal sealed class BoundedResponseArrayPool<T> : ArrayPool<T>
     private const int SmallBucketCapacity = 256;
     private const int MediumBucketCapacity = 16;
     private const int LargeBucketCapacity = 1;
-    private readonly LockFreeStack<T[]>[] _buckets;
+    private readonly StripedTryLockStack<T[]>[] _buckets;
     private readonly int _maximumLength;
 
     internal BoundedResponseArrayPool(int smallMaximum, int mediumMaximum, int maximumLength)
@@ -30,7 +30,7 @@ internal sealed class BoundedResponseArrayPool<T> : ArrayPool<T>
         }
 
         _maximumLength = maximumLength;
-        _buckets = new LockFreeStack<T[]>[BitOperations.Log2((uint)maximumLength) - 3];
+        _buckets = new StripedTryLockStack<T[]>[BitOperations.Log2((uint)maximumLength) - 3];
 
         for (var index = 0; index < _buckets.Length; index++)
         {
@@ -48,7 +48,7 @@ internal sealed class BoundedResponseArrayPool<T> : ArrayPool<T>
                 capacity = MediumBucketCapacity;
             }
 
-            _buckets[index] = new LockFreeStack<T[]>(capacity);
+            _buckets[index] = new StripedTryLockStack<T[]>(capacity);
         }
     }
 

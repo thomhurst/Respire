@@ -5,7 +5,7 @@ using Respire.Networking;
 namespace Respire.Benchmarks;
 
 [MemoryDiagnoser]
-public class LockFreeStackMultithreadedBenchmarks
+public class StripedTryLockStackMultithreadedBenchmarks
 {
     private const int MaximumRetained = 4096;
     private const int WorkerCount = 8;
@@ -14,7 +14,7 @@ public class LockFreeStackMultithreadedBenchmarks
 
     private readonly Barrier _barrier = new(WorkerCount + 1);
     private readonly int[] _results = new int[WorkerCount];
-    private LockFreeStack<PoolBenchmarkItem> _lockFreeStack = null!;
+    private StripedTryLockStack<PoolBenchmarkItem> _stack = null!;
     private ObjectPool<PoolBenchmarkItem, PoolBenchmarkItemPolicy> _reservoir = null!;
     private Thread[] _workers = null!;
     private Exception? _workerException;
@@ -24,14 +24,14 @@ public class LockFreeStackMultithreadedBenchmarks
     [GlobalSetup]
     public void Setup()
     {
-        _lockFreeStack = new LockFreeStack<PoolBenchmarkItem>(MaximumRetained);
+        _stack = new StripedTryLockStack<PoolBenchmarkItem>(MaximumRetained);
         _reservoir = new ObjectPool<PoolBenchmarkItem, PoolBenchmarkItemPolicy>(MaximumRetained);
 
         var reservoirItems = new PoolBenchmarkItem[WorkerCount];
 
         for (var i = 0; i < WorkerCount; i++)
         {
-            _lockFreeStack.TryPush(new PoolBenchmarkItem());
+            _stack.TryPush(new PoolBenchmarkItem());
             reservoirItems[i] = _reservoir.Rent();
         }
 
@@ -70,7 +70,7 @@ public class LockFreeStackMultithreadedBenchmarks
     }
 
     [Benchmark(Baseline = true, OperationsPerInvoke = OperationsPerInvoke)]
-    public int LockFreeStackRentReturn() => Run(Workload.LockFreeStack);
+    public int StripedTryLockStackRentReturn() => Run(Workload.StripedTryLockStack);
 
     [Benchmark(OperationsPerInvoke = OperationsPerInvoke)]
     public int ReservoirRentReturn() => Run(Workload.Reservoir);
@@ -115,7 +115,7 @@ public class LockFreeStackMultithreadedBenchmarks
             {
                 _results[workerIndex] = _workload switch
                 {
-                    Workload.LockFreeStack => RunLockFreeStack(),
+                    Workload.StripedTryLockStack => RunStripedTryLockStack(),
                     Workload.Reservoir => RunReservoir(),
                     Workload.ReservoirScoped => RunReservoirScoped(),
                     _ => throw new InvalidOperationException($"Unknown workload: {_workload}"),
@@ -132,19 +132,19 @@ public class LockFreeStackMultithreadedBenchmarks
         }
     }
 
-    private int RunLockFreeStack()
+    private int RunStripedTryLockStack()
     {
         var result = 0;
 
         for (var i = 0; i < OperationsPerWorker; i++)
         {
-            if (!_lockFreeStack.TryPop(out var item))
+            if (!_stack.TryPop(out var item))
             {
                 item = new PoolBenchmarkItem();
             }
 
             result += item.Value;
-            _lockFreeStack.TryPush(item);
+            _stack.TryPush(item);
         }
 
         return result;
@@ -179,7 +179,7 @@ public class LockFreeStackMultithreadedBenchmarks
 
     private enum Workload
     {
-        LockFreeStack,
+        StripedTryLockStack,
         Reservoir,
         ReservoirScoped,
     }
