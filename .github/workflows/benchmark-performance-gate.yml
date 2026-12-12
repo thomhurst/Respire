@@ -2,7 +2,9 @@ name: Performance gate
 
 # One label measures every benchmark class that the pull request's changed paths select.
 # benchmarks/performance-gate.json maps paths to classes; scripts/workflows/PerformanceGate.py
-# plans the matrix and combines the class results into the final verdict job.
+# plans the matrix, finds suspected regressions in the class results, and combines everything
+# into the final verdict job. Classes with a suspected regression are measured once more, and
+# the verdict fails only on a regression that the repeat shows again.
 on:
   pull_request:
     types: [labeled]
@@ -67,24 +69,93 @@ jobs:
       job: ${{ matrix.job }}
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
-  verdict:
-    name: Performance gate
+  assess:
+    name: Find suspected regressions
     needs: [plan, compare]
-    if: always() && github.event.label.name == 'run-performance-benchmarks'
+    if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    outputs:
+      suspected: ${{ steps.assess.outputs.suspected }}
+      matrix: ${{ steps.assess.outputs.matrix }}
+      count: ${{ steps.assess.outputs.count }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
-          sparse-checkout: scripts/workflows/PerformanceGate.py
+          sparse-checkout: |
+            scripts/workflows/PerformanceGate.py
+            benchmarks/performance-gate.json
           sparse-checkout-cone-mode: false
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: performance-measure-*
+          path: measurements
+      - name: Compare each class with both baselines
+        id: assess
+        env:
+          PLAN_MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: python3 scripts/workflows/PerformanceGate.py assess --matrix "$PLAN_MATRIX" --results measurements
+
+  repeat:
+    name: Repeat ${{ matrix.name }}
+    needs: [plan, assess]
+    if: needs.assess.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.assess.outputs.matrix) }}
+    uses: ./.github/workflows/benchmark-compare.yml
+    with:
+      event-base-sha: ${{ github.event.pull_request.base.sha }}
+      candidate-sha: ${{ github.sha }}
+      expected-head-sha: ${{ github.event.pull_request.head.sha }}
+      fixture: ${{ matrix.fixture }}
+      filter: ${{ matrix.filter }}
+      expected-case-count: ${{ matrix.expected_case_count }}
+      expected-methods: ${{ matrix.expected_methods }}
+      zero-allocation-methods: ${{ matrix.zero_allocation_methods }}
+      redis-server: ${{ matrix.redis_server }}
+      retained-memory: ${{ matrix.retained_memory }}
+      retained-memory-stages: ${{ matrix.retained_memory_stages }}
+      retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
+      retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      job: ${{ matrix.job }}
+      artifact-prefix: ${{ matrix.artifact_prefix }}
+
+
+  verdict:
+    name: Performance gate
+    needs: [plan, compare, assess, repeat]
+    if: always() && github.event.label.name == 'run-performance-benchmarks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            scripts/workflows/PerformanceGate.py
+            benchmarks/performance-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.assess.outputs.count != '0' && needs.repeat.result == 'success'
+        with:
+          pattern: performance-repeat-*
+          path: repeats
       - name: Combine the class results
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           COMPARE_RESULT: ${{ needs.compare.result }}
+          ASSESS_RESULT: ${{ needs.assess.result }}
+          REPEAT_RESULT: ${{ needs.repeat.result }}
           CLASS_COUNT: ${{ needs.plan.outputs.count }}
+          SUSPECTED: ${{ needs.assess.outputs.suspected }}
         run: >-
           python3 scripts/workflows/PerformanceGate.py verdict
           --plan-result "$PLAN_RESULT" --compare-result "$COMPARE_RESULT" --count "$CLASS_COUNT"
+          --assess-result "$ASSESS_RESULT" --repeat-result "$REPEAT_RESULT"
+          --suspected "$SUSPECTED" --results repeats
