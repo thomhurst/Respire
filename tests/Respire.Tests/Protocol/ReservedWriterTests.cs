@@ -140,7 +140,7 @@ public class ReservedWriterTests
                 }
             )
             .ToArray();
-        var limit = RespireConnection.ScratchRetainLimit;
+        var limit = CommandWriteSizeHint.DirectSerializationThreshold;
         IRespCommand command = shape switch
         {
             0 => new VectorCommand(RespireCommands.VectorSet.VADD.Verb, key, vector, RespireVectorEncoding.Fp32,
