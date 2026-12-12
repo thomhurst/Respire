@@ -1,0 +1,185 @@
+name: Nightly performance gate
+
+# Measures the current main head against the head of the last successful nightly run, with the
+# benchmark classes that the pull request performance gate selects for the changed paths. This
+# covers pull requests merged without the run-performance-benchmarks label.
+# Like the pull request gate, it finds suspected regressions in the class results, measures those
+# classes once more, and fails on a regression that the repeat shows again, or on a measurement
+# or infrastructure failure. A failed run keeps the previous control, so the next night measures
+# the regressed range again until someone fixes it or moves the control with control-sha.
+# scripts/workflows/NightlyPerformanceGate.py chooses the two heads and plans the matrix.
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+    inputs:
+      control-sha:
+        description: Optional full control SHA on main; otherwise the head of the last successful nightly run
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Select main heads and benchmark classes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      control: ${{ steps.plan.outputs.control }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: List successful nightly runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: >-
+          gh api "repos/$REPOSITORY/actions/workflows/benchmark-nightly-performance.yml/runs?branch=main&status=success&per_page=50"
+          > nightly-runs.json
+      - name: Plan the comparison matrix
+        id: plan
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          HEAD_SHA: ${{ github.sha }}
+          CONTROL_SHA: ${{ inputs.control-sha }}
+        run: >-
+          python3 scripts/workflows/NightlyPerformanceGate.py
+          --runs nightly-runs.json --run-number "$RUN_NUMBER" --head "$HEAD_SHA" --control "$CONTROL_SHA"
+
+  compare:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/benchmark-compare.yml
+    with:
+      event-base-sha: ${{ needs.plan.outputs.control }}
+      candidate-sha: ${{ needs.plan.outputs.candidate }}
+      expected-head-sha: ${{ needs.plan.outputs.candidate }}
+      control-sha: ${{ needs.plan.outputs.control }}
+      plain-candidate: true
+      fixture: ${{ matrix.fixture }}
+      filter: ${{ matrix.filter }}
+      expected-case-count: ${{ matrix.expected_case_count }}
+      expected-methods: ${{ matrix.expected_methods }}
+      zero-allocation-methods: ${{ matrix.zero_allocation_methods }}
+      redis-server: ${{ matrix.redis_server }}
+      retained-memory: ${{ matrix.retained_memory }}
+      retained-memory-stages: ${{ matrix.retained_memory_stages }}
+      retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
+      retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      job: ${{ matrix.job }}
+      interval-gate: true
+      artifact-prefix: ${{ matrix.artifact_prefix }}
+
+  assess:
+    name: Find suspected regressions
+    needs: [plan, compare]
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      suspected: ${{ steps.assess.outputs.suspected }}
+      matrix: ${{ steps.assess.outputs.matrix }}
+      count: ${{ steps.assess.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            scripts/workflows/PerformanceGate.py
+            benchmarks/performance-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: performance-measure-*
+          path: measurements
+      - name: Compare each class with both baselines
+        id: assess
+        env:
+          PLAN_MATRIX: ${{ needs.plan.outputs.matrix }}
+        run: python3 scripts/workflows/PerformanceGate.py assess --matrix "$PLAN_MATRIX" --results measurements
+
+  repeat:
+    name: Repeat ${{ matrix.name }}
+    needs: [plan, assess]
+    if: needs.assess.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.assess.outputs.matrix) }}
+    uses: ./.github/workflows/benchmark-compare.yml
+    with:
+      event-base-sha: ${{ needs.plan.outputs.control }}
+      candidate-sha: ${{ needs.plan.outputs.candidate }}
+      expected-head-sha: ${{ needs.plan.outputs.candidate }}
+      control-sha: ${{ needs.plan.outputs.control }}
+      plain-candidate: true
+      fixture: ${{ matrix.fixture }}
+      filter: ${{ matrix.filter }}
+      expected-case-count: ${{ matrix.expected_case_count }}
+      expected-methods: ${{ matrix.expected_methods }}
+      zero-allocation-methods: ${{ matrix.zero_allocation_methods }}
+      redis-server: ${{ matrix.redis_server }}
+      retained-memory: ${{ matrix.retained_memory }}
+      retained-memory-stages: ${{ matrix.retained_memory_stages }}
+      retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
+      retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      job: ${{ matrix.job }}
+      interval-gate: true
+      artifact-prefix: ${{ matrix.artifact_prefix }}
+
+  verdict:
+    name: Nightly performance gate
+    needs: [plan, compare, assess, repeat]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: |
+            scripts/workflows/PerformanceGate.py
+            benchmarks/performance-gate.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: needs.assess.outputs.count != '0' && needs.repeat.result == 'success'
+        with:
+          pattern: performance-repeat-*
+          path: repeats
+      - name: Combine the class results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          COMPARE_RESULT: ${{ needs.compare.result }}
+          ASSESS_RESULT: ${{ needs.assess.result }}
+          REPEAT_RESULT: ${{ needs.repeat.result }}
+          CLASS_COUNT: ${{ needs.plan.outputs.count }}
+          SUSPECTED: ${{ needs.assess.outputs.suspected }}
+        run: >-
+          python3 scripts/workflows/PerformanceGate.py verdict
+          --plan-result "$PLAN_RESULT" --compare-result "$COMPARE_RESULT" --count "$CLASS_COUNT"
+          --assess-result "$ASSESS_RESULT" --repeat-result "$REPEAT_RESULT"
+          --suspected "$SUSPECTED" --results repeats
