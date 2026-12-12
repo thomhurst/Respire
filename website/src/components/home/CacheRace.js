@@ -1,18 +1,20 @@
 import {useEffect, useRef, useState} from 'react';
 import clsx from 'clsx';
 import {prefersReducedMotion, useSeen} from './useDemo';
+import benchmarks from '@site/src/data/benchmark-headlines.json';
 import styles from './demos.module.css';
 
 const slowdown = 10_000;
-const serverNs = 186_500;
-const cacheNs = 151.5;
+const serverNs = benchmarks.cacheGet.serverNs;
+const cacheNs = benchmarks.cacheGet.hitNs;
 
 function formatNs(ns) {
   return ns >= 1000 ? `${(ns / 1000).toFixed(1)} μs` : `${ns.toFixed(1)} ns`;
 }
 
 // Replays one GET from each path, stretched 10,000 times so the server
-// round trip is visible. The cache hit still finishes in under 2 ms.
+// round trip is visible. Both durations come from benchmark-headlines.json,
+// which the weekly comparison benchmark refreshes.
 export default function CacheRace() {
   const [ref, seen] = useSeen();
   const [elapsedNs, setElapsedNs] = useState(0);
@@ -80,7 +82,7 @@ export default function CacheRace() {
         </div>
       </div>
       <div className={styles.stageFooter}>
-        <p>{serverDone ? 'Same GET, about 1,200 times sooner from the cache.' : `Replaying ${slowdown.toLocaleString('en')} times slower than real time`}</p>
+        <p>{serverDone ? `Same GET, about ${benchmarks.cacheGet.speedup} times sooner from the cache.` : `Replaying ${slowdown.toLocaleString('en')} times slower than real time`}</p>
         <button type="button" className={styles.stageButton} onClick={play}>Replay</button>
       </div>
     </div>

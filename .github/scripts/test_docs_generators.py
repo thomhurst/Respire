@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -193,6 +194,110 @@ class BenchmarkDocsTests(unittest.TestCase):
     def test_rejects_missing_reports(self) -> None:
         with self.assertRaisesRegex(ValueError, "No BenchmarkDotNet reports"):
             benchmark_docs.build_document([], Path("results"), "abc", "now", "run")
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+CACHE_REPORT = "Respire.Benchmarks.ClientSideCachingBenchmarks-report-github.md"
+
+
+def write_cache_report(root: Path, artifact: str, hit: str, server: str, other: str) -> Path:
+    report = root / artifact / "results" / CACHE_REPORT
+    report.parent.mkdir(parents=True)
+    report.write_text(
+        "| Method | Categories | Mean | Ratio |\n"
+        "|---|---|---:|---:|\n"
+        f"| StackExchange_Get_ServerRead | GET hot | {other} | 1.00 |\n"
+        f"| Respire_Get_ServerRead | GET hot | {server} | 0.90 |\n"
+        f"| Respire_Get_ClientCacheHit | GET hot | {hit} | 0.001 |\n"
+        "| StackExchange_HGet_ServerRead | HGET hot | 90 μs | 1.00 |\n"
+        "| Respire_HGet_ServerRead | HGET hot | 80 μs | 0.89 |\n"
+        "| Respire_HGet_ClientCacheHit | HGET hot | 300 ns | 0.003 |",
+        encoding="utf-8",
+    )
+    return report
+
+
+class BenchmarkHeadlineTests(unittest.TestCase):
+    def test_formats_durations_for_prose(self) -> None:
+        self.assertEqual("93 ns", benchmark_docs.format_duration(92.86))
+        self.assertEqual("62.1 μs", benchmark_docs.format_duration(62_089.61))
+        self.assertEqual("1.5 ms", benchmark_docs.format_duration(1_500_000))
+
+    def test_rounds_speedups_to_two_significant_figures(self) -> None:
+        self.assertEqual("670", benchmark_docs.format_speedup(668.6))
+        self.assertEqual("1,200", benchmark_docs.format_speedup(1_234))
+        self.assertEqual("95", benchmark_docs.format_speedup(95.4))
+        self.assertEqual("9.5", benchmark_docs.format_speedup(9.46))
+
+    def test_takes_get_figures_from_the_latest_framework(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = [
+                write_cache_report(root, "comparison-benchmarks-net10.0", "500 ns", "100 μs", "110 μs"),
+                write_cache_report(root, "comparison-benchmarks-net11.0", "92.86 ns", "62,089.61 ns", "68.14247 μs"),
+            ]
+
+            headlines = benchmark_docs.build_headlines(reports, root, "0123456789abcdef", "now")
+
+        self.assertEqual("net11.0", headlines["framework"])
+        self.assertEqual(".NET 11", headlines["runtime"])
+        self.assertEqual("0123456789ab", headlines["commit"])
+        cache = headlines["cacheGet"]
+        self.assertEqual(92.86, cache["hitNs"])
+        self.assertEqual("93 ns", cache["hit"])
+        self.assertEqual("62.1 μs", cache["server"])
+        self.assertEqual("68.1 μs", cache["stackExchange"])
+        self.assertEqual("670", cache["speedup"])
+
+    def test_takes_every_figure_from_the_chart_run(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports = [
+                write_cache_report(root, "comparison-benchmarks-net11.0-round-1", "100 ns", "50 μs", "60 μs"),
+                write_cache_report(root, "comparison-benchmarks-net11.0-round-2", "200 ns", "70 μs", "100 μs"),
+                write_cache_report(root, "comparison-benchmarks-net11.0-round-3", "150 ns", "65 μs", "80 μs"),
+            ]
+
+            headlines = benchmark_docs.build_headlines(reports, root, "abc", "now")
+            document = benchmark_docs.build_document(reports, root, "abc", "now", "run")
+
+        cache = headlines["cacheGet"]
+        self.assertIn("Run 3.", document)
+        self.assertEqual((150.0, 65_000.0, 80_000.0), (cache["hitNs"], cache["serverNs"], cache["stackExchangeNs"]))
+
+    def test_rejects_results_without_a_cache_get(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = root / "comparison-benchmarks-net11.0" / "Respire.Benchmarks.Other-report-github.md"
+            report.parent.mkdir(parents=True)
+            report.write_text("| Method | Mean |\n|---|---:|\n| Get | 1 ns |", encoding="utf-8")
+
+            with self.assertRaisesRegex(ValueError, "No client-side caching results"):
+                benchmark_docs.build_headlines([report], root, "abc", "now")
+
+    def test_replaces_readme_marker_values(self) -> None:
+        text = "A hit took **<!-- benchmark:cache-get-hit -->1 ns<!-- /benchmark -->**, roughly <!-- benchmark:cache-get-speedup -->2<!-- /benchmark --> times faster."
+
+        updated = benchmark_docs.apply_readme_values(text, {"cache-get-hit": "93 ns", "cache-get-speedup": "670"})
+
+        self.assertEqual(
+            "A hit took **<!-- benchmark:cache-get-hit -->93 ns<!-- /benchmark -->**, roughly <!-- benchmark:cache-get-speedup -->670<!-- /benchmark --> times faster.",
+            updated,
+        )
+
+    def test_rejects_unknown_or_missing_readme_markers(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Unknown benchmark marker 'other'"):
+            benchmark_docs.apply_readme_values("<!-- benchmark:other -->1<!-- /benchmark -->", {})
+        with self.assertRaisesRegex(ValueError, "no benchmark markers"):
+            benchmark_docs.apply_readme_values("No markers here.", {})
+
+    def test_checked_in_readme_matches_checked_in_headlines(self) -> None:
+        headlines = json.loads(
+            (REPOSITORY_ROOT / "website/src/data/benchmark-headlines.json").read_text(encoding="utf-8")
+        )
+        readme = (REPOSITORY_ROOT / "README.md").read_text(encoding="utf-8")
+
+        self.assertEqual(readme, benchmark_docs.apply_readme_values(readme, benchmark_docs.readme_values(headlines)))
 
 
 class StressDocsTests(unittest.TestCase):
