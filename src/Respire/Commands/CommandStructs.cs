@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
@@ -16,15 +17,26 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
     RespireCommandRetryCategory retryCategory = RespireCommandRetryCategory.Never,
     bool hasOpaqueCursor = false, RespireValue traceKey = default) : IRespCommand
 {
+    private const int ScratchInitialSize = 256;
+    private const int ScratchRetainLimit = 64 * 1024;
+
+    [ThreadStatic]
+    private static WriteBuffer? _scratch;
+
     public static SnapshotCommand Create<TCommand>(in TCommand command, bool captureCacheMetadata = true)
         where TCommand : struct, IRespCommand
     {
         var slot = command.TryGetClusterSlot(out var value) ? value : (int?)null;
-        var buffer = new WriteBuffer(256);
+        var writeSizeHint = command.GetWriteSizeHint();
+
+        // Take the thread's scratch out of the slot while writing, so a nested Create gets its own buffer.
+        var buffer = _scratch ?? new WriteBuffer(Math.Max(ScratchInitialSize, writeSizeHint));
+        _scratch = null;
 
         try
         {
-            var writer = new RespWriter(buffer, command.GetWriteSizeHint());
+            buffer.Reset();
+            var writer = new RespWriter(buffer, writeSizeHint);
             command.Write(ref writer);
             writer.Complete();
             return new SnapshotCommand(buffer.WrittenMemory.ToArray(), slot, command.ReadKind, command.CursorArgumentIndex,
@@ -34,7 +46,16 @@ internal readonly struct SnapshotCommand(byte[] frame, int? clusterSlot, ReadCom
         }
         finally
         {
-            buffer.Release();
+            // A large frame must not keep its grown buffer pinned to this thread.
+            if (buffer.Capacity > ScratchRetainLimit)
+            {
+                buffer.Release();
+            }
+            else
+            {
+                buffer.Reset();
+                _scratch = buffer;
+            }
         }
     }
 
@@ -387,7 +408,7 @@ internal readonly struct CmdN(Verb verb, RespireValue[] args) : IRespCommand
         writer.WriteArrayHeader(verb.Tokens + args.Length);
         writer.WriteRaw(verb.Bulk);
 
-        foreach (var arg in args)
+        foreach (ref readonly var arg in args.AsSpan())
         {
             arg.WriteTo(ref writer);
         }
@@ -476,7 +497,7 @@ internal readonly struct Cmd1N(Verb verb, RespireValue a1, RespireValue[] rest) 
         writer.WriteRaw(verb.Bulk);
         a1.WriteTo(ref writer);
 
-        foreach (var arg in rest)
+        foreach (ref readonly var arg in rest.AsSpan())
         {
             arg.WriteTo(ref writer);
         }
@@ -485,10 +506,11 @@ internal readonly struct Cmd1N(Verb verb, RespireValue a1, RespireValue[] rest) 
 
 internal static class CommandRouting
 {
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryGetPrimaryKey(
-        Verb verb,
+        in Verb verb,
         int argumentIndex,
-        RespireValue argument,
+        in RespireValue argument,
         out RespireValue key)
     {
         if (verb.RoutingKeyIndex == argumentIndex)
@@ -501,10 +523,11 @@ internal static class CommandRouting
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryGetClusterSlot(
-        Verb verb,
+        in Verb verb,
         int argumentIndex,
-        RespireValue argument,
+        in RespireValue argument,
         out int slot)
     {
         if (verb.RoutingKeyIndex == argumentIndex)
@@ -621,7 +644,7 @@ internal readonly struct Cmd2N(Verb verb, RespireValue a1, RespireValue a2, Resp
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
 
-        foreach (var arg in rest)
+        foreach (ref readonly var arg in rest.AsSpan())
         {
             arg.WriteTo(ref writer);
         }
@@ -709,7 +732,7 @@ internal readonly struct DynamicCommand(
     {
         writer.WriteArrayHeader(tokens.Length);
 
-        foreach (var token in tokens)
+        foreach (ref readonly var token in tokens.AsSpan())
         {
             token.WriteTo(ref writer);
         }
@@ -971,7 +994,7 @@ internal readonly struct CatalogCommand(RespireCommand command, RespireValue[] a
         writer.WriteArrayHeader(command.Verb.Tokens + args.Length);
         writer.WriteRaw(command.Verb.Bulk);
 
-        foreach (var arg in args)
+        foreach (ref readonly var arg in args.AsSpan())
         {
             arg.WriteTo(ref writer);
         }
@@ -1029,7 +1052,7 @@ internal readonly struct MSetExCommand(Verb verb, RespireValue[] args) : IRespCo
         writer.WriteArrayHeader(verb.Tokens + args.Length);
         writer.WriteRaw(verb.Bulk);
 
-        foreach (var arg in args)
+        foreach (ref readonly var arg in args.AsSpan())
         {
             arg.WriteTo(ref writer);
         }

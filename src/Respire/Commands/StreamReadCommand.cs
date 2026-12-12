@@ -86,7 +86,7 @@ internal readonly struct StreamReadCommand(RespireValue[] keys, RespireStreamId[
 
         writer.WriteRaw(CommandOptionFrames.STREAMS);
 
-        foreach (var key in keys)
+        foreach (ref readonly var key in keys.AsSpan())
         {
             key.WriteTo(ref writer);
         }

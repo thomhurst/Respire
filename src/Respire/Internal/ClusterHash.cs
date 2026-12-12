@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Respire.Internal;
@@ -210,8 +212,11 @@ internal static class ClusterHash
         destination[1] = (byte)tag;
     }
 
+    // The table always has 256 entries and the index is masked to a byte, so skip the per-byte bounds check.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ushort Update(ushort crc, byte value)
-        => (ushort)((crc << 8) ^ Crc16Table[((crc >> 8) ^ value) & 0xff]);
+        => (ushort)((crc << 8) ^ Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Crc16Table),
+            (nuint)(uint)(((crc >> 8) ^ value) & 0xff)));
 
     private static ushort[] CreateCrc16Table()
     {

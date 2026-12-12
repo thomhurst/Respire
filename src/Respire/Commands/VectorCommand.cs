@@ -34,7 +34,7 @@ internal readonly struct VectorCommand(Verb verb, RespireValue key, ReadOnlyMemo
         writer.WriteRaw(verb.Bulk);
         key.WriteTo(ref writer);
 
-        foreach (var argument in before)
+        foreach (ref readonly var argument in before.AsSpan())
         {
             argument.WriteTo(ref writer);
         }
@@ -51,11 +51,11 @@ internal readonly struct VectorCommand(Verb verb, RespireValue key, ReadOnlyMemo
 
             foreach (var component in vector.Span)
             {
-                ((RespireValue)component).WriteTo(ref writer);
+                writer.WriteBulkSingle(component);
             }
         }
 
-        foreach (var argument in after)
+        foreach (ref readonly var argument in after.AsSpan())
         {
             argument.WriteTo(ref writer);
         }
