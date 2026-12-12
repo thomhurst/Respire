@@ -8,30 +8,27 @@ using TUnit.Core;
 namespace Respire.Tests.Networking;
 
 /// <summary>
-/// Fields that the flush loop and the receive loop write sit on cache lines of their own, away from each other and
-/// from the connection fields that every command reads.
+/// Fields that the flush loop and the receive loop write sit in padded holders, away from the connection fields that
+/// every command reads.
 /// </summary>
 public class ConnectionFieldLayoutTests
 {
-    // Covers 128-byte lines (Apple ARM64) and adjacent-line prefetch on 64-byte lines.
-    private const int SeparationBytes = 128;
-
     private const BindingFlags InstanceFields = BindingFlags.Instance | BindingFlags.NonPublic;
 
     [Test]
-    public async Task ReceiveProgressKeepsSentAndReceivedSidesApart()
+    public async Task ReceiveProgressKeepsReplyCountersTogetherAndPadded()
     {
         var holder = Holder("ReceiveProgress");
-        var sent = new[] { Offset(holder, "SentReplyCount"), Offset(holder, "DeadlineTimestamp") };
-        var received = new[] { Offset(holder, "ReceivedReplyCount"), Offset(holder, "LastReadTimestamp") };
+        string[] names = ["SentReplyCount", "DeadlineTimestamp", "ReceivedReplyCount", "LastReadTimestamp"];
+        var offsets = names.Select(name => Offset(holder, name)).ToArray();
 
-        // Measure from the end of the last sent-side field to the start of the first received-side field: the object
-        // is only 8-byte aligned, so any smaller gap can put both on one line for some placement.
-        await Assert.That(received.Min() - (sent.Max() + sizeof(long))).IsGreaterThanOrEqualTo(SeparationBytes);
-        // The read-mostly coordination objects come first, so the previous heap object cannot reach the sent side.
-        await Assert.That(sent.Min()).IsGreaterThanOrEqualTo(64);
-        // Padding after the received side keeps the next heap object off its line.
-        await Assert.That(DeclaredSize(holder) - (received.Max() + sizeof(long))).IsGreaterThanOrEqualTo(64);
+        // Each loop reads the other's counter on every batch or reply, so the counters share one 64-byte span rather
+        // than paying a second coherence miss per operation.
+        await Assert.That(offsets.Max() + sizeof(long) - offsets.Min()).IsLessThanOrEqualTo(64);
+        // The read-mostly coordination objects come first, so the previous heap object cannot reach the counters.
+        await Assert.That(offsets.Min()).IsGreaterThanOrEqualTo(64);
+        // Padding after the counters keeps the next heap object off their line.
+        await Assert.That(DeclaredSize(holder) - (offsets.Max() + sizeof(long))).IsGreaterThanOrEqualTo(64);
     }
 
     [Test]
@@ -41,7 +38,8 @@ public class ConnectionFieldLayoutTests
 
         await Assert.That(Offset(holder, "Sending")).IsGreaterThanOrEqualTo(64);
         await Assert.That(Offset(holder, "ForcedYields")).IsGreaterThanOrEqualTo(64);
-        await Assert.That(Offset(holder, "ForcedYields") + sizeof(long)).IsLessThanOrEqualTo(DeclaredSize(holder));
+        // Padding after the flush-written fields keeps the next heap object off their line.
+        await Assert.That(DeclaredSize(holder) - (Offset(holder, "ForcedYields") + sizeof(long))).IsGreaterThanOrEqualTo(64);
     }
 
     [Test]

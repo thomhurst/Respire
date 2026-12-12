@@ -128,7 +128,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long EnqueuedBytes;
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    [StructLayout(LayoutKind.Explicit, Size = 192)]
     private sealed class FlushProgress
     {
         [FieldOffset(0)]
@@ -154,11 +154,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long ForcedYields;
     }
 
-    // The flush loop writes the sent side for each batch, and the receive loop writes the
-    // received side for each reply. The last sent-side byte and the first received-side byte
-    // are 128 bytes apart, so the two sides never share a line wherever the object lands, even
-    // with 128-byte lines or adjacent-line prefetch.
-    [StructLayout(LayoutKind.Explicit, Size = 288)]
+    // The reply counters share one line on purpose: the receive loop reads SentReplyCount after
+    // every reply and the flush loop reads ReceivedReplyCount for every batch, so splitting them
+    // makes each loop miss on two lines instead of one. Padding keeps that line away from the
+    // read-mostly coordination objects and from the next heap object.
+    [StructLayout(LayoutKind.Explicit, Size = 160)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
@@ -167,17 +167,17 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal readonly AsyncCapacitySignal CapacitySignal = new();
         [FieldOffset(16)]
         internal readonly CompletionScheduler Completions = new();
-        // Sent side, written under DeadlineGate. The flush loop advances SentReplyCount for each
-        // batch and arms DeadlineTimestamp; the receive loop clears it when no reply is pending.
+        // Written under DeadlineGate. The flush loop advances SentReplyCount for each batch and
+        // arms DeadlineTimestamp; the receive loop clears it when no reply is pending.
         [FieldOffset(64)]
         internal long SentReplyCount;
         [FieldOffset(72)]
         internal long DeadlineTimestamp;
-        // Received side, written by the receive loop for each reply.
+        // Written by the receive loop for each reply.
         // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
-        [FieldOffset(208)]
+        [FieldOffset(80)]
         internal long ReceivedReplyCount;
-        [FieldOffset(216)]
+        [FieldOffset(88)]
         internal long LastReadTimestamp = -1;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
@@ -3663,7 +3663,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         }
 
                         receiveDeferred = _deferredReceive.Pending;
-                        _deferredReceive.Pending = false;
+
+                        // Write only when set, so a busy connection does not dirty the
+                        // receive loop's line on every batch.
+                        if (receiveDeferred)
+                        {
+                            _deferredReceive.Pending = false;
+                        }
 
                         Volatile.Write(ref _flushProgress.Sending, true);
                         sending = _activeBuffer;
