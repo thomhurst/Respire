@@ -5,6 +5,8 @@ title: Why Respire
 description: A fast, modern Redis client for .NET. Plain C# types in and out, and the hard parts of Redis built in.
 ---
 
+import benchmarks from '@site/src/data/benchmark-headlines.json';
+
 # Redis code that feels like .NET
 
 Respire is a fast, modern client for Redis, Valkey, KeyDB, and other RESP servers.
@@ -39,8 +41,8 @@ await using var redis = await RespireClient.ConnectAsync(new RespireOptions
 });
 ```
 
-In our benchmarks against a local Redis container, a cached `GET` took 93 ns and allocated
-nothing, against 62.1 μs for the same read from Redis: roughly 670 times faster. Over a real
+In our benchmarks against a local Redis container, a cached `GET` took {benchmarks.cacheGet.hit} and allocated
+nothing, against {benchmarks.cacheGet.server} for the same read from Redis: roughly {benchmarks.cacheGet.speedup} times faster. Over a real
 network the gap is bigger, and every hit is one less request for your server. See
 [Performance](./performance) for the full comparison.
 

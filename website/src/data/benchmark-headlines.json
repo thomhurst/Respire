@@ -1,0 +1,15 @@
+{
+  "framework": "net11.0",
+  "runtime": ".NET 11",
+  "commit": "73d2f27ad916",
+  "generatedAt": "2026-12-06 11:45 UTC",
+  "cacheGet": {
+    "hitNs": 92.86,
+    "serverNs": 62089.61,
+    "stackExchangeNs": 68142.47,
+    "hit": "93 ns",
+    "server": "62.1 μs",
+    "stackExchange": "68.1 μs",
+    "speedup": "670"
+  }
+}

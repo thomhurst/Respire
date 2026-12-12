@@ -10,6 +10,7 @@ import BlockingDemo from '@site/src/components/home/BlockingDemo';
 import CacheRace from '@site/src/components/home/CacheRace';
 import PipelineDemo from '@site/src/components/home/PipelineDemo';
 import WireTicker from '@site/src/components/home/WireTicker';
+import benchmarks from '@site/src/data/benchmark-headlines.json';
 import styles from './index.module.css';
 
 // One RESP line is [prefix, payload]. An empty prefix marks the payload line
@@ -262,7 +263,7 @@ User? user = await redis.GetAsync<User>("user:1");`;
 
 const reasons = [
   ['Real return types', <><code>string?</code>, <code>long</code>, <code>bool</code>, or your own <code>T?</code>. No value wrapper to unwrap.</>],
-  ['Reads from memory', 'Server-assisted client caching. A cached string GET takes about 150 ns and allocates nothing.'],
+  ['Reads from memory', `Server-assisted client caching. A cached string GET takes ${benchmarks.cacheGet.hit} and allocates nothing.`],
   ['Pipelined by default', 'Concurrent calls share socket writes. There is no batching switch.'],
   ['Blocking commands that work', <><code>BLPOP</code> and blocking stream reads get their own connections.</>],
   ['Coordination built in', 'Locks, rate limiters, semaphores, leader election, queues, and stream workers.'],
@@ -581,8 +582,8 @@ export default function Home() {
             <>
               <CacheRace />
               <p className={styles.scaleNote}>
-                Measured with BenchmarkDotNet on .NET 10: 186.5 μs for a StackExchange.Redis GET against a local
-                server, 151.5 ns and 0 B allocated for a Respire cache hit.{' '}
+                Measured with BenchmarkDotNet on {benchmarks.runtime}: {benchmarks.cacheGet.server} for a Respire GET
+                from a local server, {benchmarks.cacheGet.hit} and 0 B allocated for a cache hit.{' '}
                 <Link to="/docs/benchmarks">See the benchmarks</Link>.
               </p>
             </>

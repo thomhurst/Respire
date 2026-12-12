@@ -3,6 +3,8 @@ title: Client-side caching
 description: Cache Redis reads in-process, kept coherent by RESP3 invalidation pushes.
 ---
 
+import benchmarks from '@site/src/data/benchmark-headlines.json';
+
 # Client-side caching
 
 Respire can cache eligible Redis reads in-process. Redis tracks the keys Respire reads
@@ -21,8 +23,8 @@ and puts no load on Redis. Keys that are written far more often than they're rea
 because every write evicts the cached copy. You can limit caching to your hot keys with
 [`KeyPrefixes`](#choose-what-gets-cached).
 
-How much faster? Against a local Redis container, a cached `GET` took 93 ns with no allocation,
-against 62.1 μs for the same read from Redis. Over a real network the difference is larger. See
+How much faster? Against a local Redis container, a cached `GET` took {benchmarks.cacheGet.hit} with no allocation,
+against {benchmarks.cacheGet.server} for the same read from Redis. Over a real network the difference is larger. See
 [Measured impact](#measured-impact) for more.
 
 ## Enable it
@@ -450,7 +452,7 @@ needed.
 ## Measured impact
 
 A cache hit skips the network round trip entirely. Against a local Redis container, a Respire
-`GET` hit took 93 ns against 62.1 μs for a server read, and `HGET` or `EXISTS` hits take a few
+`GET` hit took {benchmarks.cacheGet.hit} against {benchmarks.cacheGet.server} for a server read, and `HGET` or `EXISTS` hits take a few
 hundred nanoseconds, all with no allocation. Over a real network the difference is larger. See
 [Performance](../performance.md#results-against-stackexchangeredis) and
 [Benchmarks](../benchmarks.md) for the full results.

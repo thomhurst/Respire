@@ -319,6 +319,98 @@ def _group(reports: list[Path], results_dir: Path) -> dict[str, dict[str, list[t
     return grouped
 
 
+HEADLINE_CACHE_CATEGORY = "GET hot"
+README_MARKER = re.compile(
+    r"<!-- benchmark:(?P<key>[a-z-]+) -->(?P<value>.*?)<!-- /benchmark -->"
+)
+
+
+def format_duration(ns: float) -> str:
+    """A duration for prose: whole nanoseconds below 1 μs, otherwise one decimal place."""
+    if ns < 1_000:
+        return f"{round(ns)} ns"
+    if ns < 1_000_000:
+        return f"{ns / 1_000:.1f} μs"
+    return f"{ns / 1_000_000:.1f} ms"
+
+
+def format_speedup(ratio: float) -> str:
+    """A speedup rounded to two significant figures, such as 670 or 1,200."""
+    if ratio <= 0:
+        raise ValueError("A speedup must be positive.")
+    digits = 1 - int(math.floor(math.log10(ratio)))
+    rounded = round(ratio, digits)
+    return f"{rounded:,.0f}" if rounded >= 10 else f"{rounded:g}"
+
+
+def build_headlines(reports: list[Path], results_dir: Path, commit: str, generated_at: str) -> dict:
+    """The headline client-cache figures quoted in the README and on the site.
+
+    Every figure comes from the run the published client-cache chart uses, so the prose and
+    the chart always agree.
+    """
+    grouped = _group(reports, results_dir)
+    if not grouped:
+        raise ValueError(f"No BenchmarkDotNet reports found below {results_dir}")
+
+    framework = max(grouped, key=_framework_key)
+    runs = grouped[framework].get("ClientSideCachingBenchmarks")
+    representative = _representative_chart_rows("ClientSideCachingBenchmarks", runs) if runs else None
+    if representative is None:
+        raise ValueError(f"No client-side caching results for {framework}.")
+
+    _, rows = representative
+    row = next((row for row in rows if row["label"] == HEADLINE_CACHE_CATEGORY), None)
+    if row is None:
+        raise ValueError(f"No '{HEADLINE_CACHE_CATEGORY}' client-cache result for {framework}.")
+
+    hit_ns = float(row["respire"])
+    server_ns = float(row["respireServer"])
+    stack_exchange_ns = float(row["other"])
+    runtime = re.fullmatch(r"net(\d+)\.\d+", framework)
+    return {
+        "framework": framework,
+        "runtime": f".NET {runtime.group(1)}" if runtime else framework,
+        "commit": commit[:12],
+        "generatedAt": generated_at,
+        "cacheGet": {
+            "hitNs": hit_ns,
+            "serverNs": server_ns,
+            "stackExchangeNs": stack_exchange_ns,
+            "hit": format_duration(hit_ns),
+            "server": format_duration(server_ns),
+            "stackExchange": format_duration(stack_exchange_ns),
+            "speedup": format_speedup(server_ns / hit_ns),
+        },
+    }
+
+
+def readme_values(headlines: dict) -> dict[str, str]:
+    cache = headlines["cacheGet"]
+    return {
+        "cache-get-hit": cache["hit"],
+        "cache-get-server": cache["server"],
+        "cache-get-speedup": cache["speedup"],
+    }
+
+
+def apply_readme_values(text: str, values: dict[str, str]) -> str:
+    """Replace the value between each <!-- benchmark:key --> and <!-- /benchmark --> pair."""
+    seen: set[str] = set()
+
+    def replace(match: re.Match[str]) -> str:
+        key = match.group("key")
+        if key not in values:
+            raise ValueError(f"Unknown benchmark marker '{key}'.")
+        seen.add(key)
+        return f"<!-- benchmark:{key} -->{values[key]}<!-- /benchmark -->"
+
+    updated = README_MARKER.sub(replace, text)
+    if not seen:
+        raise ValueError("The README has no benchmark markers.")
+    return updated
+
+
 def build_document(
     reports: list[Path],
     results_dir: Path,
@@ -408,7 +500,19 @@ def main() -> int:
     parser.add_argument("--generated-at", required=True)
     parser.add_argument("--run-url", required=True)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--headlines-output",
+        type=Path,
+        help="Write the headline client-cache figures to this JSON file.",
+    )
+    parser.add_argument(
+        "--readme",
+        type=Path,
+        help="Update the <!-- benchmark:... --> values in this Markdown file. Needs --headlines-output.",
+    )
     args = parser.parse_args()
+    if args.readme and not args.headlines_output:
+        parser.error("--readme needs --headlines-output")
 
     reports = list(args.results_dir.rglob(f"*{REPORT_SUFFIX}"))
     document = build_document(
@@ -420,6 +524,18 @@ def main() -> int:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(document, encoding="utf-8", newline="\n")
+
+    if args.headlines_output:
+        headlines = build_headlines(reports, args.results_dir, args.commit, args.generated_at)
+        args.headlines_output.parent.mkdir(parents=True, exist_ok=True)
+        args.headlines_output.write_text(
+            json.dumps(headlines, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n"
+        )
+        if args.readme:
+            readme = args.readme.read_text(encoding="utf-8")
+            args.readme.write_text(
+                apply_readme_values(readme, readme_values(headlines)), encoding="utf-8", newline="\n"
+            )
     return 0
 
 
