@@ -58,10 +58,6 @@ class BenchmarkRevisionTests(unittest.TestCase):
             self.run_revision_step(control='e' * 40, head='f' * 40)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 class BenchmarkControlFrameworkTests(unittest.TestCase):
     FIXTURE = 'benchmarks/Respire.Benchmarks/ExampleBenchmarks.cs'
 
@@ -105,3 +101,7 @@ class BenchmarkControlFrameworkTests(unittest.TestCase):
     def test_control_without_any_declared_framework_fails(self):
         with self.assertRaises(SystemExit):
             self.run_source_step(project='<Project Sdk="Microsoft.NET.Sdk" />')
+
+
+if __name__ == '__main__':
+    unittest.main()
