@@ -76,6 +76,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     // Primitive progress evidence for friend tests; no field or writes in Release.
     private int _resumedScalarCountForTests;
     private int _trailingCrlfReceiveCountForTests;
+    private int _replyPublicationsForTests;
 #endif
     private readonly PendingResponsePool _sourcePool;
     private readonly bool _runContinuationsAsynchronously;
@@ -165,6 +166,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long DeadlineTimestamp;
         [FieldOffset(64)]
         internal long LastReadTimestamp = -1;
+        // Replies the receive loop completed in its current drain but has not yet published
+        // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
+        [FieldOffset(72)]
+        internal int UnpublishedReplyCount;
     }
 
     // Delivery before the next receive on an idle connection (see DeliverThenReceive).
@@ -3810,18 +3815,19 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                                 {
                                     start = headerEnd;
                                     streamSource.CompleteMissing();
-                                    MarkReplyReceived();
+                                    CountReplyReceived();
                                     streamSource.ReleaseRef();
                                 }
                                 else
                                 {
                                     start = headerEnd;
+                                    PublishReceivedReplies();
                                     _completions.Flush();
                                     var streamed = await ReceiveBulkStreamAsync(
                                         receiveBuffer, start, end, streamSource, (int)bulkLength).ConfigureAwait(false);
                                     start = streamed.Start;
                                     end = streamed.End;
-                                    MarkReplyReceived();
+                                    CountReplyReceived();
                                 }
                             }
                             finally
@@ -3911,7 +3917,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             ValidateBulkResponseSize(responseBytes, directFill.PayloadLength);
 
                             // Only incomplete frames request direct-fill, including nested
-                            // bulks. Flush before awaiting their remaining payload or CRLF.
+                            // bulks. Publish and flush before awaiting their remaining payload or CRLF.
+                            PublishReceivedReplies();
                             _completions.Flush();
                             // Only a top-level bulk string belongs to the FIFO head. Nested values,
                             // pushes, attributes, and errors must retain their normal parser semantics.
@@ -3940,6 +3947,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             break;
                     }
                 }
+
+                // One progress update and capacity wake for the whole drain, before any await.
+                PublishReceivedReplies();
 
                 // Make room, then receive.
                 if (start == end)
@@ -4077,6 +4087,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             parser.Dispose();
             receiveBuffer.Return();
             // Replies parsed before the fault still complete normally.
+            PublishReceivedReplies();
             _completions.Flush();
             var closeError = Volatile.Read(ref _abortReason)
                 ?? fault
@@ -4459,6 +4470,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 #if DEBUG
     /// <summary>Reads issued after a complete large bulk payload only to fetch its CRLF.</summary>
     internal int TrailingCrlfReceiveCountForTests => Volatile.Read(ref _trailingCrlfReceiveCountForTests);
+
+    /// <summary>Times the receive loop published a nonzero count of completed replies.</summary>
+    internal int ReplyPublicationsForTests => Volatile.Read(ref _replyPublicationsForTests);
+
+    /// <summary>Completed replies visible to the idle-read watchdog.</summary>
+    internal long ReceivedReplyCountForTests => Volatile.Read(ref _receiveProgress.ReceivedReplyCount);
 #endif
 
     // Observe current state at allocation and between reads; cancellation can win after either check.
@@ -4502,7 +4519,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             streamSource.ObservePrefix(in value);
         }
 
-        // Retire a demoted generation before MarkReplyReceived pulses freed capacity: a parked
+        // Retire a demoted generation before the drain publishes freed capacity: a parked
         // full-ring waiter must observe retirement at admission, not enqueue onto the old primary.
         _generation?.ObserveResponse(this, discardedOperation ?? source.CommandName, in value);
 
@@ -4512,7 +4529,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             Multiplexer?.ObserveReadOnlyReply(this);
         }
 
-        MarkReplyReceived();
+        CountReplyReceived();
 
         if (_maintenanceStatus == MaintenanceNegotiating)
         {
@@ -4521,7 +4538,20 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (RespireTelemetry.ShouldRecordPublication(in value))
         {
+            // Metric listeners run synchronously; a slow one must not leave this reply looking overdue.
+            PublishReceivedReplies();
             RespireTelemetry.RecordPublication(discardedOperation ?? source.CommandName, in value);
+        }
+
+        if (value.IsError)
+        {
+            // Error-metric listeners run synchronously for a discarded reply here, or for a canceled
+            // request's reply in _completions.Add; publish first so a slow one cannot fake a timeout.
+            // Do not gate this on ErrorsEnabled: its first read creates the error counter, which runs
+            // MeterListener.InstrumentPublished synchronously. Error replies are rare, so publishing
+            // each one costs little. Other replies, including successful fire-and-forget ones, wait
+            // for the drain's publication.
+            PublishReceivedReplies();
         }
 
         if (ReferenceEquals(source, InflightRing.DiscardSentinel))
@@ -4612,7 +4642,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         _inflight.DequeuePeeked(head);
-        MarkReplyReceived();
+        CountReplyReceived();
         _completions.Add(head, default);
         return true;
     }
@@ -4743,11 +4773,36 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         return false;
     }
 
-    private void MarkReplyReceived()
+    /// <summary>
+    /// Counts a reply the receive loop completed. <see cref="PublishReceivedReplies"/> publishes the
+    /// drain's count once, so a drain of many buffered replies costs one CAS and one capacity wake.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void CountReplyReceived() => _receiveProgress.UnpublishedReplyCount++;
+
+    /// <summary>
+    /// Publishes the replies counted since the last call to the idle-read watchdog and wakes
+    /// producers parked on capacity. The receive loop calls it before every await, before synchronous
+    /// push handlers and metric listeners, and when it exits.
+    /// </summary>
+    private void PublishReceivedReplies()
     {
+        var count = _receiveProgress.UnpublishedReplyCount;
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        _receiveProgress.UnpublishedReplyCount = 0;
+
+#if DEBUG
+        _replyPublicationsForTests++;
+#endif
+
         if (_responseTimeout is not null)
         {
-            _receiveProgress.MarkReplyReceived();
+            _receiveProgress.MarkRepliesReceived(count);
         }
 
         _capacitySignal.Signal();
@@ -4828,6 +4883,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// <summary>Runs on the receive loop; the value is only valid during the callback.</summary>
     private void DeliverPush(in RespValue value)
     {
+        // The push handler runs synchronously; publish replies drained before it first.
+        PublishReceivedReplies();
+
         try
         {
             _pushHandler?.Invoke(in value);
