@@ -1,7 +1,8 @@
 #!/usr/bin/env pwsh
 # Exercise Enable-AutoMerge.ps1 and Assert-PrGreen.ps1 -ForAutoMerge against isolated
 # GitHub responses: arming must wait for nothing but the review, and must refuse drafts,
-# failures, a missing or running review, a blocking review, and conflicts.
+# failures, a missing or running review, a blocking review, and conflicts. A failed
+# Performance gate verdict passes only when a writer applied the acceptance label after it.
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "enable-auto-merge-$([guid]::NewGuid().ToString('N'))"
 $pwshPath = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
@@ -21,7 +22,14 @@ function global:gh {
             mergeable = $data.Mergeable; mergeStateStatus = $data.MergeState
             statusCheckRollup = $data.Checks; latestReviews = @(); commits = @()
             author = @{ login = 'maintainer' }
+            labels = @($data.Labels | ForEach-Object { @{ name = $_ } }); body = $data.Body
         } | ConvertTo-Json -Depth 6 -Compress
+    }
+    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/issues/*/events') {
+        return @($data.LabelEvents | ForEach-Object { $_ | ConvertTo-Json -Compress })
+    }
+    if ($args[0] -eq 'api' -and $args[1] -match '^repos/[^/]+/[^/]+/collaborators/([^/]+)/permission$') {
+        return $(if (@($data.Writers) -contains $Matches[1]) { 'write' } else { 'read' })
     }
     if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/actions/runs?head_sha=*') {
         # Every fixture run is a pull request event unless listed in ManualRuns.
@@ -80,6 +88,21 @@ exit $LASTEXITCODE
         (New-RunCheck 'CI' 10 'CI Passed' 'COMPLETED' 'FAILURE'),
         (New-RunCheck 'CI' 11 'build' 'COMPLETED' 'SKIPPED')
     )
+    function New-GateVerdict([string]$Name = 'Performance gate') {
+        $check = New-RunCheck 'Performance gate' 40 $Name 'COMPLETED' 'FAILURE'
+        $check.completedAt = '2026-01-01T10:00:00Z'
+        $check
+    }
+    $accepted = @{
+        Checks = @($reviewDone, $ciPending, (New-GateVerdict)); Labels = @('accept-performance-regression')
+        Body = "Pads hot fields.`n`n## Accepted performance regression`n`nConnectAndDispose allocates 240 B more per connection."
+        LabelEvents = @(@{ login = 'maintainer'; createdAt = '2026-01-01T11:00:00Z' }); Writers = @('maintainer')
+    }
+    function New-Accepted([hashtable]$Overrides = @{}) {
+        $scenario = $accepted.Clone()
+        foreach ($key in $Overrides.Keys) { $scenario[$key] = $Overrides[$key] }
+        $scenario
+    }
     $base = @{ IsDraft = $false; Mergeable = 'MERGEABLE'; MergeState = 'BLOCKED'; Checks = @($reviewDone, $ciPending); Verdict = 'CLEAR' }
 
     $scenarios = [ordered]@{
@@ -93,10 +116,18 @@ exit $LASTEXITCODE
         'superseded cancelled run arms' = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null); Arms = $true }
         'newest run failed'     = @{ Checks = @($reviewDone) + $cancelledRun + @(New-RunCheck 'CI' 12 'build' 'COMPLETED' 'FAILURE') }
         'skipped run keeps failure' = @{ Checks = @($reviewDone) + $cancelledRun }
-        'benchmark run kept'    = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Connection contention benchmarks' 20 'compare' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Connection contention benchmarks' 21 'compare' 'COMPLETED' 'SUCCESS')) }
+        'benchmark run kept'    = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Performance gate' 20 'compare' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Performance gate' 21 'compare' 'COMPLETED' 'SUCCESS')) }
         'manual run kept'       = @{ Checks = @($reviewDone, $ciPending, (New-RunCheck 'Stress Tests' 30 'stress' 'COMPLETED' 'FAILURE'), (New-RunCheck 'Stress Tests' 31 'stress' 'COMPLETED' 'SUCCESS')); ManualRuns = @(30, 31) }
         'other workflow failed' =@{ Checks = @($reviewDone) + $cancelledRun + @((New-RunCheck 'CI' 12 'build' 'IN_PROGRESS' $null), (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
         'conflicts'             = @{ Mergeable = 'CONFLICTING'; MergeState = 'DIRTY' }
+        'performance gate failed' = @{ Checks = $accepted.Checks }
+        'accepted regression arms' = New-Accepted @{ Arms = $true }
+        'acceptance before verdict' = New-Accepted @{ LabelEvents = @(@{ login = 'maintainer'; createdAt = '2026-01-01T09:00:00Z' }) }
+        'acceptance by reader'  = New-Accepted @{ LabelEvents = @(@{ login = 'contributor'; createdAt = '2026-01-01T11:00:00Z' }) }
+        'reader relabelled last' = New-Accepted @{ LabelEvents = @(@{ login = 'maintainer'; createdAt = '2026-01-01T11:00:00Z' }, @{ login = 'contributor'; createdAt = '2026-01-01T12:00:00Z' }) }
+        'acceptance label removed' = New-Accepted @{ Labels = @() }
+        'acceptance without reason' = New-Accepted @{ Body = 'Pads hot fields.' }
+        'acceptance covers verdict only' = New-Accepted @{ Checks = @($reviewDone, $ciPending, (New-GateVerdict 'Repeat connection-establishment / Compare (net11.0)')) }
     }
     foreach ($name in $scenarios.Keys) {
         $scenario = $base.Clone()
@@ -107,6 +138,7 @@ exit $LASTEXITCODE
         @{
             Head = $head; IsDraft = $scenario.IsDraft; Mergeable = $scenario.Mergeable; MergeState = $scenario.MergeState
             Checks = $scenario.Checks; Armed = $armed; ManualRuns = @($scenario.ManualRuns)
+            Labels = @($scenario.Labels); Body = $scenario.Body; LabelEvents = @($scenario.LabelEvents); Writers = @($scenario.Writers)
             ReviewBody = if ($scenario.Verdict) { New-Review $scenario.Verdict }
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
 

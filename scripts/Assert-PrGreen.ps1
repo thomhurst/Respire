@@ -7,7 +7,8 @@
 #   - mergeable == MERGEABLE
 #   - mergeStateStatus == CLEAN
 #   - every status check is terminal AND passing (CheckRun: status=COMPLETED and
-#     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS)
+#     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS), except
+#     a failed `Performance gate` verdict that a maintainer accepted (see below)
 #   - no current-head top-level review has actionable finding headings
 #   - no unresolved review threads
 #   - the latest Claude review comment is CLEAR, or a maintainer replied after
@@ -27,6 +28,14 @@
 # queued or running, and mergeStateStatus may be BLOCKED by that pending check.
 # Any reported Claude check must be terminal and passing. A manual review can
 # supply the required current-head verdict when the automatic job never started.
+#
+# A confirmed regression that a pull request causes on purpose fails the
+# `Performance gate` verdict on every run. A user with write access accepts it by
+# applying the `accept-performance-regression` label after the failed verdict
+# completed, and the PR body names the accepted cases and the reason under an
+# `## Accepted performance regression` heading. The newest application of the
+# label decides; a later gate failure, such as a run on a new head, needs the
+# label applied again. Agents never apply the label.
 #
 # Usage: pwsh scripts/Assert-PrGreen.ps1 -Pr 1234 [-Repo owner/name] [-ForAutoMerge]
 # Exit:  0 = safe to merge (or to arm auto-merge); 1 = DO NOT MERGE (reason printed to stderr).
@@ -51,7 +60,7 @@ $repoArgs = @()
 if ($Repo) { $repoArgs = @('--repo', $Repo) }
 
 # Re-fetch fresh — survey output goes stale within seconds.
-$raw = gh pr view $Pr @repoArgs --json number,state,isDraft,mergeable,mergeStateStatus,statusCheckRollup,latestReviews,commits,headRefOid,author 2>$null
+$raw = gh pr view $Pr @repoArgs --json number,state,isDraft,mergeable,mergeStateStatus,statusCheckRollup,latestReviews,commits,headRefOid,author,labels,body 2>$null
 if ($LASTEXITCODE -ne 0) { Deny "gh pr view failed (exit $LASTEXITCODE)" }
 try {
     $view = $raw | ConvertFrom-Json
@@ -150,7 +159,57 @@ $checks = @($checks | Where-Object {
         $null -eq $runId -or $decidingRuns[$_.workflowName] -eq $runId
     })
 
+$acceptRegressionLabel = 'accept-performance-regression'
+$performanceGateName = 'Performance gate'
+$acceptRegressionHeading = '(?m)^##\s+Accepted performance regression\s*$'
+$script:regressionAcceptance = $null
+
+# Returns the time a user with write access last applied the acceptance label, or
+# $null when the label is absent, was last applied by anyone else, or cannot be read.
+function Get-RegressionAcceptanceTime {
+    if ($null -ne $script:regressionAcceptance) {
+        return $script:regressionAcceptance.Time
+    }
+
+    $script:regressionAcceptance = @{ Time = $null }
+    $labelled = @($view.labels | Where-Object { $_.name -eq $acceptRegressionLabel }).Count -gt 0
+    if (-not $labelled -or [string]$view.body -notmatch $acceptRegressionHeading) {
+        return $null
+    }
+
+    $eventLines = gh api "repos/$owner/$name/issues/$Pr/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accept-performance-regression") | {login: .actor.login, createdAt: .created_at}' 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        return $null
+    }
+
+    $latest = @($eventLines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }) |
+        Sort-Object -Property { ConvertTo-UtcDateTimeOffset $_.createdAt } |
+        Select-Object -Last 1
+    if (-not $latest -or (Test-IsBotLogin $latest.login)) {
+        return $null
+    }
+
+    $permission = gh api "repos/$owner/$name/collaborators/$($latest.login)/permission" --jq '.permission' 2>$null
+    if ($LASTEXITCODE -ne 0 -or ([string]$permission).Trim() -notin @('admin', 'maintain', 'write')) {
+        return $null
+    }
+
+    $script:regressionAcceptance.Time = ConvertTo-UtcDateTimeOffset $latest.createdAt
+    return $script:regressionAcceptance.Time
+}
+
+function Test-AcceptedRegression($check) {
+    if ($check.name -ne $performanceGateName -or $check.workflowName -ne $performanceGateName -or $check.conclusion -ne 'FAILURE') {
+        return $false
+    }
+
+    $completedAt = ConvertTo-UtcDateTimeOffset $check.completedAt
+    $acceptedAt = Get-RegressionAcceptanceTime
+    return $null -ne $completedAt -and $null -ne $acceptedAt -and $acceptedAt -gt $completedAt
+}
+
 $allowedConclusions = @('SUCCESS', 'SKIPPED', 'NEUTRAL')
+$acceptedRegressions = 0
 $reviewCheck = 'claude-review'
 $bad = @()
 foreach ($c in $checks) {
@@ -163,7 +222,13 @@ foreach ($c in $checks) {
             continue
         }
         if ($allowedConclusions -notcontains $c.conclusion) {
-            $bad += "$($c.name): conclusion=$($c.conclusion)"
+            if (Test-AcceptedRegression $c) {
+                $acceptedRegressions++
+                continue
+            }
+
+            $hint = if ($c.name -eq $performanceGateName -and $c.workflowName -eq $performanceGateName) { " (not accepted with the $acceptRegressionLabel label)" } else { '' }
+            $bad += "$($c.name): conclusion=$($c.conclusion)$hint"
         }
     }
     elseif ($null -ne $c.state) {
@@ -179,6 +244,10 @@ foreach ($c in $checks) {
 }
 if ($bad.Count -gt 0) {
     Deny ("checks not green: " + ($bad -join '; '))
+}
+
+if ($acceptedRegressions -gt 0) {
+    Write-Host "NOTE #${Pr} -- a maintainer accepted the failed $performanceGateName verdict with the $acceptRegressionLabel label."
 }
 
 $headCommit = @($view.commits | Where-Object { $null -ne $_ }) | Select-Object -Last 1
