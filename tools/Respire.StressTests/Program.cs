@@ -207,13 +207,19 @@ public static class Program
 
     private static async Task<RunEnvironment> CaptureEnvironmentAsync(RedisEndpoint redis)
     {
-        string? redisVersion;
+        string? redisVersion = null;
         var client = await RespireStressClient.ConnectAsync(redis.Host, redis.Port)
             .WaitAsync(ConnectTimeout).ConfigureAwait(false);
 
         try
         {
             redisVersion = await client.GetServerVersionAsync().WaitAsync(ConnectTimeout).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // The version is report metadata only. A server that permits the workload
+            // but denies or times out INFO must not stop the run; record it as unknown.
+            Console.Error.WriteLine($"Could not read the Redis version (INFO server); reporting it as unknown: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
