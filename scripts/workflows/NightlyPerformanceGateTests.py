@@ -120,7 +120,7 @@ class PlanTests(unittest.TestCase):
         outputs.write_text("")
         summary.write_text("")
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(summary)}):
-            code = NightlyPerformanceGate.main(["--runs", "runs.json", "--run-number", "99", "--head", head,
+            code = NightlyPerformanceGate.main(["--runs", str(self.root / "runs.json"), "--run-number", "99", "--head", head,
                                                 "--control", control])
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
         self.summary = summary.read_text()
@@ -177,6 +177,26 @@ class PlanTests(unittest.TestCase):
         code, values = self.plan([run(1, ahead, "2026-12-11T01:30:00Z")], head)
         self.assertEqual((code, values["count"], values["control"]), (0, "0", ""))
 
+    def test_a_previous_head_missing_from_a_fresh_clone_is_fetched(self):
+        base, other, head = self.diverge()
+        # A force-push left `other` on no branch; a fresh clone of the repository does not have it.
+        subprocess.run(["git", "config", "uploadpack.allowAnySHA1InWant", "true"], check=True)
+        clone = self.root / "clone"
+        subprocess.run(["git", "clone", "-q", "--no-local", str(self.root), str(clone)], check=True)
+        missing = subprocess.run(["git", "-C", str(clone), "cat-file", "-e", other + "^{commit}"],
+                                 capture_output=True)
+        self.assertNotEqual(missing.returncode, 0)
+        os.chdir(clone)
+        code, values = self.plan([run(1, other, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 0)
+        self.assertEqual((values["control"], values["candidate"]), (base, head))
+        self.assertIn("merge base", self.summary)
+
+    def test_a_previous_head_that_cannot_be_fetched_fails(self):
+        head = self.commit("README.md", "one\n")
+        code, _ = self.plan([run(1, PREVIOUS, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 1)
+
     def test_an_override_that_is_not_an_ancestor_fails(self):
         _, other, head = self.diverge()
         code, _ = self.plan([], head, control=other)
@@ -217,9 +237,31 @@ class WorkflowTests(unittest.TestCase):
         pr_inputs = {key: value for key, value in self.pr_workflow["jobs"]["compare"]["with"].items() if "matrix." in value}
         self.assertEqual(matrix_inputs, pr_inputs)
 
-    def test_verdict_reuses_the_pull_request_gate_judgement(self):
-        verdict = self.workflow["jobs"]["verdict"]
-        self.assertEqual(verdict["needs"], ["plan", "compare"])
+    def test_measures_with_the_interval_gate_like_the_pull_request_gate(self):
+        for name in ("compare", "repeat"):
+            self.assertEqual(self.workflow["jobs"][name]["with"]["interval-gate"], "true")
+            self.assertEqual(self.pr_workflow["jobs"][name]["with"]["interval-gate"], "true")
+
+    def test_assesses_the_class_results_like_the_pull_request_gate(self):
+        assess, pr_assess = self.workflow["jobs"]["assess"], self.pr_workflow["jobs"]["assess"]
+        self.assertEqual(assess["needs"], ["plan", "compare"])
+        self.assertEqual(assess["if"], "needs.plan.outputs.count != '0'")
+        self.assertEqual(assess["outputs"], pr_assess["outputs"])
+        self.assertEqual(assess["steps"], pr_assess["steps"])
+
+    def test_repeats_the_suspected_classes_between_the_same_two_heads(self):
+        repeat, compare = self.workflow["jobs"]["repeat"], self.workflow["jobs"]["compare"]
+        self.assertEqual(repeat["needs"], ["plan", "assess"])
+        self.assertEqual(repeat["if"], "needs.assess.outputs.count != '0'")
+        self.assertEqual(repeat["strategy"]["matrix"], "${{ fromJSON(needs.assess.outputs.matrix) }}")
+        self.assertEqual(repeat["uses"], compare["uses"])
+        self.assertEqual(repeat["with"], compare["with"])
+
+    def test_verdict_fails_on_a_regression_the_repeat_confirms(self):
+        verdict, pr_verdict = self.workflow["jobs"]["verdict"], self.pr_workflow["jobs"]["verdict"]
+        self.assertEqual(verdict["needs"], ["plan", "compare", "assess", "repeat"])
+        self.assertEqual(verdict["if"], "always() && github.ref == 'refs/heads/main'")
+        self.assertEqual(verdict["steps"], pr_verdict["steps"])
         self.assertTrue(any(re.search(r"PerformanceGate\.py verdict", step.get("run", ""))
                             for step in verdict["steps"]))
 

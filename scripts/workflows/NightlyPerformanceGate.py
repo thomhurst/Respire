@@ -3,16 +3,17 @@
 The nightly run measures the current `main` head against the head that the last successful
 nightly run before it saw. A run succeeds when every comparison job passes or when it has nothing
 to measure, so a failed or cancelled run leaves the previous head in place: the next night
-measures the failed range again. A comparison job fails on a measurement or infrastructure
-problem, not on a slower candidate: until the nightly run adopts the pull request gate's
-confirmed-regression assessment, a measured regression passes, the control moves past it, and it
-is visible only in the per-class comparison summaries. A manual run can name the control commit
-instead, for example to measure a range again.
+measures the failed range again. The run fails on a measurement or infrastructure problem, and
+on a regression that the pull request gate's assessment suspects and a repeat measurement
+confirms (`PerformanceGate.py assess` and `verdict`). A confirmed regression therefore keeps the
+control where it was until someone fixes the regression or moves the control. A manual run can
+name the control commit instead, for example to measure a range again or to accept a regression.
 
 Only runs with a lower run number count as earlier, so a rerun of an older run measures the same
 range it measured the first time. When the previous head is not an ancestor of the current head,
 for example after a force-push to `main`, the run warns and measures from their merge base, so it
-does not fail every night until someone picks a new control.
+does not fail every night until someone picks a new control. A fresh clone does not contain a
+commit that no branch or tag reaches any more, so the plan fetches the control by SHA first.
 
 The run is skipped, with a passing verdict, when `main` has not moved since that head, and when
 no successful run exists yet: the first run only records its head for the next night.
@@ -83,6 +84,18 @@ def git(*arguments, check=True):
     return subprocess.run(["git", *arguments], check=check, capture_output=True, text=True)
 
 
+def ensure_commit(sha, remote="origin"):
+    """Fetch `sha` from `remote` when the clone lacks it; return whether the commit is present.
+
+    A full-history checkout holds only commits that a branch or tag reaches, so a control that a
+    force-push removed from `main` is missing until it is fetched by SHA.
+    """
+    if git("cat-file", "-e", sha + "^{commit}", check=False).returncode == 0:
+        return True
+    git("fetch", "--quiet", "--no-tags", remote, sha, check=False)
+    return git("cat-file", "-e", sha + "^{commit}", check=False).returncode == 0
+
+
 def write_outputs(values):
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
@@ -110,6 +123,10 @@ def plan(arguments):
         control, reason = select_revisions(runs, arguments.run_number, arguments.head, override)
     except ValueError as error:
         print(f"::error::{error}")
+        return 1
+    if control is not None and not ensure_commit(control, arguments.remote):
+        print(f"::error::Control `{control}` is not in the clone and could not be fetched from {arguments.remote}. "
+              "Run the workflow manually with a control-sha on main to choose a new control.")
         return 1
     if control is not None and git("merge-base", "--is-ancestor", control, arguments.head, check=False).returncode != 0:
         if override:
@@ -151,6 +168,7 @@ def main(argv=None):
                         help="this run's number; only runs numbered before it count as previous runs")
     parser.add_argument("--head", required=True, help="full SHA of the main head to measure")
     parser.add_argument("--control", default="", help="optional full control SHA that overrides the previous head")
+    parser.add_argument("--remote", default="origin", help="remote to fetch a control from when the clone lacks it")
     parser.add_argument("--catalog", default=str(PerformanceGate.CATALOG))
     return plan(parser.parse_args(argv))
 
