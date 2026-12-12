@@ -117,6 +117,66 @@ public class ArgumentFormattingTests
     }
 
     [Test]
+    public async Task TwoSegmentDecodingAndNormalizationMatchTheJoinedBytesAtEverySplit()
+    {
+        byte[][] payloads =
+        [
+            [], "plain ascii text"u8.ToArray(), "a£€😀z"u8.ToArray(), "😀😀"u8.ToArray(),
+            [0xf0, 0x9f], [0xed, 0xa0, 0x80], [0xc0, 0xaf], [0xe2, 0x82, 0x41],
+            [0xf4, 0x90, 0x80, 0x80], [0x41, 0xff, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98], [0x80, 0x80, 0x41],
+        ];
+
+        foreach (var payload in payloads)
+        {
+            var expectedText = Encoding.UTF8.GetString(payload);
+            var expectedBytes = Encoding.UTF8.GetBytes(expectedText);
+
+            for (var split = 0; split <= payload.Length; split++)
+            {
+                var first = payload[..split];
+                var second = payload[split..];
+                var chars = new char[expectedText.Length + 8];
+                var bytes = new byte[expectedBytes.Length + 8];
+
+                await Assert.That(ArgumentFormatting.TryDecode(first, second, chars, out var charCount)).IsTrue();
+                await Assert.That(new string(chars, 0, charCount)).IsEqualTo(expectedText);
+                await Assert.That(ArgumentFormatting.TryNormalize(first, second, bytes, out var byteCount)).IsTrue();
+                await Assert.That(bytes.AsSpan(0, byteCount).SequenceEqual(expectedBytes)).IsTrue();
+
+                if (expectedText.Length > 0)
+                {
+                    await Assert.That(ArgumentFormatting.TryDecode(first, second, new char[expectedText.Length - 1], out charCount)).IsFalse();
+                    await Assert.That(charCount).IsEqualTo(0);
+                    await Assert.That(ArgumentFormatting.TryNormalize(first, second, new byte[expectedBytes.Length - 1], out byteCount)).IsFalse();
+                    await Assert.That(byteCount).IsEqualTo(0);
+                }
+            }
+        }
+    }
+
+    [Test]
+    public async Task TextNormalizationReplacesOnlyLoneSurrogates()
+    {
+        // Keep the cases in the body: unpaired surrogates in test arguments would end up in test names.
+        string[] cases = ["", "plain", "£€", "a😀b", "\uD800", "ab\uDC00", "x😀\uD800y", new string('x', 300) + "\uDFFF"];
+
+        foreach (var text in cases)
+        {
+            var expected = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text));
+            var destination = new char[expected.Length + 4];
+
+            await Assert.That(ArgumentFormatting.TryNormalize(text, destination, out var written)).IsTrue();
+            await Assert.That(new string(destination, 0, written)).IsEqualTo(expected);
+
+            if (expected.Length > 0)
+            {
+                await Assert.That(ArgumentFormatting.TryNormalize(text, new char[expected.Length - 1], out written)).IsFalse();
+                await Assert.That(written).IsEqualTo(0);
+            }
+        }
+    }
+
+    [Test]
     public async Task UnsupportedFormatsThrowForAllFormattingEntryPoints()
     {
         RespireValue value = 42;

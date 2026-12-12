@@ -36,7 +36,7 @@ internal static class CommandWriteSizeHint
             return 0;
         }
 
-        foreach (var argument in arguments)
+        foreach (ref readonly var argument in arguments)
         {
             var length = argument.GetWriteSizeHint();
 

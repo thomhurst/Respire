@@ -7,6 +7,8 @@ namespace Respire.Internal;
 /// <summary>Formats binary text without materializing a joined prefix or a decoded string.</summary>
 internal static class ArgumentFormatting
 {
+    private static readonly SearchValues<char> Surrogates = SearchValues.Create(CreateSurrogates());
+
     internal static void ValidateFormat(ReadOnlySpan<char> format)
     {
         if (!format.IsEmpty && !format.SequenceEqual("G") && !format.SequenceEqual("g"))
@@ -78,20 +80,17 @@ internal static class ArgumentFormatting
     {
         written = 0;
 
-        if (second.IsEmpty)
+        // Decode each segment with the vectorized decoder. Only a sequence split across the two
+        // segments goes through the scalar rune path.
+        if (Utf8.ToUtf16(first, destination, out var read, out var offset, isFinalBlock: second.IsEmpty)
+            is not (OperationStatus.Done or OperationStatus.NeedMoreData))
         {
-            if (Utf8.ToUtf16(first, destination, out _, out written) == OperationStatus.Done)
-            {
-                return true;
-            }
-
-            written = 0;
             return false;
         }
 
-        var offset = 0;
+        first = first[read..];
 
-        while (!first.IsEmpty || !second.IsEmpty)
+        while (!first.IsEmpty)
         {
             var rune = ReadRune(ref first, ref second);
 
@@ -103,7 +102,12 @@ internal static class ArgumentFormatting
             offset += count;
         }
 
-        written = offset;
+        if (Utf8.ToUtf16(second, destination[offset..], out _, out var suffixWritten) != OperationStatus.Done)
+        {
+            return false;
+        }
+
+        written = offset + suffixWritten;
         return true;
     }
 
@@ -112,18 +116,31 @@ internal static class ArgumentFormatting
     {
         written = 0;
 
-        if (second.IsEmpty && Utf8.IsValid(first))
+        var offset = 0;
+
+        // Valid UTF-8 is already normalized. A valid first segment ends on a sequence boundary,
+        // so the second segment can be checked on its own.
+        if (Utf8.IsValid(first))
         {
             if (!first.TryCopyTo(destination))
             {
                 return false;
             }
 
-            written = first.Length;
-            return true;
-        }
+            offset = first.Length;
+            first = default;
 
-        var offset = 0;
+            if (Utf8.IsValid(second))
+            {
+                if (!second.TryCopyTo(destination[offset..]))
+                {
+                    return false;
+                }
+
+                written = offset + second.Length;
+                return true;
+            }
+        }
 
         while (!first.IsEmpty || !second.IsEmpty)
         {
@@ -144,7 +161,21 @@ internal static class ArgumentFormatting
     internal static bool TryNormalize(ReadOnlySpan<char> text, Span<char> destination, out int written)
     {
         written = 0;
-        var offset = 0;
+
+        // Text without surrogates is already well-formed UTF-16: copy it and decode only from the first surrogate.
+        var offset = text.IndexOfAny(Surrogates);
+
+        if (offset < 0)
+        {
+            return TryCopy(text, destination, out written);
+        }
+
+        if (!text[..offset].TryCopyTo(destination))
+        {
+            return false;
+        }
+
+        text = text[offset..];
 
         while (!text.IsEmpty)
         {
@@ -162,6 +193,15 @@ internal static class ArgumentFormatting
         written = offset;
         return true;
     }
+
+    private static string CreateSurrogates()
+        => string.Create(0xE000 - 0xD800, 0, static (chars, _) =>
+        {
+            for (var index = 0; index < chars.Length; index++)
+            {
+                chars[index] = (char)(0xD800 + index);
+            }
+        });
 
     private static Rune ReadRune(ref ReadOnlySpan<byte> first, ref ReadOnlySpan<byte> second)
     {

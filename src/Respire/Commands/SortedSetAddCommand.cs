@@ -68,15 +68,14 @@ internal readonly struct SortedSetAddCommand(
 
         if (pairs is not null)
         {
-            foreach (var value in pairs)
+            foreach (ref readonly var value in pairs.AsSpan())
             {
                 value.WriteTo(ref writer);
             }
         }
         else
         {
-            RespireValue scoreValue = score;
-            scoreValue.WriteTo(ref writer);
+            writer.WriteBulkDouble(score);
             member.WriteTo(ref writer);
         }
     }
