@@ -515,6 +515,7 @@
       "redis-server": true,
       "paths": [
         "src/Respire.Coordination/RespireRateLimit*.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
         "src/Respire.Coordination/RedisRateLimiter*.cs",
         "src/Respire.Coordination/RateLimiterMetrics.cs",
         "src/Respire.Coordination/CoordinationCommandHooks.cs"
