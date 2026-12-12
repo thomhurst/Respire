@@ -45,12 +45,12 @@ public class NativeResponseResetTests
                 var policy = Activator.CreateInstance(policyType)!;
                 var error = await Assert.That(() => policyType.GetMethod("TryReset")!.Invoke(policy, [source]))
                     .ThrowsExactly<TargetInvocationException>();
-                await Assert.That(error!.InnerException).IsTypeOf<IndexOutOfRangeException>();
+                await Assert.That(error!.InnerException).IsTypeOf<ArgumentOutOfRangeException>();
                 await Assert.That(source.CommandName).IsNull();
             }
             else
             {
-                await Assert.That(() => Consume(source)).ThrowsExactly<IndexOutOfRangeException>();
+                await Assert.That(() => Consume(source)).ThrowsExactly<ArgumentOutOfRangeException>();
                 // Receive ownership retains only the operation label, not caller state.
                 await Assert.That(source.CommandName).IsEqualTo("GET");
             }

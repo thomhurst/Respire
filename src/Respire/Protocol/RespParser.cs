@@ -496,7 +496,7 @@ internal static class RespParser
 
         if (count == 0)
         {
-            value = RespValue.PooledAggregate(type, [], 0);
+            value = RespValue.EmptyAggregate(type);
             cursor = pos;
             return RespParseStatus.Done;
         }
@@ -596,7 +596,7 @@ internal static class RespParser
     {
         if (payload.IsEmpty)
         {
-            return RespValue.PooledString(type, [], 0);
+            return RespValue.EmptyString(type);
         }
 
         // The constant replies that dominate write-heavy traffic (+OK, +PONG, +QUEUED) are

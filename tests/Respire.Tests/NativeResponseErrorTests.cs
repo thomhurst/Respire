@@ -26,7 +26,7 @@ public class NativeResponseErrorTests
 
         try
         {
-            await Assert.That(consume).ThrowsExactly<IndexOutOfRangeException>();
+            await Assert.That(consume).ThrowsExactly<ArgumentOutOfRangeException>();
         }
         finally { source.ReleaseRef(); }
 
@@ -242,7 +242,7 @@ public class NativeResponseErrorTests
 
         if (expected is null)
         {
-            await Assert.That(actual).IsTypeOf<IndexOutOfRangeException>();
+            await Assert.That(actual).IsTypeOf<ArgumentOutOfRangeException>();
         }
         else
         {

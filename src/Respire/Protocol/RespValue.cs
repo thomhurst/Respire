@@ -35,7 +35,16 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
         PooledElements = 2,
         TransactionStateCleared = 4,
         DeferredPayload = 8,
+
+        // Set only after binding a complete frame, when no child owns pooled storage.
+        NoChildDispose = 16,
     }
+
+    private const ValueFlags PooledStorage = ValueFlags.PooledPayload | ValueFlags.PooledElements;
+
+    // ToOwned packs child payloads into one array up to this size; larger trees copy per child
+    // so one retained child cannot pin a large shared array.
+    private const int OwnedPayloadCoalesceLimit = 1024 * 1024;
 
     private readonly RespireDataType _type;
     private readonly ValueFlags _flags;
@@ -137,6 +146,14 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
     internal static RespValue PooledString(RespireDataType type, byte[] pooledArray, int length)
         => new(type, ValueFlags.PooledPayload, payload: new ReadOnlyMemory<byte>(pooledArray, 0, length));
 
+    /// <summary>Wire-path empty string: owns no pooled storage, so disposal has nothing to return.</summary>
+    internal static RespValue EmptyString(RespireDataType type)
+        => new(type, payload: System.Array.Empty<byte>());
+
+    /// <summary>Wire-path empty aggregate: owns no pooled storage, so disposal has nothing to return.</summary>
+    internal static RespValue EmptyAggregate(RespireDataType type)
+        => new(type, elements: [], elementCount: 0);
+
     /// <summary>Wire-path factory: elements live in an array rented from <see cref="RespirePools.ValueArrays"/>.</summary>
     internal static RespValue PooledAggregate(RespireDataType type, RespValue[] pooledElements, int count)
         => new(type, ValueFlags.PooledElements, elements: pooledElements, elementCount: count);
@@ -182,8 +199,14 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
         var array = RespirePools.ResponsePayloads.Rent(length);
         buffer.Slice(start, length).CopyTo(array);
         var frame = new ReadOnlyMemory<byte>(array, 0, length);
-        BindDeferredPayloads(frame, start);
-        return new(_type, _flags | ValueFlags.PooledPayload, _integerValue, frame, _elements, _elementCount);
+        var flags = _flags | ValueFlags.PooledPayload;
+
+        if (!BindDeferredPayloads(frame, start))
+        {
+            flags |= ValueFlags.NoChildDispose;
+        }
+
+        return new(_type, flags, _integerValue, frame, _elements, _elementCount);
     }
 
     /// <summary>Materializes retained partial children before receive-buffer reuse.</summary>
@@ -206,41 +229,69 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
             return;
         }
 
-        for (var i = 0; i < _elementCount; i++)
+        var children = _elements.AsSpan(0, _elementCount);
+
+        for (var i = 0; i < children.Length; i++)
         {
-            var child = _elements[i];
+            ref var child = ref children[i];
 
             if ((child._flags & ValueFlags.DeferredPayload) != 0)
             {
-                _elements[i] = RespParser.CopyToPooled(child._type, buffer.Slice((int)child._integerValue, child._elementCount));
+                child = RespParser.CopyToPooled(child._type, buffer.Slice((int)child._integerValue, child._elementCount));
             }
-            else
+            else if (child._elements is not null)
             {
                 child.CopyDeferredChildren(buffer);
             }
         }
     }
 
-    private void BindDeferredPayloads(ReadOnlyMemory<byte> frame, int start)
+    /// <summary>
+    /// Points deferred children at the shared frame. Returns whether any child still owns
+    /// storage that disposal must release.
+    /// </summary>
+    private bool BindDeferredPayloads(ReadOnlyMemory<byte> frame, int start)
     {
         if (_elements is null)
         {
-            return;
+            return false;
         }
 
-        for (var i = 0; i < _elementCount; i++)
+        var children = _elements.AsSpan(0, _elementCount);
+        var childrenNeedDispose = false;
+
+        for (var i = 0; i < children.Length; i++)
         {
-            var child = _elements[i];
+            ref var child = ref children[i];
 
             if ((child._flags & ValueFlags.DeferredPayload) != 0)
             {
-                _elements[i] = new(child._type, payload: frame.Slice((int)child._integerValue - start, child._elementCount));
+                child = new(child._type, payload: frame.Slice((int)child._integerValue - start, child._elementCount));
             }
-            else
+            else if (child._elements is not null)
             {
-                child.BindDeferredPayloads(frame, start);
+                // An unpooled empty aggregate owns nothing; any other nested aggregate does.
+                if (child._elementCount == 0)
+                {
+                    childrenNeedDispose |= (child._flags & PooledStorage) != 0;
+                    continue;
+                }
+
+                if (!child.BindDeferredPayloads(frame, start))
+                {
+                    child = new(child._type, child._flags | ValueFlags.NoChildDispose, child._integerValue,
+                        child._payload, child._elements, child._elementCount);
+                }
+
+                childrenNeedDispose = true;
+            }
+            else if ((child._flags & PooledStorage) != 0)
+            {
+                childrenNeedDispose = true;
             }
         }
+
+        return childrenNeedDispose;
     }
 
     /// <summary>Deep-copies this value into GC-owned storage with no pooled-buffer ownership.</summary>
@@ -248,6 +299,21 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
     {
         if (_elements is not null)
         {
+            if (_elementCount == 0)
+            {
+                return new RespValue(_type, elements: [], elementCount: 0);
+            }
+
+            // Children may borrow the root's frame; owned children share one exact-size array instead.
+            var payloadBytes = SumChildPayloadBytes();
+
+            if (payloadBytes is > 0 and <= OwnedPayloadCoalesceLimit)
+            {
+                var shared = GC.AllocateUninitializedArray<byte>((int)payloadBytes);
+                var offset = 0;
+                return CopyToShared(shared, ref offset);
+            }
+
             var elements = new RespValue[_elementCount];
 
             for (var i = 0; i < _elementCount; i++)
@@ -264,6 +330,49 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
         }
 
         return new RespValue(_type, integerValue: _integerValue);
+    }
+
+    private long SumChildPayloadBytes()
+    {
+        long total = 0;
+
+        foreach (ref readonly var child in _elements.AsSpan(0, _elementCount))
+        {
+            total += child._elements is null ? child._payload.Length : child.SumChildPayloadBytes();
+        }
+
+        return total;
+    }
+
+    private RespValue CopyToShared(byte[] shared, ref int offset)
+    {
+        if (_elements is null)
+        {
+            if (_payload.IsEmpty)
+            {
+                return new RespValue(_type, integerValue: _integerValue);
+            }
+
+            var length = _payload.Length;
+            _payload.Span.CopyTo(shared.AsSpan(offset, length));
+            var payload = new ReadOnlyMemory<byte>(shared, offset, length);
+            offset += length;
+            return new RespValue(_type, payload: payload);
+        }
+
+        if (_elementCount == 0)
+        {
+            return new RespValue(_type, elements: [], elementCount: 0);
+        }
+
+        var elements = new RespValue[_elementCount];
+
+        for (var i = 0; i < elements.Length; i++)
+        {
+            elements[i] = _elements[i].CopyToShared(shared, ref offset);
+        }
+
+        return new RespValue(_type, elements: elements, elementCount: elements.Length);
     }
 
     /// <summary>Approximate bytes retained by an owned copy of this value.</summary>
@@ -374,7 +483,20 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
     /// call multiple times only on distinct copies' first use — treat the value as invalid
     /// afterwards.
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Dispose()
+    {
+        // Scalars, borrowed children and unpooled empty aggregates own nothing: skip the call.
+        if ((_flags & PooledStorage) == 0 && (_elements is null || _elementCount == 0))
+        {
+            return;
+        }
+
+        DisposeCore();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void DisposeCore()
     {
         if ((_flags & ValueFlags.PooledPayload) != 0
             && _payload.Length > 0
@@ -394,14 +516,19 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
 
         if (_elements is not null)
         {
-            for (var i = 0; i < _elementCount; i++)
+            var children = _elements.AsSpan(0, _elementCount);
+
+            if ((_flags & ValueFlags.NoChildDispose) == 0)
             {
-                _elements[i].Dispose();
+                foreach (ref readonly var child in children)
+                {
+                    child.Dispose();
+                }
             }
 
             if ((_flags & ValueFlags.PooledElements) != 0 && _elements.Length > 0)
             {
-                System.Array.Clear(_elements, 0, _elementCount);
+                children.Clear();
                 RespirePools.ValueArrays.Return(_elements);
             }
         }

@@ -392,7 +392,7 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
 
         if (count == 0)
         {
-            value = RespValue.PooledAggregate(type, [], 0);
+            value = RespValue.EmptyAggregate(type);
             return RespParseStatus.Done;
         }
 
