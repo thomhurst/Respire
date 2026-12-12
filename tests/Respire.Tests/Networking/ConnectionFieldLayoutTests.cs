@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Respire.Networking;
 using TUnit.Assertions;
@@ -19,42 +20,49 @@ public class ConnectionFieldLayoutTests
     public async Task ReceiveProgressKeepsReplyCountersTogetherAndPadded()
     {
         var holder = Holder("ReceiveProgress");
-        string[] names = ["SentReplyCount", "DeadlineTimestamp", "ReceivedReplyCount", "LastReadTimestamp"];
-        var offsets = names.Select(name => Offset(holder, name)).ToArray();
+        var counters = Fields(holder, "SentReplyCount", "DeadlineTimestamp", "ReceivedReplyCount", "LastReadTimestamp", "UnpublishedReplyCount");
 
         // Each loop reads the other's counter on every batch or reply, so the counters share one 64-byte span rather
         // than paying a second coherence miss per operation.
-        await Assert.That(offsets.Max() + sizeof(long) - offsets.Min()).IsLessThanOrEqualTo(64);
-        // The read-mostly coordination objects come first, so the previous heap object cannot reach the counters.
-        await Assert.That(offsets.Min()).IsGreaterThanOrEqualTo(64);
-        // Padding after the counters keeps the next heap object off their line.
-        await Assert.That(DeclaredSize(holder) - (offsets.Max() + sizeof(long))).IsGreaterThanOrEqualTo(64);
+        await Assert.That(counters.Max(field => field.End) - counters.Min(field => field.Offset)).IsLessThanOrEqualTo(64);
+        await AssertIsolated(holder, counters);
     }
 
     [Test]
     public async Task FlushLoopStateLivesInFlushProgress()
     {
         var holder = Holder("FlushProgress");
+        var written = Fields(holder, "SentBytes", "LastWriteTimestamp", "ClaimedWriteEnd", "GatheredWriteDeadlineTimestamp", "GatheredWriteBufferCount", "Sending", "ForcedYields");
 
-        await Assert.That(Offset(holder, "Sending")).IsGreaterThanOrEqualTo(64);
-        await Assert.That(Offset(holder, "ForcedYields")).IsGreaterThanOrEqualTo(64);
-        // Padding after the flush-written fields keeps the next heap object off their line.
-        await Assert.That(DeclaredSize(holder) - (Offset(holder, "ForcedYields") + sizeof(long))).IsGreaterThanOrEqualTo(64);
+        await AssertIsolated(holder, written);
     }
 
     [Test]
     public async Task DeferredReceiveStateIsPadded()
     {
         var holder = Holder("DeferredReceiveState");
-        string[] names = ["Continuation", "Buffer", "Receive", "Claim", "Pending"];
-        var offsets = names.Select(name => Offset(holder, name)).ToArray();
+        var written = Fields(holder, "Continuation", "Buffer", "Receive", "Claim", "Pending");
 
-        await Assert.That(offsets.Min()).IsGreaterThanOrEqualTo(64);
-        await Assert.That(DeclaredSize(holder) - offsets.Max()).IsGreaterThanOrEqualTo(64);
+        await AssertIsolated(holder, written);
 
         // Explicit layout with struct fields that hold references must still load.
         var instance = Activator.CreateInstance(holder, nonPublic: true)!;
         await Assert.That((int)holder.GetField("Claim", InstanceFields)!.GetValue(instance)!).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments("ProducerProgress")]
+    [Arguments("FlushProgress")]
+    [Arguments("ReceiveProgress")]
+    [Arguments("DeferredReceiveState")]
+    public async Task HolderFieldsDoNotOverlap(string name)
+    {
+        var fields = AllFields(Holder(name)).OrderBy(field => field.Offset).ToArray();
+
+        for (var i = 1; i < fields.Length; i++)
+        {
+            await Assert.That(fields[i].Offset).IsGreaterThanOrEqualTo(fields[i - 1].End);
+        }
     }
 
     [Test]
@@ -81,8 +89,40 @@ public class ConnectionFieldLayoutTests
         return type;
     }
 
+    // The holder's start is only 8-byte aligned, so a 64-byte gap is the only way to keep two fields off one line.
+    private static async Task AssertIsolated(Type holder, LayoutField[] written)
+    {
+        var first = written.Min(field => field.Offset);
+        var shared = AllFields(holder).Where(field => !written.Contains(field)).ToArray();
+
+        await Assert.That(shared.Where(field => field.Offset > first)).IsEmpty();
+
+        var sharedEnd = shared.Length == 0 ? 0 : shared.Max(field => field.End);
+
+        // 64 bytes from the read-mostly fields, or from the previous heap object when the holder has none.
+        await Assert.That(first - sharedEnd).IsGreaterThanOrEqualTo(64);
+        // Padding after the written fields keeps the next heap object off their line.
+        await Assert.That(DeclaredSize(holder) - written.Max(field => field.End)).IsGreaterThanOrEqualTo(64);
+    }
+
+    private static LayoutField[] Fields(Type holder, params string[] names) =>
+        names.Select(name => Field(holder.GetField(name, InstanceFields)!)).ToArray();
+
+    private static LayoutField[] AllFields(Type holder) =>
+        holder.GetFields(InstanceFields).Select(Field).ToArray();
+
+    private static LayoutField Field(FieldInfo field) =>
+        new(field.Name, field.GetCustomAttribute<FieldOffsetAttribute>()!.Value, SizeOf(field.FieldType));
+
+    private static int SizeOf(Type type) =>
+        type.IsValueType
+            ? (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(type).Invoke(null, null)!
+            : IntPtr.Size;
+
     private static int DeclaredSize(Type holder) => holder.StructLayoutAttribute!.Size;
 
-    private static int Offset(Type holder, string field) =>
-        holder.GetField(field, InstanceFields)!.GetCustomAttribute<FieldOffsetAttribute>()!.Value;
+    private sealed record LayoutField(string Name, int Offset, int Size)
+    {
+        public int End => Offset + Size;
+    }
 }

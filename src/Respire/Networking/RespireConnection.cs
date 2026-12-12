@@ -128,37 +128,41 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long EnqueuedBytes;
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 192)]
+    // Signal is read by every producer; 64 bytes separate it from the flush-written fields,
+    // because the holder's start is only 8-byte aligned.
+    [StructLayout(LayoutKind.Explicit, Size = 184)]
     private sealed class FlushProgress
     {
         [FieldOffset(0)]
         internal readonly AsyncFlushSignal Signal = new();
-        [FieldOffset(64)]
-        internal long SentBytes;
         [FieldOffset(72)]
+        internal long SentBytes;
+        [FieldOffset(80)]
         internal long LastWriteTimestamp = -1;
         // Written under _writeGate and never decreases, so a lock-free read is a lower bound.
         // Includes every byte in a selected send buffer, even before an ambiguous socket/TLS
         // write has reported any successful progress.
-        [FieldOffset(80)]
-        internal long ClaimedWriteEnd;
         [FieldOffset(88)]
-        internal long GatheredWriteDeadlineTimestamp;
+        internal long ClaimedWriteEnd;
         [FieldOffset(96)]
+        internal long GatheredWriteDeadlineTimestamp;
+        [FieldOffset(104)]
         internal int GatheredWriteBufferCount;
         // True from the flush loop's buffer selection under _writeGate until its write completes.
-        [FieldOffset(100)]
+        [FieldOffset(108)]
         internal bool Sending;
         // Only the flush loop writes it.
-        [FieldOffset(104)]
+        [FieldOffset(112)]
         internal long ForcedYields;
     }
 
     // The reply counters share one line on purpose: the receive loop reads SentReplyCount after
     // every reply and the flush loop reads ReceivedReplyCount for every batch, so splitting them
-    // makes each loop miss on two lines instead of one. Padding keeps that line away from the
-    // read-mostly coordination objects and from the next heap object.
-    [StructLayout(LayoutKind.Explicit, Size = 160)]
+    // makes each loop miss on two lines instead of one. The holder's start is only 8-byte
+    // aligned, so 64 bytes separate the counters from the end of the read-mostly coordination
+    // objects, and 64 bytes of padding keep them off the next heap object. The padding assumes
+    // 64-byte cache lines.
+    [StructLayout(LayoutKind.Explicit, Size = 192)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
@@ -169,19 +173,19 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal readonly CompletionScheduler Completions = new();
         // Written under DeadlineGate. The flush loop advances SentReplyCount for each batch and
         // arms DeadlineTimestamp; the receive loop clears it when no reply is pending.
-        [FieldOffset(64)]
+        [FieldOffset(88)]
         internal long SentReplyCount;
-        [FieldOffset(72)]
+        [FieldOffset(96)]
         internal long DeadlineTimestamp;
         // Written by the receive loop for each reply.
         // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
-        [FieldOffset(80)]
+        [FieldOffset(104)]
         internal long ReceivedReplyCount;
-        [FieldOffset(88)]
+        [FieldOffset(112)]
         internal long LastReadTimestamp = -1;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
-        [FieldOffset(72)]
+        [FieldOffset(120)]
         internal int UnpublishedReplyCount;
     }
 
