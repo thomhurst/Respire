@@ -4,8 +4,7 @@
     <OutputType>Exe</OutputType>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <!-- Copied fixtures still compile against baselines with the immediate writer contract. -->
-    <DefineConstants>$(DefineConstants);FENCED_LOCKS;RESERVED_RESP_WRITER</DefineConstants>
-    <DefineConstants Condition="'$(RateLimiterApiBenchmark)' == 'true'">$(DefineConstants);RATE_LIMITER_API</DefineConstants>
+    <DefineConstants>$(DefineConstants);RESERVED_RESP_WRITER</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>

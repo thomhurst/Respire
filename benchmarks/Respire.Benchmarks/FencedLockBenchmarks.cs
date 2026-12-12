@@ -1,9 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
-#if FENCED_LOCKS
 using Respire.Coordination;
-#endif
 
 namespace Respire.Benchmarks;
 
@@ -19,23 +17,13 @@ public class FencedLockBenchmarks
     private TimeSpan _cpu;
     private long _started;
     private long _operations;
-#if FENCED_LOCKS
     private RespireCoordination _coordination = null!;
-#endif
-    [ParamsSource(nameof(Modes))]
+
+    [Params(false, true)]
     public bool Fenced
     {
         get; set;
     }
-
-    public IEnumerable<bool> Modes =>
-#if FENCED_LOCKS
-        Environment.GetEnvironmentVariable("RESPIRE_BENCH_BASELINE") == "1" ? [false] : [false, true];
-#else
-        [
-            false
-        ];
-#endif
 
     [GlobalSetup]
     public async Task Setup()
@@ -50,9 +38,7 @@ public class FencedLockBenchmarks
         var tag = Guid.NewGuid().ToString("N");
         _key = $"{{{tag}}}:lease";
         _counter = $"{{{tag}}}:counter";
-#if FENCED_LOCKS
         _coordination = new RespireCoordination(_client);
-#endif
         await AcquireRelease(); // Resolve script/capability setup outside measurement.
         _operations = 0;
         _process.Refresh();
@@ -65,18 +51,10 @@ public class FencedLockBenchmarks
     {
         _operations++;
 
-#if FENCED_LOCKS
-        if (Fenced)
-        {
-            return AcquireFencedAsync();
-        }
-
-#endif
-        return AcquireStandardAsync();
+        return Fenced ? AcquireFencedAsync() : AcquireStandardAsync();
     }
 
-    // Keep the standard async state machine identical in the baseline and candidate builds.
-    // Conditional fenced-lease locals in one async method would inflate only the candidate control.
+    // Separate async methods keep the fenced-lease locals out of the standard lease's state machine.
     private async Task<long> AcquireStandardAsync()
     {
         await using var standard = await _client.Locks.AcquireAsync(_key, _duration);
@@ -89,13 +67,11 @@ public class FencedLockBenchmarks
         return 1;
     }
 
-#if FENCED_LOCKS
     private async Task<long> AcquireFencedAsync()
     {
         await using var attempt = await _coordination.TryAcquireFencedLockAsync(_key, _counter, _duration);
         return attempt.Lock.FencingToken;
     }
-#endif
 
     [GlobalCleanup]
     public async Task Cleanup()

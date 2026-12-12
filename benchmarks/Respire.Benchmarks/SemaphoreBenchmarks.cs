@@ -18,14 +18,11 @@ public class SemaphoreBenchmarks
     private long _started;
     private long _operations;
 
-    [ParamsSource(nameof(Modes))]
+    [Params(false, true)]
     public bool Semaphore
     {
         get; set;
     }
-
-    public IEnumerable<bool> Modes =>
-        Environment.GetEnvironmentVariable("RESPIRE_BENCH_BASELINE") == "1" ? [false] : [false, true];
 
     [GlobalSetup]
     public async Task Setup()
