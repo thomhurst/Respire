@@ -80,9 +80,21 @@ internal static class ArgumentFormatting
     {
         written = 0;
 
+        // Keep the single-segment path to one decoder call: unprefixed keys and values take it.
+        if (second.IsEmpty)
+        {
+            if (Utf8.ToUtf16(first, destination, out _, out written) == OperationStatus.Done)
+            {
+                return true;
+            }
+
+            written = 0;
+            return false;
+        }
+
         // Decode each segment with the vectorized decoder. Only a sequence split across the two
         // segments goes through the scalar rune path.
-        if (Utf8.ToUtf16(first, destination, out var read, out var offset, isFinalBlock: second.IsEmpty)
+        if (Utf8.ToUtf16(first, destination, out var read, out var offset, isFinalBlock: false)
             is not (OperationStatus.Done or OperationStatus.NeedMoreData))
         {
             return false;
@@ -115,6 +127,18 @@ internal static class ArgumentFormatting
         Span<byte> destination, out int written)
     {
         written = 0;
+
+        // Keep the single-segment path to one validation and one copy: unprefixed keys and values take it.
+        if (second.IsEmpty && Utf8.IsValid(first))
+        {
+            if (!first.TryCopyTo(destination))
+            {
+                return false;
+            }
+
+            written = first.Length;
+            return true;
+        }
 
         var offset = 0;
 
