@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -9,14 +10,19 @@ namespace Respire.Analyzers.Tests;
 public class DispatchAdmissionArchitectureTests
 {
     private static readonly string[] PublicationMethods =
-        ["TryEnqueue", "TryEnqueueDirect", "TryEnqueueGathered", "AppendStreamingPreludeAsync", "AppendStreamingEnd"];
+        ["TryEnqueue", "TryEnqueueDirect", "TryEnqueueGathered", "AppendStreamingPreludeAsync", "TryAppendStreamingFrame"];
     private static readonly Dictionary<string, string[]> HelperCallers = new(StringComparer.Ordinal)
     {
         ["TryEnqueueDirect"] = ["TryEnqueue", "TryEnqueueGathered"],
         ["TryEnqueueGathered"] = ["TryEnqueue"],
         ["AppendStreamingPreludeAsync"] = ["SendStreamedSetAsync"],
-        ["AppendStreamingEnd"] = ["SendStreamedSetAsync"],
+        ["AppendStreamingFrame"] = ["SendStreamedSetAsync", "CopySequencePayloadAsync", "CopyStreamPayloadAsync"],
+        ["TryAppendStreamingFrame"] = ["AppendStreamingFrame"],
     };
+
+    // These callers append payload chunks only, after SendStreamedSetAsync has passed admission.
+    // They must pass a literal null reply source, so they can never publish a reply themselves.
+    private static readonly string[] PayloadOnlyFrameCallers = ["CopySequencePayloadAsync", "CopyStreamPayloadAsync"];
 
     [Test]
     [Arguments(false)]
@@ -40,6 +46,7 @@ public class DispatchAdmissionArchitectureTests
     [Arguments("unchecked-publication")]
     [Arguments("property")]
     [Arguments("property-publication")]
+    [Arguments("payload-publication")]
     public async Task NativeAdmissionGuardDetectsBypasses(string failure)
     {
         await Assert.That(InspectNativePublication([TestInspectionSource.Parse(NativeControl, true)])).IsEmpty();
@@ -63,6 +70,8 @@ public class DispatchAdmissionArchitectureTests
                 "class RespireConnection { bool Bypass => TryEnqueueDirect();", StringComparison.Ordinal),
             "property-publication" => NativeControl.Replace("class RespireConnection {",
                 "class RespireConnection { bool Bypass => _inflight.TryEnqueue(null, 0);", StringComparison.Ordinal),
+            "payload-publication" => NativeControl.Replace("AppendStreamingFrame(command, false, chunk, null)",
+                "AppendStreamingFrame(command, false, chunk, source)", StringComparison.Ordinal),
             _ => NativeControl.Replace("void TryEnqueue(int unused) => TryEnqueue();",
                 "void TryEnqueue(int unused) => TryEnqueueDirect();", StringComparison.Ordinal),
         };
@@ -175,7 +184,7 @@ public class DispatchAdmissionArchitectureTests
                 var guard = calls.Where(call => InvokedName(call) == "ValidateDispatchAdmission")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
                 var dispatch = calls.Where(call => InvokedName(call) is "Write" or "TryEnqueue" or "TryEnqueueDiscard" or "Enqueue" or "EnqueueDiscard"
-                    or "TryEnqueueDirect" or "TryEnqueueGathered" or "AppendStreamingPreludeAsync" or "AppendStreamingStart" or "AppendStreamingEnd")
+                    or "TryEnqueueDirect" or "TryEnqueueGathered" or "AppendStreamingPreludeAsync" or "AppendStreamingFrame" or "TryAppendStreamingFrame")
                     .Select(call => call.SpanStart).DefaultIfEmpty(int.MaxValue).Min();
 
                 if (guard == int.MaxValue || guard >= dispatch)
@@ -197,6 +206,12 @@ public class DispatchAdmissionArchitectureTests
                 if (invocation is null || caller is null || !HelperCallers[reference.Identifier.ValueText].Contains(caller, StringComparer.Ordinal))
                 {
                     errors.Add($"Unreviewed publication helper reference in {caller ?? "non-method member"}.");
+                }
+                else if (PayloadOnlyFrameCallers.Contains(caller, StringComparer.Ordinal)
+                    && (invocation.ArgumentList.Arguments.Count < 4
+                        || !invocation.ArgumentList.Arguments[3].Expression.IsKind(SyntaxKind.NullLiteralExpression)))
+                {
+                    errors.Add($"Payload-only frame append in {caller} can publish a reply.");
                 }
             }
         }
@@ -242,9 +257,11 @@ public class DispatchAdmissionArchitectureTests
             void TryEnqueue() { _cacheMutationAdmission?.ValidateDispatchAdmission(in command); command.Write(ref writer); TryEnqueueDirect(); TryEnqueueGathered(); _inflight.TryEnqueue(null, 0); }
             void TryEnqueueDirect() { _inflight.TryEnqueue(null, 0); }
             void TryEnqueueGathered() { TryEnqueueDirect(); _inflight.TryEnqueue(null, 0); }
-            void SendStreamedSetAsync() { _cacheMutationAdmission?.ValidateDispatchAdmission(in command); AppendStreamingPreludeAsync(); AppendStreamingStart(); AppendStreamingEnd(); }
+            void SendStreamedSetAsync() { _cacheMutationAdmission?.ValidateDispatchAdmission(in command); AppendStreamingPreludeAsync(); AppendStreamingFrame(command, true, chunk, source); CopySequencePayloadAsync(); }
+            void CopySequencePayloadAsync() { AppendStreamingFrame(command, false, chunk, null); }
             void AppendStreamingPreludeAsync() { _inflight.TryEnqueue(null, 0); }
-            void AppendStreamingEnd() { _inflight.TryEnqueue(null, 0); }
+            void AppendStreamingFrame() { TryAppendStreamingFrame(); }
+            void TryAppendStreamingFrame() { _inflight.TryEnqueue(null, 0); }
         }
         """;
 }
