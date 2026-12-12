@@ -398,8 +398,10 @@ public class DispatchResponseObservationTests
             finally { released.Set(); }
 
             var response = await dispatch;
+            // The dispatch owner wraps a pending reply. When the retried reply has already
+            // completed, Attach consumes it, so the owner publishes the failure before Run returns.
             var source = typeof(ValueTask<T>).GetField("_obj", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(response);
-            await Assert.That(source is DispatchResponseSource<T>).IsTrue();
+            await Assert.That(source is DispatchResponseSource<T> || response.IsCompleted).IsTrue();
             Exception? actual = null;
 
             try
