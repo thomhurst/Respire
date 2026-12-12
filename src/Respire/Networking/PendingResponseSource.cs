@@ -249,6 +249,11 @@ internal abstract partial class PendingResponse
 
     protected void CompleteCallerInspection(ErrorObservation.FinalOwner observation, Exception? failure, bool observeErrors)
     {
+        // Read attribution before the release: the final release returns this source to its
+        // pool, where another command can rent it and overwrite these fields.
+        var errorAttempts = ErrorAttempts;
+        var endpoint = ErrorEndpoint;
+
         // A successful command without an observation lease has nothing to publish unless
         // the release itself fails.
         if (failure is null && observation.IsEmpty)
@@ -259,15 +264,12 @@ internal abstract partial class PendingResponse
             }
             catch (Exception error)
             {
-                ErrorObservation.FinishFinal(observation, error, observeErrors, ErrorAttempts, ErrorEndpoint);
+                ErrorObservation.FinishFinal(observation, error, observeErrors, errorAttempts, endpoint);
                 throw;
             }
 
             return;
         }
-
-        var errorAttempts = ErrorAttempts;
-        var endpoint = ErrorEndpoint;
 
         try
         {
