@@ -22,8 +22,9 @@ baseline by more than the class's `regression-threshold` percent, or whose alloc
 operation exceeds the larger baseline by more than the baselines' spread (the difference between
 them) plus the class's `allocation-tolerance` bytes. The default tolerance is 0, so a case whose
 baselines allocate the same amount is still flagged for any growth. It writes a second matrix with
-only the suspected classes, which the workflow measures again. `verdict` turns the job results into one pass or fail, and fails on a
-suspected regression only when the repeat measurement shows it again.
+only the suspected classes, which the workflow measures again. `verdict` turns the job results into
+one pass or fail, and fails on a suspected regression only when the repeat measurement shows it
+again.
 """
 
 import argparse
