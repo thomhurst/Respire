@@ -5,12 +5,14 @@ using Xunit;
 namespace Respire.VectorData.Conformance.Tests;
 
 [Collection(RedisConformanceCollection.Name)]
-public sealed class JsonHybridRegressionTests(RedisServerFixture server)
+public sealed class HybridRegressionTests(RedisServerFixture server)
 {
     [Theory]
-    [InlineData(RespireProtocol.Resp2)]
-    [InlineData(RespireProtocol.Resp3)]
-    public async Task Fresh_multi_text_collections_return_every_seeded_match(RespireProtocol protocol)
+    [InlineData(false, RespireProtocol.Resp2)]
+    [InlineData(false, RespireProtocol.Resp3)]
+    [InlineData(true, RespireProtocol.Resp2)]
+    [InlineData(true, RespireProtocol.Resp3)]
+    public async Task Fresh_multi_text_collections_return_every_seeded_match(bool hash, RespireProtocol protocol)
     {
         var token = TestContext.Current.CancellationToken;
         await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(server.ConnectionString), token);
@@ -27,7 +29,7 @@ public sealed class JsonHybridRegressionTests(RedisServerFixture server)
             for (var iteration = 0; iteration < 10; iteration++)
             {
                 token.ThrowIfCancellationRequested();
-                var store = new JsonTestStore(server, protocol);
+                TestStore store = hash ? new HashTestStore(server, protocol) : new JsonTestStore(server, protocol);
                 var text = new TextFixture(store);
                 var multiText = new MultiTextFixture(store);
                 var initialized = new List<VectorStoreFixture>();
@@ -42,7 +44,10 @@ public sealed class JsonHybridRegressionTests(RedisServerFixture server)
 
                     foreach (var name in new[] { text.CollectionName, multiText.CollectionName })
                     {
-                        Assert.Equal("0", (await store.GetIndexInfoAsync(name, token)).Properties["indexing"].Scalar);
+                        var info = store is HashTestStore hashStore
+                            ? await hashStore.GetIndexInfoAsync(name, token)
+                            : await ((JsonTestStore)store).GetIndexInfoAsync(name, token);
+                        Assert.Equal("0", info.Properties["indexing"].Scalar);
                     }
                     // Run the pinned upstream assertions once; a failed query is never retried.
                     await new HybridTests(text, multiText).HybridSearchAsync_with_multiple_text_properties();
