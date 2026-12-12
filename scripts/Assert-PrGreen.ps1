@@ -5,7 +5,8 @@
 # Exits 0 ONLY when PR #<N> is provably safe to merge:
 #   - state OPEN and not a draft
 #   - mergeable == MERGEABLE
-#   - mergeStateStatus == CLEAN
+#   - mergeStateStatus == CLEAN (UNSTABLE only when the sole failure is an accepted
+#     `Performance gate` verdict)
 #   - every status check is terminal AND passing (CheckRun: status=COMPLETED and
 #     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS), except
 #     a failed `Performance gate` verdict that a maintainer accepted (see below)
@@ -74,7 +75,8 @@ if ($view.isDraft -ne $false) { Deny 'PR is a draft; mark it ready only after it
 if ($ExpectedHead -and $view.headRefOid -ne $ExpectedHead) { Deny 'PR head changed before gate validation' }
 if ($view.mergeable -ne 'MERGEABLE') { Deny "mergeable=$($view.mergeable) (need MERGEABLE)" }
 # Arming waits for required checks, so BLOCKED/UNSTABLE are expected then; failures are caught below.
-$allowedMergeStates = if ($ForAutoMerge) { @('CLEAN', 'BLOCKED', 'UNSTABLE', 'HAS_HOOKS', 'BEHIND') } else { @('CLEAN') }
+# A merge now allows UNSTABLE only for an accepted Performance gate failure, checked below.
+$allowedMergeStates = if ($ForAutoMerge) { @('CLEAN', 'BLOCKED', 'UNSTABLE', 'HAS_HOOKS', 'BEHIND') } else { @('CLEAN', 'UNSTABLE') }
 if ($allowedMergeStates -notcontains $view.mergeStateStatus) {
     Deny "mergeStateStatus=$($view.mergeStateStatus) (need $($allowedMergeStates -join '/'))"
 }
@@ -177,7 +179,7 @@ function Get-RegressionAcceptanceTime {
         return $null
     }
 
-    $eventLines = gh api "repos/$owner/$name/issues/$Pr/events" --paginate --jq '.[] | select(.event == "labeled" and .label.name == "accept-performance-regression") | {login: .actor.login, createdAt: .created_at}' 2>$null
+    $eventLines = gh api "repos/$owner/$name/issues/$Pr/events" --paginate --jq ".[] | select(.event == `"labeled`" and .label.name == `"$acceptRegressionLabel`") | {login: .actor.login, createdAt: .created_at}" 2>$null
     if ($LASTEXITCODE -ne 0) {
         return $null
     }
@@ -244,6 +246,12 @@ foreach ($c in $checks) {
 }
 if ($bad.Count -gt 0) {
     Deny ("checks not green: " + ($bad -join '; '))
+}
+
+# UNSTABLE means a non-required check failed; on a merge now that is allowed only
+# when the failure is the accepted Performance gate verdict.
+if (-not $ForAutoMerge -and $view.mergeStateStatus -eq 'UNSTABLE' -and $acceptedRegressions -eq 0) {
+    Deny "mergeStateStatus=UNSTABLE (need CLEAN, or UNSTABLE only from an accepted $performanceGateName verdict)"
 }
 
 if ($acceptedRegressions -gt 0) {

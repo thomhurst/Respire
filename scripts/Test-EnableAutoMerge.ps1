@@ -164,7 +164,30 @@ exit $LASTEXITCODE
     & $pwshPath -NoProfile -File $runner -Scripts $PSScriptRoot -DataPath $plainData -PwshPath $pwshPath -Gate -ExpectedHead $head 2>$null | Out-Null
     if ($LASTEXITCODE -eq 0) { throw 'The merge-now gate must deny pending checks.' }
 
-    Write-Host "OK all $($scenarios.Count) auto-merge scenarios passed; merge-now gate denies pending CI."
+    # A failed optional check makes GitHub report UNSTABLE. The merge-now gate allows it
+    # only when that failure is the accepted Performance gate verdict.
+    $ciPassed = New-Check 'CI Passed' 'COMPLETED' 'SUCCESS'
+    $plainScenarios = [ordered]@{
+        'accepted regression merges now' = @{ Merges = $true }
+        'unaccepted regression stays UNSTABLE' = @{ Labels = @() }
+        'other failure stays UNSTABLE' = @{ Checks = @($reviewDone, $ciPassed, (New-RunCheck 'Docs' 9 'build' 'COMPLETED' 'FAILURE')) }
+    }
+    foreach ($name in $plainScenarios.Keys) {
+        $scenario = New-Accepted @{ Checks = @($reviewDone, $ciPassed, (New-GateVerdict)) }
+        foreach ($key in $plainScenarios[$name].Keys) { $scenario[$key] = $plainScenarios[$name][$key] }
+        $slug = $name -replace '\W', '-'
+        $dataPath = Join-Path $testRoot "plain-$slug.json"
+        @{
+            Head = $head; IsDraft = $false; Mergeable = 'MERGEABLE'; MergeState = 'UNSTABLE'
+            Checks = $scenario.Checks; ReviewBody = (New-Review 'CLEAR'); Armed = (Join-Path $testRoot "plain-$slug.armed")
+            Labels = @($scenario.Labels); Body = $scenario.Body; LabelEvents = @($scenario.LabelEvents); Writers = @($scenario.Writers)
+        } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
+        & $pwshPath -NoProfile -File $runner -Scripts $PSScriptRoot -DataPath $dataPath -PwshPath $pwshPath -Gate -ExpectedHead $head 2>$null | Out-Null
+        if ($scenario.Merges -and $LASTEXITCODE -ne 0) { throw "$name must pass the merge-now gate." }
+        if (-not $scenario.Merges -and $LASTEXITCODE -eq 0) { throw "$name must not pass the merge-now gate." }
+    }
+
+    Write-Host "OK all $($scenarios.Count) auto-merge scenarios and $($plainScenarios.Count) merge-now scenarios passed; merge-now gate denies pending CI."
 } finally {
     $root = [IO.Path]::GetFullPath($testRoot)
     $temp = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
