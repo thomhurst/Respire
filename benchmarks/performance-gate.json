@@ -40,8 +40,6 @@
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ResponseRoutingBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/SentinelReadyRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StandaloneReplicaRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StripedTryLockStackBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StripedTryLockStackMultithreadedBenchmarks.cs",
@@ -606,6 +604,39 @@
         "src/Respire/RespireLock*.cs",
         "src/Respire/RespireClient.NativeLocks.cs",
         "src/Respire/Facets/LockCommands.cs"
+      ]
+    },
+    {
+      "name": "response-routing",
+      "fixture": "benchmarks/Respire.Benchmarks/ResponseRoutingBenchmarks.cs",
+      "filter": "*ResponseRoutingBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "GetString",
+      "topology-script": "benchmarks/Respire.Benchmarks/infra/response-routing.sh",
+      "paths": [
+        "benchmarks/Respire.Benchmarks/infra/response-routing.sh",
+        "src/Respire/RespireClient.ReadySend.cs",
+        "src/Respire/RespireClient.ClusterReadySend.cs",
+        "src/Respire/RespireClient.ReplicaReadySend.cs",
+        "src/Respire/Internal/ClusterRouter*.cs",
+        "src/Respire/Internal/SentinelRouter*.cs",
+        "src/Respire/Internal/ReadEndpointRouter*.cs",
+        "src/Respire/Internal/PooledResponseSource.cs",
+        "src/Respire/Networking/*PendingResponseSource.cs"
+      ]
+    },
+    {
+      "name": "sentinel-routing",
+      "fixture": "benchmarks/Respire.Benchmarks/SentinelReadyRoutingBenchmarks.cs",
+      "filter": "*SentinelReadyRoutingBenchmarks*",
+      "expected-case-count": 8,
+      "expected-methods": "StandalonePing,SentinelPing,StandaloneString,SentinelString,StandaloneInteger,SentinelInteger,StandaloneBytes,SentinelBytes",
+      "redis-server": true,
+      "retry-topologies": true,
+      "paths": [
+        "src/Respire/RespireClient.ReadySend.cs",
+        "src/Respire/RespireSentinelClient.cs",
+        "src/Respire/Internal/Sentinel*.cs"
       ]
     },
     {

@@ -59,8 +59,7 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
 | `benchmark-primitive-codec.yml` | `run-primitive-codec-benchmarks` |
 | `benchmark-pubsub.yml` | `run-pubsub-benchmarks` |
-| `benchmark-response-routing.yml` | `run-response-routing-benchmarks` |
-| `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks`, `run-sentinel-benchmarks` |
+| `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks` |
 | `benchmark-standalone-replica.yml` | `run-standalone-replica-benchmarks` |
 | `benchmark-thread-pool.yml` | `run-thread-pool-benchmarks` |
 | `benchmark-transport.yml` | `run-transport-benchmarks` |
