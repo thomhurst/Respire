@@ -189,7 +189,7 @@ public class WriteBufferTests
         await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
             new RespireConnectionOptions(), cancellationToken: deadline.Token);
         await PingAsync(connection, 1, deadline.Token);
-        var initialCapacity = connection.ReceiveBufferCapacity;
+        var initialCapacity = connection.InspectForTests().ReceiveBufferCapacity;
 
         for (var spike = 0; spike < 2; spike++)
         {
@@ -198,15 +198,15 @@ public class WriteBufferTests
                 await Assert.That(response.AsString()).IsEqualTo(large);
             }
 
-            await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+            await Assert.That(connection.InspectForTests().ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
 
             // The receive loop trims after the last small reply of the run, before its next read,
             // so the reply after that run proves the trim has happened.
             await PingAsync(connection, OversizedBufferTrim.ConsecutiveSmallUses - 1, deadline.Token);
-            await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+            await Assert.That(connection.InspectForTests().ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
 
             await PingAsync(connection, 2, deadline.Token);
-            await Assert.That(connection.ReceiveBufferCapacity).IsEqualTo(initialCapacity);
+            await Assert.That(connection.InspectForTests().ReceiveBufferCapacity).IsEqualTo(initialCapacity);
         }
     }
 
@@ -249,7 +249,7 @@ public class WriteBufferTests
             await Assert.That(response.Type).IsEqualTo(RespireDataType.Array);
         }
 
-        await Assert.That(connection.ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
+        await Assert.That(connection.InspectForTests().ReceiveBufferCapacity).IsGreaterThanOrEqualTo(SpikeLength);
     }
 
     private static async Task PingAsync(RespireConnection connection, int count, CancellationToken cancellationToken)

@@ -285,8 +285,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     internal int WriteBufferCapacity => Math.Max(_activeBuffer.Capacity, _spareBuffer.Capacity);
 
-    internal int ReceiveBufferCapacity => Volatile.Read(ref _receiveBufferCapacity);
-
     internal bool DrainedSuccessfully => Volatile.Read(ref _drainedSuccessfully);
 
     /// <summary>
