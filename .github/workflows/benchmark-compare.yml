@@ -36,7 +36,7 @@ on:
         required: true
         type: string
       zero-allocation-methods:
-        description: Comma-separated candidate methods that must allocate zero bytes
+        description: Comma-separated candidate methods that must allocate zero bytes per operation (up to 16 KiB of process-wide background allocation per measured iteration is tolerated)
         default: ''
         type: string
       improvement-methods:
@@ -412,16 +412,28 @@ jobs:
               assert len(keyed) == expected_count, f'Duplicate identities: {phase}'
               phases[phase] = keyed
           assert all(cases.keys() == phases['candidate'].keys() for cases in phases.values())
-          for case in phases['candidate'].values():
+          # BenchmarkDotNet counts process-wide allocation, so runtime background work during the
+          # measured iteration (a thread pool worker start is about 13 KB) can round a slow case
+          # to 1 or 2 B/op. Tolerate that much per iteration, but never one object per operation:
+          # the smallest .NET object is 24 bytes.
+          stray_allocation_budget = 16 * 1024
+          failures = []
+          for identity, case in sorted(phases['candidate'].items()):
               if case['Method'] in zero_allocation:
-                  assert case['Memory']['BytesAllocatedPerOperation'] == 0, f"Allocation: {case['Method']}"
+                  per_operation = case['Memory']['BytesAllocatedPerOperation']
+                  operations = case['Memory']['TotalOperations']
+                  assert type(per_operation) is int and per_operation >= 0 and type(operations) is int and operations > 0
+                  if per_operation >= 24 or per_operation * operations > stray_allocation_budget:
+                      label = case['Method'] + (' ' + identity[1] if identity[1] else '')
+                      failures.append(f'Allocation: {label} allocated {per_operation} B/op over {operations} operations')
           lines = ['## Pinned benchmark comparison', '',
                    f"Baseline: `{os.environ['BASE_SHA']}`; candidate: `{os.environ['HEAD_SHA']}`.",
                    f"PR head: `{os.environ['EXPECTED_HEAD_SHA']}`; event base: `{os.environ['EVENT_BASE_SHA']}`.",
                    'Review latency, confidence intervals, allocations, and drift before merging. A green job validates measurements, not performance acceptance.', '',
                    '| Case | A ns [interval] | Candidate ns [interval] | B ns [interval] | Candidate/A | Candidate/B | B/A drift | Allocated B (A/candidate/B) |',
                    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
-          failures = []
+          if zero_allocation:
+              lines[4] += f' Zero-allocation cases may show at most {stray_allocation_budget} bytes per measured iteration of process-wide background allocation, and less than 24 B/op.'
           if improvement:
               lines[4] += ' Required improvement: candidate upper latency bound must be below both baseline lower bounds for ' + ', '.join(sorted(improvement)) + '.'
           for identity in sorted(phases['candidate']):
