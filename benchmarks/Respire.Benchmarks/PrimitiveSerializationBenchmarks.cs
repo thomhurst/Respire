@@ -7,7 +7,6 @@ using Respire.Serialization;
 
 namespace Respire.Benchmarks;
 
-[SimpleJob(warmupCount: 3, iterationCount: 10)]
 [MemoryDiagnoser]
 [GroupBenchmarksBy(BenchmarkLogicalGroupRule.ByCategory)]
 [CategoriesColumn]

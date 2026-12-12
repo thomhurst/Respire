@@ -8,7 +8,6 @@ using Respire.Protocol;
 namespace Respire.Benchmarks;
 
 [MemoryDiagnoser]
-[SimpleJob(warmupCount: 3, iterationCount: 10)]
 public class ProtocolBenchmarks
 {
     private byte[] _simpleStringData = null!;

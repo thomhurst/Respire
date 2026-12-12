@@ -57,19 +57,15 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
 | `benchmark-performance-gate.yml` | `run-performance-benchmarks` |
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
-| `benchmark-primitive-codec.yml` | `run-primitive-codec-benchmarks` |
 | `benchmark-pubsub.yml` | `run-pubsub-benchmarks` |
 | `benchmark-response-routing.yml` | `run-response-routing-benchmarks` |
 | `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks`, `run-sentinel-benchmarks` |
 | `benchmark-standalone-replica.yml` | `run-standalone-replica-benchmarks` |
 | `benchmark-thread-pool.yml` | `run-thread-pool-benchmarks` |
 | `benchmark-transport.yml` | `run-transport-benchmarks` |
-| `benchmark-typed-serialization.yml` | `run-typed-serialization-benchmarks` |
 | `benchmark-unix-sockets.yml` | `run-unix-sockets-benchmarks` |
-| `benchmark-utf8-decoder.yml` | `run-utf8-decoder-benchmarks` |
 | `benchmark-valkey-glide.yml` | `run-valkey-glide-benchmarks` |
 | `benchmark-value-codecs.yml` | `benchmark-value-codecs` |
-| `benchmark-vector.yml` | `run-vector-benchmarks` |
 
 `run-connection-contention-improvement-benchmarks` requires the candidate's timing confidence interval to sit below both control intervals for each of the two GET workloads, and summarises process CPU per GET. The performance gate covers ordinary regression checks for that fixture.
 
