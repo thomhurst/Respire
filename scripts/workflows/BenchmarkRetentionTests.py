@@ -16,7 +16,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
     def run_summary(self, missing=None, invalid=None, stages=STAGES, stress=False,
                     missing_stress=None, invalid_stress=None, dimensions=(),
                     missing_dimension=None, scope_drift=None, collapse_scopes=False,
-                    group_field='', group_values=(), collapse_methods=False):
+                    group_field='', group_values=(), collapse_methods=False, allocation=None):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         section = workflow.read_text().split('      - name: Require complete results and summarize both controls\n')[1]
         script = section.split('        run: |\n')[1].split('      - uses:')[0]
@@ -34,8 +34,13 @@ class BenchmarkRetentionTests(unittest.TestCase):
                             'FullName': 'Publication.' + method,
                             'Parameters': f'Coalesce={coalesce}', 'Method': method,
                             'Statistics': {'Mean': 100, 'ConfidenceInterval': {'Lower': 99, 'Upper': 101}},
-                            'Memory': {'BytesAllocatedPerOperation': 0 if method == 'WarmStringHit' else 10},
+                            'Memory': {'BytesAllocatedPerOperation': 0 if method == 'WarmStringHit' else 10,
+                                       'TotalOperations': 8192},
                         })
+                        if allocation and phase == 'candidate' and method == 'WarmStringHit' and coalesce:
+                            per_operation, operations = allocation
+                            cases[-1]['Memory'].update(BytesAllocatedPerOperation=per_operation,
+                                                       TotalOperations=operations)
                         for index, stage in enumerate(STAGES):
                             if missing == (phase, stage):
                                 continue
@@ -79,6 +84,23 @@ class BenchmarkRetentionTests(unittest.TestCase):
                                     capture_output=True, text=True)
             summary = root / 'comparison.md'
             return result, summary.read_text() if summary.exists() else ''
+
+    def test_stray_background_allocation_in_a_slow_case_is_tolerated(self):
+        result, summary = self.run_summary(allocation=(2, 8192))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('| WarmStringHit Coalesce=True |', summary)
+        self.assertIn('| 0/2/0 |', summary)
+
+    def test_allocation_beyond_the_iteration_budget_is_rejected_after_the_summary(self):
+        result, summary = self.run_summary(allocation=(3, 8192))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Allocation: WarmStringHit Coalesce=True allocated 3 B/op over 8192 operations', result.stderr)
+        self.assertIn('| 0/3/0 |', summary)
+
+    def test_one_object_per_operation_is_rejected_within_the_iteration_budget(self):
+        result, _ = self.run_summary(allocation=(24, 256))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Allocation: WarmStringHit Coalesce=True allocated 24 B/op over 256 operations', result.stderr)
 
     def test_first_reuse_is_reported_for_every_phase(self):
         result, summary = self.run_summary()
