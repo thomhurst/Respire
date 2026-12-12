@@ -98,8 +98,9 @@ runners are too noisy.
 `.github/workflows/stress-tests.yml` runs weekly (all scenarios, both clients,
 1 minute per pass, ~17 minutes total) against a pinned Redis 8.12 container
 (`--network host`, persistence disabled, pinned to a dedicated physical core) on
-`ubicloud-standard-8` (8 vCPUs / 4 physical AMD EPYC cores). Manual dispatch
+`ubicloud-standard-8` (8 vCPUs / 4 physical cores). Manual dispatch
 accepts scenario, client, duration, concurrency, value-size, and framework
 inputs. The report goes to the job summary and the results to an artifact.
-Scheduled runs, and manual runs on `main` with `full_run`, also regenerate
-[`docs/STRESS_TESTS.md`](../../docs/STRESS_TESTS.md).
+Scheduled runs, and manual runs on `main` with `full_run`, also update
+`website/src/data/stress-tests.json`, which the
+[stress tests page](../../website/docs/stress-tests.md) of the docs site renders.

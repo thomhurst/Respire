@@ -187,7 +187,7 @@ const sidebars = {
     {
       type: 'category',
       label: 'Performance',
-      items: ['performance', 'benchmarks'],
+      items: ['performance', 'benchmarks', 'stress-tests'],
     },
     {
       type: 'category',

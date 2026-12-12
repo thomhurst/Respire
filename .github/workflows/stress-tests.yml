@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       full_run:
-        description: 'Run the complete comparison and publish it to the documentation'
+        description: 'Run the complete comparison and publish it to the stress tests page of the docs site'
         required: false
         default: false
         type: boolean
@@ -224,21 +224,18 @@ jobs:
           path: stress-results
 
       - name: Generate stress-test documentation
-        env:
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python3 .github/scripts/stress_docs.py \
             --results-dir stress-results \
             --commit "${{ github.sha }}" \
             --generated-at "$(date -u +'%Y-%m-%d %H:%M UTC')" \
-            --run-url "$RUN_URL" \
-            --output docs/STRESS_TESTS.md
+            --output website/src/data/stress-tests.json
 
       - name: Commit stress-test documentation
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/STRESS_TESTS.md
+          git add website/src/data/stress-tests.json
           if git diff --cached --quiet; then
             exit 0
           fi

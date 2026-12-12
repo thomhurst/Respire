@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Generate the published stress-test page from a complete stress report."""
+"""Generate the data behind the published stress-test page from a complete stress run.
+
+The page itself is website/docs/stress-tests.md. It renders every figure and chart from the
+JSON file this script writes, so publishing a new run needs no edit to the page.
+"""
 
 from __future__ import annotations
 
@@ -8,90 +12,124 @@ import json
 from pathlib import Path
 
 
-REPORT_NAME = "stress-report.md"
-CHART_IMPORT = "import ComparisonBarChart from '@site/src/components/ComparisonBarChart';"
+ENVIRONMENT_NAME = "run-environment.json"
+CLIENTS = {"StackExchange.Redis": "other", "Respire": "respire"}
+LABELS = {"hash": "HSET+HGET", "list": "LPUSH+LPOP", "mixed": "Mixed"}
+MAX_SAMPLES = 60
 
 
-def _without_title(report: str) -> str:
-    lines = report.strip().splitlines()
-    if lines and lines[0].startswith("# "):
-        lines = lines[1:]
-    while lines and not lines[0].strip():
-        lines.pop(0)
-    return "\n".join(lines)
-
-
-def _throughput_rows(report: str) -> list[dict[str, str | int]]:
-    lines = report.splitlines()
-    for index, line in enumerate(lines):
-        if "| Scenario | StackExchange.Redis ops/s | Respire ops/s |" not in line:
-            continue
-
-        rows: list[dict[str, str | int]] = []
-        for row_line in lines[index + 2 :]:
-            if not row_line.strip().startswith("|"):
-                break
-            cells = [cell.strip() for cell in row_line.strip().strip("|").split("|")]
-            if len(cells) < 3:
-                continue
-            rows.append(
-                {
-                    "label": cells[0],
-                    "other": int(cells[1].replace(",", "")),
-                    "respire": int(cells[2].replace(",", "")),
-                }
-            )
-        return rows
-
-    return []
-
-
-def _with_throughput_chart(body: str) -> str:
-    rows = _throughput_rows(body)
-    if not rows:
-        return body
-
-    chart = "\n".join(
-        [
-            "<ComparisonBarChart",
-            '  title="Sustained throughput"',
-            '  description="Operations per second. Longer bars are better."',
-            '  format="integer"',
-            f"  data={{{json.dumps(rows, separators=(',', ':'))}}}",
-            "/>",
-            "",
-        ]
+def _downsample(samples: list[float], limit: int = MAX_SAMPLES) -> list[int]:
+    """Average neighbouring samples so a longer run does not grow the page."""
+    count = min(len(samples), limit)
+    buckets = (
+        samples[index * len(samples) // count : (index + 1) * len(samples) // count]
+        for index in range(count)
     )
-    heading = "## Throughput\n\n"
-    return body.replace(heading, f"{heading}{chart}", 1)
+    return [round(sum(bucket) / len(bucket)) for bucket in buckets]
 
 
-def build_document(report: str, commit: str, generated_at: str, run_url: str) -> str:
-    body = _with_throughput_chart(_without_title(report))
-    if not body:
-        raise ValueError("Stress report is empty")
+def _metrics(result: dict) -> dict:
+    latency = result["Latency"]
+    return {
+        "opsPerSecond": round(result["OperationsPerSecond"]),
+        "p50Ns": round(latency["P50Ms"] * 1_000_000),
+        "p99Ns": round(latency["P99Ms"] * 1_000_000),
+        "p999Ns": round(latency["P999Ms"] * 1_000_000),
+        "cpuNs": round(result["CpuMicrosecondsPerOperation"] * 1_000),
+        "allocatedBytes": round(result["AllocatedBytesPerOperation"]),
+        "samples": _downsample(result["OperationsPerSecondSamples"]),
+    }
 
-    lines = [
-        "---",
-        "title: Stress tests",
-        "description: Latest sustained Respire and StackExchange.Redis stress-test results.",
-        "---",
-        "",
-        CHART_IMPORT,
-        "",
-        "# Stress tests",
-        "",
-        ":::info Automated results",
-        (
-            f"Generated {generated_at} from commit `{commit[:12]}`. "
-            f"See the [GitHub Actions run]({run_url}) for logs, JSON results, and downloadable artifacts."
-        ),
-        ":::",
-        "",
-        body,
-        "",
+
+def _shared(results: list[dict], key: str):
+    values = {result[key] for result in results}
+    if len(values) != 1:
+        raise ValueError(f"Stress passes disagree on {key}: {sorted(values)}")
+    return values.pop()
+
+
+def build_data(results: list[dict], environment: dict, commit: str, generated_at: str) -> dict:
+    if not results:
+        raise ValueError("No stress results found")
+
+    scenarios: dict[str, dict] = {}
+    for result in sorted(results, key=lambda item: item["StartedAtUtc"]):
+        name, client = result["Scenario"], result["Client"]
+        if client not in CLIENTS:
+            raise ValueError(f"Unknown client '{client}' in scenario '{name}'")
+        if result["Failed"]:
+            raise ValueError(f"{name}/{client} failed: {result['Status']}")
+        scenario = scenarios.setdefault(
+            name,
+            {
+                "name": name,
+                "label": LABELS.get(name, name.upper()),
+                "description": result["ScenarioDescription"],
+            },
+        )
+        if CLIENTS[client] in scenario:
+            raise ValueError(f"Duplicate result for {name}/{client}")
+        scenario[CLIENTS[client]] = _metrics(result)
+
+    for name, scenario in scenarios.items():
+        missing = [client for client, key in CLIENTS.items() if key not in scenario]
+        if missing:
+            raise ValueError(f"Scenario '{name}' has no result for {', '.join(missing)}")
+
+    return {
+        "commit": commit[:12],
+        "generatedAt": generated_at,
+        "durationSeconds": _shared(results, "DurationSeconds"),
+        "warmupSeconds": _shared(results, "WarmupSeconds"),
+        "concurrency": _shared(results, "Concurrency"),
+        "valueSizeBytes": _shared(results, "ValueSizeBytes"),
+        "protocol": _shared(results, "Protocol"),
+        "environment": {
+            "runtime": environment["Runtime"],
+            "operatingSystem": environment["OperatingSystem"],
+            "cpu": environment["CpuModel"],
+            "clientCores": environment["ProcessorCount"],
+            "redis": environment["RedisVersion"],
+            "stackExchange": environment["StackExchangeRedisVersion"],
+        },
+        "scenarios": list(scenarios.values()),
+    }
+
+
+def load_results(results_dir: Path) -> tuple[list[dict], dict]:
+    environments = list(results_dir.rglob(ENVIRONMENT_NAME))
+    if len(environments) != 1:
+        raise ValueError(
+            f"Expected one {ENVIRONMENT_NAME} below {results_dir}, found {len(environments)}"
+        )
+
+    run_dir = environments[0].parent
+    results = [
+        json.loads(path.read_text(encoding="utf-8-sig"))
+        for path in sorted(run_dir.glob("*.json"))
+        if path.name != ENVIRONMENT_NAME
     ]
-    return "\n".join(lines)
+    return results, json.loads(environments[0].read_text(encoding="utf-8-sig"))
+
+
+def render(data: dict) -> str:
+    """Indented JSON with each sample series on one line, so weekly diffs stay readable."""
+    samples: list[str] = []
+
+    def collapse(value):
+        if isinstance(value, dict):
+            return {key: collapse(item) for key, item in value.items()}
+        if isinstance(value, list) and all(isinstance(item, int) for item in value):
+            samples.append(json.dumps(value))
+            return f"@samples:{len(samples) - 1}@"
+        if isinstance(value, list):
+            return [collapse(item) for item in value]
+        return value
+
+    text = json.dumps(collapse(data), ensure_ascii=False, indent=2)
+    for index, line in enumerate(samples):
+        text = text.replace(f'"@samples:{index}@"', line, 1)
+    return text + "\n"
 
 
 def main() -> int:
@@ -99,24 +137,13 @@ def main() -> int:
     parser.add_argument("--results-dir", required=True, type=Path)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--generated-at", required=True)
-    parser.add_argument("--run-url", required=True)
     parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args()
 
-    reports = list(args.results_dir.rglob(REPORT_NAME))
-    if len(reports) != 1:
-        raise ValueError(
-            f"Expected one {REPORT_NAME} below {args.results_dir}, found {len(reports)}"
-        )
-
-    document = build_document(
-        reports[0].read_text(encoding="utf-8"),
-        args.commit,
-        args.generated_at,
-        args.run_url,
-    )
+    results, environment = load_results(args.results_dir)
+    data = build_data(results, environment, args.commit, args.generated_at)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(document, encoding="utf-8", newline="\n")
+    args.output.write_text(render(data), encoding="utf-8", newline="\n")
     return 0
 
 

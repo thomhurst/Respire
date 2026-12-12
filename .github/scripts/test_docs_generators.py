@@ -300,39 +300,107 @@ class BenchmarkHeadlineTests(unittest.TestCase):
         self.assertEqual(readme, benchmark_docs.apply_readme_values(readme, benchmark_docs.readme_values(headlines)))
 
 
+def stress_result(scenario: str, client: str, started: str, **overrides) -> dict:
+    result = {
+        "Scenario": scenario,
+        "ScenarioDescription": f"{scenario} description",
+        "Client": client,
+        "Protocol": "RESP3",
+        "DurationSeconds": 60,
+        "WarmupSeconds": 10,
+        "Concurrency": 50,
+        "ValueSizeBytes": 1024,
+        "StartedAtUtc": started,
+        "OperationsPerSecondSamples": [100.4, 200.6],
+        "Latency": {"P50Ms": 0.065535, "P99Ms": 0.266239, "P999Ms": 1.5},
+        "OperationsPerSecond": 649761.94,
+        "CpuMicrosecondsPerOperation": 5.3796,
+        "AllocatedBytesPerOperation": 2312.01,
+        "Failed": False,
+        "Status": "OK",
+    }
+    return {**result, **overrides}
+
+
+STRESS_ENVIRONMENT = {
+    "Runtime": ".NET 11.0.1",
+    "OperatingSystem": "Ubuntu 24.04.5 LTS",
+    "CpuModel": "Test CPU",
+    "ProcessorCount": 6,
+    "RedisVersion": "8.12.2",
+    "StackExchangeRedisVersion": "3.5.0",
+}
+
+
 class StressDocsTests(unittest.TestCase):
-    def test_replaces_report_title_with_docs_frontmatter(self) -> None:
-        document = stress_docs.build_document(
-            "# Raw stress title\n\n## Throughput\n\n| Scenario | Ops/s |",
-            "fedcba9876543210",
-            "2026-08-08 12:00 UTC",
-            "https://example.test/run",
+    def build(self, results: list[dict]) -> dict:
+        return stress_docs.build_data(results, STRESS_ENVIRONMENT, "0123456789abcdef", "now")
+
+    def test_pairs_clients_and_keeps_run_order(self) -> None:
+        data = self.build(
+            [
+                stress_result("hash", "Respire", "2026-01-01T00:03:00Z"),
+                stress_result("hash", "StackExchange.Redis", "2026-01-01T00:04:00Z"),
+                stress_result("ping", "Respire", "2026-01-01T00:02:00Z"),
+                stress_result("ping", "StackExchange.Redis", "2026-01-01T00:01:00Z", OperationsPerSecond=10.0),
+            ]
         )
 
-        self.assertIn("title: Stress tests", document)
-        self.assertIn("# Stress tests", document)
-        self.assertNotIn("# Raw stress title", document)
-        self.assertIn("## Throughput", document)
-
-    def test_adds_throughput_chart(self) -> None:
-        document = stress_docs.build_document(
-            "# Raw stress title\n\n"
-            "## Throughput\n\n"
-            "| Scenario | StackExchange.Redis ops/s | Respire ops/s | Respire / StackExchange |\n"
-            "|---|---:|---:|---:|\n"
-            "| get | 100,000 | 150,000 | 1.50x |",
-            "abc",
-            "now",
-            "https://example.test/run",
+        self.assertEqual("0123456789ab", data["commit"])
+        self.assertEqual(["PING", "HSET+HGET"], [item["label"] for item in data["scenarios"]])
+        self.assertEqual(10, data["scenarios"][0]["other"]["opsPerSecond"])
+        self.assertEqual(
+            {
+                "opsPerSecond": 649762,
+                "p50Ns": 65535,
+                "p99Ns": 266239,
+                "p999Ns": 1500000,
+                "cpuNs": 5380,
+                "allocatedBytes": 2312,
+                "samples": [100, 201],
+            },
+            data["scenarios"][0]["respire"],
         )
 
-        self.assertIn("import ComparisonBarChart", document)
-        self.assertIn('"other":100000', document)
-        self.assertIn('"respire":150000', document)
+    def test_rejects_results_that_cannot_be_compared(self) -> None:
+        respire = stress_result("get", "Respire", "1")
+        other = stress_result("get", "StackExchange.Redis", "2")
+        cases = {
+            "No stress results": [],
+            "no result for StackExchange.Redis": [respire],
+            "Duplicate result": [respire, respire, other],
+            "Unknown client": [{**respire, "Client": "Other"}],
+            "get/Respire failed": [{**respire, "Failed": True, "Status": "FAILED"}, other],
+            "disagree on Concurrency": [respire, {**other, "Concurrency": 10}],
+        }
+        for message, results in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(ValueError, message):
+                self.build(results)
 
-    def test_rejects_empty_report(self) -> None:
-        with self.assertRaisesRegex(ValueError, "Stress report is empty"):
-            stress_docs.build_document("", "abc", "now", "run")
+    def test_averages_long_runs_down_to_a_fixed_number_of_samples(self) -> None:
+        self.assertEqual([1, 5], stress_docs._downsample([0, 2, 4, 6], limit=2))
+        self.assertEqual(60, len(stress_docs._downsample([1.0] * 601)))
+        self.assertEqual([], stress_docs._downsample([]))
+
+    def test_loads_one_run_and_renders_valid_json(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            run = Path(directory) / "stress-results-net11.0"
+            run.mkdir()
+            (run / "run-environment.json").write_text(json.dumps(STRESS_ENVIRONMENT), encoding="utf-8")
+            for index, client in enumerate(stress_docs.CLIENTS):
+                (run / f"get-{index}.json").write_text(
+                    json.dumps(stress_result("get", client, str(index))), encoding="utf-8"
+                )
+
+            data = self.build(stress_docs.load_results(Path(directory))[0])
+
+        self.assertEqual(data, json.loads(stress_docs.render(data)))
+        self.assertIn('"samples": [100, 201]', stress_docs.render(data))
+
+    def test_rejects_a_missing_run(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, "Expected one run-environment.json"):
+                stress_docs.load_results(Path(directory))
 
 
 if __name__ == "__main__":
