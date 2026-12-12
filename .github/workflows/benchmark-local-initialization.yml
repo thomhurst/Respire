@@ -59,12 +59,16 @@ jobs:
           python3 candidate/scripts/local_initialization_sources.py baseline candidate \
             --head-sha "$HEAD_SHA" --manifest source-manifest.json
           python3 - <<'PY'
+          import re
           from pathlib import Path
           fixture = Path('candidate/benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs').read_text()
-          job = '[SimpleJob(warmupCount: 3, iterationCount: 10)]'
-          assert fixture.count(job) == 1, 'Review the benchmark job configuration before changing the fixture'
+          # Older candidates pin a job on the fixture; strip it so every phase uses the default job.
+          fixture = fixture.replace('[SimpleJob(warmupCount: 3, iterationCount: 10)]', '')
+          # Any other job attribute, with or without arguments ([SimpleJob], [DryJob], [ShortRunJob(...)]), adds a job.
+          assert not re.search(r'\b\w*Job(?:Attribute)?\s*[(\],]', fixture), \
+              'Review the benchmark job configuration before changing the fixture'
           for source in ('baseline', 'candidate'):
-              Path(source, 'benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs').write_text(fixture.replace(job, ''))
+              Path(source, 'benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs').write_text(fixture)
           PY
       - name: Measure ten operations with bracketing controls
         shell: bash

@@ -17,7 +17,6 @@
     "benchmarks/Respire.Benchmarks/*.cs"
   ],
   "unmeasured": [
-    "benchmarks/Respire.Benchmarks/BinarySerializerBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClientCacheTrackingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",
@@ -33,8 +32,6 @@
     "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/MapperBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PipelineBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/PrimitiveSerializationBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubDeliveryBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
@@ -46,11 +43,9 @@
     "benchmarks/Respire.Benchmarks/StringWriteBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ThreadPoolMonitoringBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/TransportAcceptanceBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/TypedSerializationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/UnixSocketBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ValueCodecBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ValueCodecChecksumBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/VectorEncodingBenchmarks.cs"
+    "benchmarks/Respire.Benchmarks/ValueCodecChecksumBenchmarks.cs"
   ],
   "classes": [
     {
@@ -92,6 +87,18 @@
         "src/Respire/RespireValue*.cs",
         "src/Respire/Internal/ArgumentFormatting.cs",
         "src/Respire/Protocol/RespWriter.cs"
+      ]
+    },
+    {
+      "name": "binary-serializers",
+      "fixture": "benchmarks/Respire.Benchmarks/BinarySerializerBenchmarks.cs",
+      "filter": "*BinarySerializerBenchmarks*",
+      "expected-case-count": 16,
+      "expected-methods": "JsonWrite,MessagePackWrite,MemoryPackWrite,ProtobufWrite,JsonRead,MessagePackRead,MemoryPackRead,ProtobufRead",
+      "paths": [
+        "src/Respire.Serialization.*/*.cs",
+        "src/Respire/Serialization/IRespireSerializer.cs",
+        "src/Respire/Serialization/RespireSystemTextJsonSerializer.cs"
       ]
     },
     {
@@ -505,6 +512,18 @@
       ]
     },
     {
+      "name": "primitive-codec",
+      "fixture": "benchmarks/Respire.Benchmarks/PrimitiveSerializationBenchmarks.cs",
+      "filter": "*PrimitiveSerializationBenchmarks*",
+      "expected-case-count": 8,
+      "expected-methods": "Int32Write_ObjectSerializer,Int32Write_PrimitiveFastPath,BooleanWrite_ObjectSerializer,BooleanWrite_PrimitiveFastPath,Int32Read_ObjectSerializer,Int32Read_PrimitiveFastPath,BooleanRead_ObjectSerializer,BooleanRead_PrimitiveFastPath",
+      "paths": [
+        "src/Respire/Serialization/PrimitiveCodec.cs",
+        "src/Respire/Serialization/IRespireSerializer.cs",
+        "src/Respire/Serialization/RespireSystemTextJsonSerializer.cs"
+      ]
+    },
+    {
       "name": "rate-limiters",
       "fixture": "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
       "filter": "*RedisRateLimiterBenchmarks*",
@@ -691,6 +710,17 @@
       ]
     },
     {
+      "name": "typed-serialization",
+      "fixture": "benchmarks/Respire.Benchmarks/TypedSerializationBenchmarks.cs",
+      "filter": "*TypedSerializationBenchmarks*",
+      "expected-case-count": 8,
+      "expected-methods": "SetSmallPoco,GetSmallPoco,SetLargePoco,GetLargePoco,SetInt32,GetInt32,SetStruct,GetStruct",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/Serialization/*.cs"
+      ]
+    },
+    {
       "name": "unit-retry",
       "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
       "filter": "*UnitRetryBenchmarks*",
@@ -711,6 +741,18 @@
       ]
     },
     {
+      "name": "utf8-decoder",
+      "fixture": "benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs",
+      "filter": "*ProtocolBenchmarks.*BulkString",
+      "expected-case-count": 9,
+      "expected-methods": "ParseBulkString,DecodeAsciiBulkString,ReadAsciiBulkString,DecodeUnicodeBulkString,ReadUnicodeBulkString,FormatAsciiBulkString,FormatLargeAsciiBulkString,FormatUnicodeBulkString,FormatLargeUnicodeBulkString",
+      "paths": [
+        "src/Respire/Internal/Utf8String.cs",
+        "src/Respire/Internal/ResponseReader.cs",
+        "src/Respire/Protocol/RespValue.cs"
+      ]
+    },
+    {
       "name": "utf8-suffix",
       "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
       "filter": "*Utf8SuffixBenchmarks*",
@@ -723,6 +765,19 @@
         "src/Respire/RespireValue*.cs",
         "src/Respire/Internal/ArgumentFormatting.cs",
         "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "vector-encoding",
+      "fixture": "benchmarks/Respire.Benchmarks/VectorEncodingBenchmarks.cs",
+      "filter": "*VectorEncodingBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "DirectFp32,IntermediateArrayFp32,Values",
+      "zero-allocation-methods": "DirectFp32",
+      "paths": [
+        "src/Respire/Commands/VectorCommand.cs",
+        "src/Respire/Facets/RespireVectorSetModels.cs",
+        "src/Respire/Protocol/RespWriter.cs"
       ]
     }
   ]
