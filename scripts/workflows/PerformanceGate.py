@@ -15,8 +15,13 @@ Selection rules, applied to every changed file:
 - A file that selects no class but matches a `fallback` pattern (core library source, shared
   benchmark helpers) selects every class, because no narrower class is known to cover it.
 
-`plan` writes the selected classes as a GitHub Actions matrix. `verdict` turns the plan and
-comparison job results into one pass or fail.
+`plan` writes the selected classes as a GitHub Actions matrix. `assess` reads each class's
+baseline A / candidate / baseline B results and lists suspected regressions: a case whose candidate
+confidence interval sits above both baseline intervals and whose mean is slower than the slower
+baseline by more than the class's `regression-threshold` percent, or whose allocation per
+operation exceeds both baselines. It writes a second matrix with only the suspected classes, which
+the workflow measures again. `verdict` turns the job results into one pass or fail, and fails on a
+suspected regression only when the repeat measurement shows it again.
 """
 
 import argparse
@@ -44,6 +49,12 @@ DEFAULTS = {
     "job": "Medium",
 }
 REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-methods", "paths")
+# Class keys that configure the gate itself rather than a benchmark-compare.yml input.
+DEFAULT_THRESHOLD = 5.0
+GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD}
+PHASES = ("baseline-a", "candidate", "baseline-b")
+MEASURE_PREFIX = "performance-measure-"
+REPEAT_PREFIX = "performance-repeat-"
 
 
 def load_catalog(path=CATALOG):
@@ -64,7 +75,7 @@ def validate(catalog, files=None):
         for key in REQUIRED:
             if key not in entry:
                 errors.append(f"{name}: missing {key}")
-        for key in sorted(set(entry) - set(REQUIRED) - set(DEFAULTS)):
+        for key in sorted(set(entry) - set(REQUIRED) - set(DEFAULTS) - set(GATE_KEYS)):
             errors.append(f"{name}: unknown key {key}")
         if name in names:
             errors.append(f"{name}: duplicate class name")
@@ -88,6 +99,10 @@ def validate(catalog, files=None):
         for key in ("redis-server", "retained-memory", "require-eventpipe-traces"):
             if key in entry and not isinstance(entry[key], bool):
                 errors.append(f"{name}: {key} must be a boolean")
+        if "regression-threshold" in entry:
+            value = entry["regression-threshold"]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                errors.append(f"{name}: regression-threshold must be a positive percentage")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
@@ -144,7 +159,7 @@ def fallback_files(catalog, changed):
             and not claimed(path)]
 
 
-def matrix(catalog, names):
+def matrix(catalog, names, prefix=MEASURE_PREFIX):
     """Return a matrix whose entries carry every benchmark-compare.yml input with its value."""
     include = []
     for entry in catalog["classes"]:
@@ -156,7 +171,7 @@ def matrix(catalog, names):
             "filter": entry["filter"],
             "expected_case_count": entry["expected-case-count"],
             "expected_methods": entry["expected-methods"],
-            "artifact_prefix": "performance-" + entry["name"],
+            "artifact_prefix": prefix + entry["name"],
         }
         for key, default in DEFAULTS.items():
             item[key.replace("-", "_")] = entry.get(key, default)
@@ -184,6 +199,17 @@ def summary(names, reasons, changed, fallback=()):
     return "\n".join(lines) + "\n"
 
 
+def write_outputs(outputs, text):
+    print(text)
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+            for key, value in outputs.items():
+                stream.write(f"{key}={value}\n")
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+            stream.write(text)
+
+
 def plan(arguments):
     catalog = load_catalog(arguments.catalog)
     errors = validate(catalog)
@@ -193,40 +219,178 @@ def plan(arguments):
     changed = [line.strip() for line in Path(arguments.changed).read_text(encoding="utf-8").splitlines() if line.strip()]
     names, reasons = select(catalog, changed)
     text = summary(names, reasons, changed, fallback_files(catalog, changed))
-    print(text)
     outputs = {"matrix": json.dumps(matrix(catalog, names), separators=(",", ":")),
                "count": str(len(names))}
-    if os.environ.get("GITHUB_OUTPUT"):
-        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-            for key, value in outputs.items():
-                stream.write(f"{key}={value}\n")
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            stream.write(text)
+    write_outputs(outputs, text)
     return 0
 
 
-def judge(plan_result, compare_result, count):
-    """Return an error message, or None when the gate passes."""
+def threshold(catalog, name):
+    entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
+    return float(entry.get("regression-threshold", DEFAULT_THRESHOLD))
+
+
+def identity(case):
+    """Return the key that matches one BenchmarkDotNet case across phases and measurements."""
+    return case["FullName"] + "|" + case.get("Parameters", "")
+
+
+def load_cases(directory):
+    """Return {phase: {identity: case}} from one comparison artifact's BenchmarkDotNet reports."""
+    phases = {}
+    for phase in PHASES:
+        reports = sorted(Path(directory).glob(f"results/{phase}/results/*-report-full-compressed.json"))
+        if not reports:
+            raise ValueError(f"{directory}: no {phase} results")
+        cases = {}
+        for report in reports:
+            for case in json.loads(report.read_text(encoding="utf-8"))["Benchmarks"]:
+                cases[identity(case)] = case
+        phases[phase] = cases
+    if any(cases.keys() != phases["candidate"].keys() for cases in phases.values()):
+        raise ValueError(f"{directory}: the phases measured different cases")
+    return phases
+
+
+def class_directory(root, prefix, name, only):
+    """Return the downloaded artifact directory of one class.
+
+    actions/download-artifact puts each artifact that a pattern matches in a directory named after
+    it (`<prefix><name>-<framework>`), except when the pattern matches only one artifact: then it
+    extracts that artifact straight into `root`. `only` says whether this class is the only one.
+    """
+    matches = [path for path in Path(root).glob(f"{prefix}{name}-*") if path.is_dir()
+               and path.name.rsplit("-", 1)[0] == prefix + name]
+    if not matches and only and (Path(root) / "results").is_dir():
+        return Path(root)
+    if len(matches) != 1:
+        raise ValueError(f"expected one {prefix}{name} artifact under {root}, found {len(matches)}")
+    return matches[0]
+
+
+def detect(phases, threshold_percent):
+    """Return suspected regressions, one per case and kind, in case order."""
+    findings = []
+    for key in sorted(phases["candidate"]):
+        a, candidate, b = (phases[phase][key] for phase in PHASES)
+        label = candidate["Method"] + (" " + candidate["Parameters"] if candidate.get("Parameters") else "")
+        stats = [case["Statistics"] for case in (a, candidate, b)]
+        slower = max(stats[0]["Mean"], stats[2]["Mean"])
+        lower = stats[1]["ConfidenceInterval"]["Lower"]
+        bound = max(stats[0]["ConfidenceInterval"]["Upper"], stats[2]["ConfidenceInterval"]["Upper"])
+        change = 100 * (stats[1]["Mean"] / slower - 1)
+        if lower > bound and change > threshold_percent:
+            findings.append({"case": key, "label": label, "kind": "latency",
+                             "detail": f"mean {change:+.2f}% against the slower baseline (threshold {threshold_percent:g}%); "
+                                       f"candidate lower bound {lower:.3f} ns is above both baseline upper bounds ({bound:.3f} ns)"})
+        allocated = [(case.get("Memory") or {}).get("BytesAllocatedPerOperation") for case in (a, candidate, b)]
+        if None not in allocated and allocated[1] > max(allocated[0], allocated[2]):
+            findings.append({"case": key, "label": label, "kind": "allocation",
+                             "detail": f"{allocated[1]} B per operation against {allocated[0]} B (A) and {allocated[2]} B (B)"})
+    return findings
+
+
+def confirm(suspected, repeated):
+    """Split suspected findings into confirmed and cleared, keyed by class, case and kind."""
+    seen = {(name, finding["case"], finding["kind"]) for name, findings in repeated.items() for finding in findings}
+    confirmed, cleared = [], []
+    for name, findings in suspected.items():
+        for finding in findings:
+            target = confirmed if (name, finding["case"], finding["kind"]) in seen else cleared
+            target.append((name, finding))
+    return confirmed, cleared
+
+
+def findings_table(rows):
+    lines = ["| Class | Case | Kind | Evidence |", "| --- | --- | --- | --- |"]
+    lines += [f"| {name} | {finding['label']} | {finding['kind']} | {finding['detail']} |" for name, finding in rows]
+    return lines
+
+
+def assess(arguments):
+    catalog = load_catalog(arguments.catalog)
+    names = [item["name"] for item in json.loads(arguments.matrix)["include"]]
+    suspected = {}
+    try:
+        for name in names:
+            findings = detect(load_cases(class_directory(arguments.results, MEASURE_PREFIX, name, len(names) == 1)),
+                              threshold(catalog, name))
+            if findings:
+                suspected[name] = findings
+    except ValueError as error:
+        print(f"::error::{error}")
+        return 1
+    lines = ["## Performance gate: suspected regressions", ""]
+    if suspected:
+        rows = [(name, finding) for name, findings in suspected.items() for finding in findings]
+        lines += [f"{len(rows)} suspected regressions in {len(suspected)} of {len(names)} classes. "
+                  "Those classes are measured again; the gate fails only on a regression the repeat shows again.", ""]
+        lines += findings_table(rows)
+    else:
+        lines.append(f"No suspected regression in {len(names)} classes.")
+    repeat = [name for name in names if name in suspected]
+    outputs = {"suspected": json.dumps(suspected, separators=(",", ":")),
+               "matrix": json.dumps(matrix(catalog, repeat, REPEAT_PREFIX), separators=(",", ":")),
+               "count": str(len(repeat))}
+    write_outputs(outputs, "\n".join(lines) + "\n")
+    return 0
+
+
+def judge(plan_result, compare_result, count, assess_result, repeat_result, suspected):
+    """Return an error message for the job results, or None when the gate can pass."""
     if plan_result != "success":
         return f"The plan job did not succeed ({plan_result})."
     if count == 0:
         return None if compare_result == "skipped" else f"No class was selected, but comparisons reported {compare_result}."
     if compare_result != "success":
         return f"At least one of {count} benchmark comparisons did not pass ({compare_result}); see the failed class jobs."
+    if assess_result != "success":
+        return f"The regression check did not succeed ({assess_result})."
+    if suspected and repeat_result != "success":
+        return f"The repeat measurement of {suspected} suspected classes did not pass ({repeat_result})."
     return None
 
 
 def verdict(arguments):
     count = int(arguments.count) if arguments.count.isdigit() else 0
-    error = judge(arguments.plan_result, arguments.compare_result, count)
+    suspected = json.loads(arguments.suspected or "{}")
+    error = judge(arguments.plan_result, arguments.compare_result, count,
+                  arguments.assess_result, arguments.repeat_result, len(suspected))
     if error:
         print(f"::error::{error}")
         return 1
     if count == 0:
         print("::notice::No benchmark class covers the changed files, so the gate measured nothing.")
-    else:
-        print(f"All {count} benchmark comparisons passed.")
+        return 0
+    if not suspected:
+        print(f"All {count} benchmark comparisons passed with no suspected regression.")
+        return 0
+    catalog = load_catalog(arguments.catalog)
+    try:
+        repeated = {name: detect(load_cases(class_directory(arguments.results, REPEAT_PREFIX, name, len(suspected) == 1)),
+                                 threshold(catalog, name))
+                    for name in suspected}
+    except ValueError as error:
+        print(f"::error::{error}")
+        return 1
+    confirmed, cleared = confirm(suspected, repeated)
+    known = {(name, finding["case"], finding["kind"]) for name, finding in confirmed + cleared}
+    new = [(name, finding) for name, findings in repeated.items() for finding in findings
+           if (name, finding["case"], finding["kind"]) not in known]
+    lines = ["## Performance gate verdict", ""]
+    if confirmed:
+        lines += [f"{len(confirmed)} regressions confirmed by the repeat measurement:", ""] + findings_table(confirmed) + [""]
+    if cleared:
+        lines += [f"{len(cleared)} suspected regressions cleared by the repeat measurement:", ""] + findings_table(cleared) + [""]
+    if new:
+        lines += ["The repeat measurement suspects these cases, which the first measurement did not. "
+                  "They do not fail the gate:", ""] + findings_table(new) + [""]
+    text = "\n".join(lines)
+    write_outputs({}, text)
+    if confirmed:
+        print(f"::error::{len(confirmed)} benchmark regressions were confirmed by a repeat measurement; see the summary.")
+        return 1
+    print(f"All {count} benchmark comparisons passed; the repeat cleared every suspected regression.")
     return 0
 
 
@@ -237,10 +401,20 @@ def main(argv=None):
     plan_parser.add_argument("--changed", required=True, help="file listing changed paths, one per line")
     plan_parser.add_argument("--catalog", default=str(CATALOG))
     plan_parser.set_defaults(handler=plan)
+    assess_parser = commands.add_parser("assess", help="list suspected regressions and the classes to repeat")
+    assess_parser.add_argument("--matrix", required=True, help="the plan job's matrix output")
+    assess_parser.add_argument("--results", required=True, help="directory holding the downloaded comparison artifacts")
+    assess_parser.add_argument("--catalog", default=str(CATALOG))
+    assess_parser.set_defaults(handler=assess)
     verdict_parser = commands.add_parser("verdict", help="combine job results into one result")
     verdict_parser.add_argument("--plan-result", required=True)
     verdict_parser.add_argument("--compare-result", required=True)
     verdict_parser.add_argument("--count", default="0")
+    verdict_parser.add_argument("--assess-result", default="skipped")
+    verdict_parser.add_argument("--repeat-result", default="skipped")
+    verdict_parser.add_argument("--suspected", default="", help="the assess job's suspected output")
+    verdict_parser.add_argument("--results", default="repeats", help="directory holding the downloaded repeat artifacts")
+    verdict_parser.add_argument("--catalog", default=str(CATALOG))
     verdict_parser.set_defaults(handler=verdict)
     arguments = parser.parse_args(argv)
     return arguments.handler(arguments)

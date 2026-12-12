@@ -12,7 +12,7 @@ PHASES = ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidat
 
 
 class BenchmarkMeasurementTests(unittest.TestCase):
-    def run_step(self, name, job='Medium', improvement='', returncodes=None):
+    def run_step(self, name, job='Medium', improvement='', interval_gate='false', returncodes=None):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         document = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
         step = next(step for step in document['jobs']['compare']['steps'] if step.get('name') == name)
@@ -31,7 +31,7 @@ class BenchmarkMeasurementTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             variables = dict(GITHUB_WORKSPACE=directory, FRAMEWORK='net11.0', BENCH_FILTER='*Fixture*',
-                             BENCH_JOB=job, IMPROVEMENT_METHODS=improvement)
+                             BENCH_JOB=job, IMPROVEMENT_METHODS=improvement, INTERVAL_GATE=interval_gate)
             previous = Path.cwd()
             try:
                 os.chdir(directory)
@@ -67,6 +67,11 @@ class BenchmarkMeasurementTests(unittest.TestCase):
 
     def test_improvement_gate_keeps_two_launches(self):
         for phase, (_, arguments) in self.measurements(improvement='SetAsync').items():
+            with self.subTest(phase=phase):
+                self.assertEqual(self.launches(arguments), None if phase.endswith('validation') else '2')
+
+    def test_interval_gate_keeps_two_launches(self):
+        for phase, (_, arguments) in self.measurements(interval_gate='true').items():
             with self.subTest(phase=phase):
                 self.assertEqual(self.launches(arguments), None if phase.endswith('validation') else '2')
 

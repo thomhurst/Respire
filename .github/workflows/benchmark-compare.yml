@@ -43,6 +43,10 @@ on:
         description: Methods whose candidate latency interval must be below both bracketing baseline intervals
         default: ''
         type: string
+      interval-gate:
+        description: Keep two Medium launches because the caller gates on confidence intervals
+        default: false
+        type: boolean
       artifact-prefix:
         description: Unique artifact prefix when calling this workflow more than once
         default: benchmark-comparison
@@ -130,6 +134,7 @@ jobs:
       EXPECTED_METHODS: ${{ inputs.expected-methods }}
       ZERO_ALLOCATION_METHODS: ${{ inputs.zero-allocation-methods }}
       IMPROVEMENT_METHODS: ${{ inputs.improvement-methods }}
+      INTERVAL_GATE: ${{ inputs.interval-gate }}
       FRAMEWORK: ${{ matrix.framework }}
       RETAINED_MEMORY: ${{ inputs.retained-memory }}
       RETAINED_MEMORY_STAGES: ${{ inputs.retained-memory-stages }}
@@ -326,9 +331,10 @@ jobs:
           from pathlib import Path
           workspace = Path(os.environ['GITHUB_WORKSPACE'])
           # Medium normally starts two processes per case. One gives the same 15 measured
-          # iterations at half the cost; an improvement gate keeps two, because it needs the
-          # narrower confidence interval that the extra samples give.
-          launches = ['--launchCount', '2' if os.environ['IMPROVEMENT_METHODS'] else '1']
+          # iterations at half the cost; an improvement or interval gate keeps two, because it
+          # needs the narrower confidence interval that the extra samples give.
+          gated = os.environ['IMPROVEMENT_METHODS'] or os.environ.get('INTERVAL_GATE') == 'true'
+          launches = ['--launchCount', '2' if gated else '1']
           for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
               source = 'candidate' if phase.startswith('candidate') else 'baseline'
               job = 'Dry' if phase.endswith('validation') else os.environ['BENCH_JOB']

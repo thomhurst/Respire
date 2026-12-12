@@ -10,7 +10,8 @@ from unittest import mock
 
 import yaml
 
-from PerformanceGate import DEFAULTS, ROOT, fallback_files, judge, load_catalog, main, matrix, select, summary, validate
+from PerformanceGate import (DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX, ROOT, confirm, detect, fallback_files, identity,
+                             judge, load_catalog, main, matrix, select, summary, validate)
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
@@ -87,6 +88,19 @@ class CatalogTests(unittest.TestCase):
                          "group field and values", "missing paths", "is listed as unmeasured"):
             self.assertIn(expected, errors)
 
+    def test_regression_threshold_must_be_a_positive_percentage(self):
+        for value, valid in ((7.5, True), (10, True), (0, False), (-1, False), (True, False), ("5", False)):
+            with self.subTest(value=value):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0]["regression-threshold"] = value
+                errors = [error for error in validate(catalog) if "regression-threshold" in error]
+                self.assertEqual(errors, [] if valid else ["parser: regression-threshold must be a positive percentage"])
+
+    def test_regression_threshold_is_not_a_benchmark_compare_input(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0]["regression-threshold"] = 10
+        self.assertNotIn("regression_threshold", matrix(catalog, ["parser"])["include"][0])
+
     def test_validation_rejects_patterns_and_fixtures_that_match_nothing(self):
         files = ["benchmarks/Respire.Benchmarks/ParserBenchmarks.cs", "src/Respire/Protocol/RespParser.cs",
                  ".github/workflows/benchmark-compare.yml", "src/Respire/RespireClient.cs"]
@@ -152,7 +166,7 @@ class MatrixTests(unittest.TestCase):
         parser, cache = include
         self.assertEqual(parser["name"], "parser")
         self.assertEqual(parser["expected_case_count"], 2)
-        self.assertEqual(parser["artifact_prefix"], "performance-parser")
+        self.assertEqual(parser["artifact_prefix"], "performance-measure-parser")
         for key, value in DEFAULTS.items():
             self.assertEqual(parser[key.replace("-", "_")], value)
         self.assertIs(cache["redis_server"], True)
@@ -161,6 +175,9 @@ class MatrixTests(unittest.TestCase):
 
     def test_only_selected_classes_are_included(self):
         self.assertEqual([item["name"] for item in matrix(SAMPLE, ["cache"])["include"]], ["cache"])
+
+    def test_repeat_entries_use_their_own_artifact_prefix(self):
+        self.assertEqual(matrix(SAMPLE, ["cache"], REPEAT_PREFIX)["include"][0]["artifact_prefix"], "performance-repeat-cache")
 
     def test_plan_writes_outputs_and_summary(self):
         with TemporaryDirectory() as directory:
@@ -185,16 +202,131 @@ class MatrixTests(unittest.TestCase):
         self.assertIn("- `src/Respire/RespireClient.cs`", text)
 
 
+def case(mean, lower, upper, allocated=0, method="Parse", parameters="Size=1"):
+    return {"FullName": f"Bench.{method}({parameters})", "Method": method, "Parameters": parameters,
+            "Statistics": {"Mean": mean, "ConfidenceInterval": {"Lower": lower, "Upper": upper}},
+            "Memory": {"BytesAllocatedPerOperation": allocated}}
+
+
+def phases(a, candidate, b):
+    return {"baseline-a": {identity(a): a}, "candidate": {identity(candidate): candidate}, "baseline-b": {identity(b): b}}
+
+
+def write_artifact(root, name, a, candidate, b, flat=False):
+    # download-artifact extracts a pattern's only match straight into the target directory.
+    for phase, value in (("baseline-a", a), ("candidate", candidate), ("baseline-b", b)):
+        directory = (root if flat else root / f"{name}-net11.0") / "results" / phase / "results"
+        directory.mkdir(parents=True)
+        (directory / "Bench-report-full-compressed.json").write_text(json.dumps({"Benchmarks": [value]}), encoding="utf-8")
+
+
+BASE = case(100, 98, 102)
+SLOWER = case(110, 108, 112)
+
+
+class DetectionTests(unittest.TestCase):
+    def kinds(self, a, candidate, b, threshold=5.0):
+        return [finding["kind"] for finding in detect(phases(a, candidate, b), threshold)]
+
+    def test_slower_candidate_above_both_intervals_is_suspected(self):
+        findings = detect(phases(BASE, SLOWER, case(101, 99, 103)), 5.0)
+        self.assertEqual([finding["kind"] for finding in findings], ["latency"])
+        self.assertEqual(findings[0]["label"], "Parse Size=1")
+        self.assertIn("+8.91%", findings[0]["detail"])
+
+    def test_slowdown_is_measured_against_the_slower_baseline(self):
+        self.assertEqual(self.kinds(BASE, SLOWER, case(106, 104, 107)), [])
+
+    def test_slowdown_within_the_threshold_is_not_suspected(self):
+        self.assertEqual(self.kinds(BASE, case(104, 103, 105), BASE), [])
+
+    def test_overlapping_intervals_are_not_suspected(self):
+        self.assertEqual(self.kinds(BASE, case(110, 101, 119), BASE), [])
+        self.assertEqual(self.kinds(BASE, SLOWER, case(100, 90, 109)), [])
+
+    def test_the_class_threshold_applies(self):
+        self.assertEqual(self.kinds(BASE, SLOWER, BASE, threshold=12), [])
+        self.assertEqual(self.kinds(BASE, SLOWER, BASE, threshold=9), ["latency"])
+
+    def test_allocation_above_both_baselines_is_suspected(self):
+        self.assertEqual(self.kinds(case(100, 98, 102, 24), case(100, 98, 102, 32), case(100, 98, 102, 24)), ["allocation"])
+        self.assertEqual(self.kinds(case(100, 98, 102, 24), case(110, 108, 112, 32), BASE), ["latency", "allocation"])
+
+    def test_allocation_matching_a_baseline_is_not_suspected(self):
+        self.assertEqual(self.kinds(case(100, 98, 102, 24), case(100, 98, 102, 32), case(100, 98, 102, 32)), [])
+        self.assertEqual(self.kinds(case(100, 98, 102, 32), case(100, 98, 102, 24), case(100, 98, 102, 32)), [])
+
+    def test_repeat_confirms_only_the_same_case_and_kind(self):
+        latency = {"case": "k", "label": "Parse", "kind": "latency", "detail": ""}
+        allocation = dict(latency, kind="allocation")
+        confirmed, cleared = confirm({"parser": [latency, allocation], "cache": [latency]},
+                                     {"parser": [latency], "cache": [allocation]})
+        self.assertEqual(confirmed, [("parser", latency)])
+        self.assertEqual(cleared, [("parser", allocation), ("cache", latency)])
+
+
+class AssessTests(unittest.TestCase):
+    def run_assess(self, root, artifacts, names, flat=False):
+        (root / "catalog.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
+        for name, values in artifacts.items():
+            write_artifact(root / "measurements", MEASURE_PREFIX + name, *values, flat=flat)
+        plan = json.dumps(matrix(SAMPLE, names))
+        environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+        with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"):
+            code = main(["assess", "--catalog", str(root / "catalog.json"), "--matrix", plan,
+                         "--results", str(root / "measurements")])
+        outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines()) if code == 0 else {}
+        return code, outputs
+
+    def test_only_suspected_classes_are_repeated(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            code, outputs = self.run_assess(root, {"parser": (BASE, SLOWER, BASE), "cache": (BASE, BASE, BASE)},
+                                            ["parser", "cache"])
+            self.assertEqual(code, 0)
+            self.assertEqual(outputs["count"], "1")
+            repeat = json.loads(outputs["matrix"])["include"]
+            self.assertEqual([(item["name"], item["artifact_prefix"]) for item in repeat],
+                             [("parser", "performance-repeat-parser")])
+            self.assertEqual([finding["kind"] for finding in json.loads(outputs["suspected"])["parser"]], ["latency"])
+            self.assertIn("| parser | Parse Size=1 | latency |", (root / "summary").read_text())
+
+    def test_a_single_class_artifact_extracted_without_its_directory_is_read(self):
+        with TemporaryDirectory() as directory:
+            code, outputs = self.run_assess(Path(directory), {"parser": (BASE, SLOWER, BASE)}, ["parser"], flat=True)
+            self.assertEqual((code, outputs["count"]), (0, "1"))
+
+    def test_a_flat_artifact_is_not_attributed_to_one_of_several_classes(self):
+        with TemporaryDirectory() as directory:
+            code, _ = self.run_assess(Path(directory), {"parser": (BASE, SLOWER, BASE)}, ["parser", "cache"], flat=True)
+            self.assertEqual(code, 1)
+
+    def test_no_suspected_regression_repeats_nothing(self):
+        with TemporaryDirectory() as directory:
+            code, outputs = self.run_assess(Path(directory), {"parser": (BASE, BASE, BASE)}, ["parser"])
+            self.assertEqual((code, outputs["count"], json.loads(outputs["suspected"])), (0, "0", {}))
+
+    def test_a_missing_class_artifact_fails(self):
+        with TemporaryDirectory() as directory:
+            code, _ = self.run_assess(Path(directory), {"parser": (BASE, BASE, BASE)}, ["parser", "cache"])
+            self.assertEqual(code, 1)
+
+
 class VerdictTests(unittest.TestCase):
     def test_passing_and_empty_plans_pass(self):
-        self.assertIsNone(judge("success", "success", 3))
-        self.assertIsNone(judge("success", "skipped", 0))
+        self.assertIsNone(judge("success", "success", 3, "success", "skipped", 0))
+        self.assertIsNone(judge("success", "skipped", 0, "skipped", "skipped", 0))
+        self.assertIsNone(judge("success", "success", 3, "success", "success", 1))
 
     def test_failures_fail(self):
-        self.assertIn("plan job", judge("failure", "skipped", 0))
-        self.assertIn("did not pass", judge("success", "failure", 2))
-        self.assertIn("did not pass", judge("success", "cancelled", 2))
-        self.assertIn("did not pass", judge("success", "skipped", 2))
+        self.assertIn("plan job", judge("failure", "skipped", 0, "skipped", "skipped", 0))
+        self.assertIn("did not pass", judge("success", "failure", 2, "skipped", "skipped", 0))
+        self.assertIn("did not pass", judge("success", "cancelled", 2, "skipped", "skipped", 0))
+        self.assertIn("did not pass", judge("success", "skipped", 2, "skipped", "skipped", 0))
+        self.assertIn("regression check", judge("success", "success", 2, "failure", "skipped", 0))
+        self.assertIn("regression check", judge("success", "success", 2, "skipped", "skipped", 0))
+        self.assertIn("repeat measurement", judge("success", "success", 2, "success", "failure", 1))
+        self.assertIn("repeat measurement", judge("success", "success", 2, "success", "skipped", 1))
 
     def test_verdict_command_exit_codes(self):
         with mock.patch("builtins.print") as output:
@@ -203,6 +335,39 @@ class VerdictTests(unittest.TestCase):
         self.assertTrue(any(line.startswith("::notice::") for line in printed), printed)
         with mock.patch("builtins.print"):
             self.assertEqual(main(["verdict", "--plan-result", "success", "--compare-result", "failure", "--count", "4"]), 1)
+            self.assertEqual(main(["verdict", "--plan-result", "success", "--compare-result", "success", "--count", "4",
+                                   "--assess-result", "success", "--suspected", "{}"]), 0)
+
+    def run_verdict(self, root, repeat):
+        (root / "catalog.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
+        write_artifact(root / "repeats", REPEAT_PREFIX + "parser", *repeat, flat=True)
+        suspected = {"parser": detect(phases(BASE, SLOWER, BASE), 5.0)}
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(root / "summary")}), mock.patch("builtins.print"):
+            code = main(["verdict", "--plan-result", "success", "--compare-result", "success", "--count", "2",
+                         "--assess-result", "success", "--repeat-result", "success",
+                         "--suspected", json.dumps(suspected), "--results", str(root / "repeats"),
+                         "--catalog", str(root / "catalog.json")])
+        return code, (root / "summary").read_text()
+
+    def test_a_regression_the_repeat_shows_again_fails(self):
+        with TemporaryDirectory() as directory:
+            code, text = self.run_verdict(Path(directory), (BASE, SLOWER, BASE))
+            self.assertEqual(code, 1)
+            self.assertIn("1 regressions confirmed", text)
+
+    def test_a_regression_the_repeat_clears_passes(self):
+        with TemporaryDirectory() as directory:
+            code, text = self.run_verdict(Path(directory), (BASE, case(101, 99, 103), BASE))
+            self.assertEqual(code, 0)
+            self.assertIn("1 suspected regressions cleared", text)
+            self.assertNotIn("confirmed by", text)
+
+    def test_a_case_suspected_only_in_the_repeat_is_reported_without_failing(self):
+        with TemporaryDirectory() as directory:
+            allocating = case(100, 98, 102, 8)
+            code, text = self.run_verdict(Path(directory), (BASE, allocating, BASE))
+            self.assertEqual(code, 0)
+            self.assertIn("which the first measurement did not", text)
 
 
 class WorkflowTests(unittest.TestCase):
@@ -216,6 +381,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow["on"]["pull_request"]["types"], ["labeled"])
         for name in ("plan", "verdict"):
             self.assertIn(f"github.event.label.name == '{label}'", self.workflow["jobs"][name]["if"])
+
+    def test_repeat_runs_suspected_classes_with_the_same_inputs(self):
+        jobs = self.workflow["jobs"]
+        self.assertEqual(jobs["repeat"]["with"], jobs["compare"]["with"])
+        self.assertEqual(jobs["repeat"]["uses"], jobs["compare"]["uses"])
+        self.assertIn("needs.assess.outputs.matrix", jobs["repeat"]["strategy"]["matrix"])
+        self.assertEqual(set(jobs["verdict"]["needs"]), {"plan", "compare", "assess", "repeat"})
+
+    def test_both_passes_keep_two_launches_for_the_interval_gate(self):
+        for name in ("compare", "repeat"):
+            with self.subTest(job=name):
+                self.assertEqual(self.workflow["jobs"][name]["with"]["interval-gate"], "true")
+
+    def test_artifact_downloads_match_the_matrix_prefixes(self):
+        jobs = self.workflow["jobs"]
+        patterns = {name: [step["with"]["pattern"] for step in jobs[name]["steps"]
+                           if step.get("uses", "").startswith("actions/download-artifact@")]
+                    for name in ("assess", "verdict")}
+        self.assertEqual(patterns, {"assess": [MEASURE_PREFIX + "*"], "verdict": [REPEAT_PREFIX + "*"]})
 
     def test_every_matrix_field_reaches_a_benchmark_compare_input(self):
         inputs = self.compare["on"]["workflow_call"]["inputs"]
