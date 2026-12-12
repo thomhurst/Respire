@@ -20,7 +20,7 @@ internal sealed partial class RespireConnectionMultiplexer
         {
             ThrowIfUnavailable();
 
-            if (!_connected)
+            if (!IsInitialized)
             {
                 throw new InvalidOperationException("Initialize the multiplexer before using its reconnect backlog.");
             }

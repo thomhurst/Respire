@@ -19,7 +19,7 @@ internal sealed partial class RespireConnection
         {
             ThrowIfRetired();
 
-            if (_dead)
+            if (IsDead)
             {
                 throw ClosedBeforeEnqueue();
             }

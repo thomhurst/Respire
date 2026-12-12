@@ -179,8 +179,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private WriteBuffer _activeBuffer;
     private WriteBuffer _spareBuffer;
     private int _activeReplyCount;
-    private bool _dead;
-    private bool _retired;
+    // Dead and retired admission flags in one field, so IsAcceptingCommands reads one volatile
+    // value instead of two. Flags are only ever added.
+    private int _admissionState;
     private bool _sending;
     private bool _streamingActive;
     private TaskCompletionSource? _retirementCompletion;
@@ -241,7 +242,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         get; private set;
     }
 
-    public bool IsConnected => !Volatile.Read(ref _dead);
+    public bool IsConnected => !IsDead;
+
+    private bool IsDead => (Volatile.Read(ref _admissionState) & DeadAdmissionState) != 0;
+
+    private const int DeadAdmissionState = 1;
+    private const int RetiredAdmissionState = 2;
 
     internal bool IsFlushLoopWaiting => _flushSignal.IsWaiting;
 
@@ -270,10 +276,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     internal void RecordConnectionHandoff() => _connectionMetrics?.HandedOff();
 
-    internal bool IsRetired => Volatile.Read(ref _retired);
+    internal bool IsRetired => (Volatile.Read(ref _admissionState) & RetiredAdmissionState) != 0;
 
     /// <summary>False as soon as <see cref="RetireAsync"/> starts; <see cref="IsConnected"/> stays true while accepted work drains.</summary>
-    internal bool IsAcceptingCommands => IsConnected && !IsRetired && _generation?.IsRetired != true;
+    internal bool IsAcceptingCommands => Volatile.Read(ref _admissionState) == 0 && _generation?.IsRetired != true;
 
     internal int WriteBufferCapacity => Math.Max(_activeBuffer.Capacity, _spareBuffer.Capacity);
 
@@ -326,7 +332,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         var selected = preferredZone is null ? multiplexer.GetConnection() : multiplexer.GetConnectionForZone(preferredZone);
 
-        if (ReferenceEquals(selected, this) || Volatile.Read(ref selected._retired))
+        if (ReferenceEquals(selected, this) || selected.IsRetired)
         {
             return false;
         }
@@ -1580,7 +1586,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         lock (_writeGate)
         {
             // Capacity and maintenance fences need ordered asynchronous admission instead.
-            if (_dead || _retired || _streamingActive || _credentialRenewalPending
+            if (Volatile.Read(ref _admissionState) != 0 || _streamingActive || _credentialRenewalPending
                 || !_inflight.HasCapacity(commands.Count))
             {
                 return false;
@@ -2116,7 +2122,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     private void OnBulkStreamLifetimeCancelled()
     {
-        if (Volatile.Read(ref _retired) && ShouldAbortAbandonedBulkStream())
+        if (IsRetired && ShouldAbortAbandonedBulkStream())
         {
             Abort(new RespireConnectionRetiredException(Host, Port));
         }
@@ -2853,7 +2859,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             {
                 ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
 
-                if (_dead)
+                if (IsDead)
                 {
                     throw ClosedBeforeEnqueue();
                 }
@@ -2962,7 +2968,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
 
-            if (_dead)
+            if (IsDead)
             {
                 throw ClosedBeforeEnqueue();
             }
@@ -3584,7 +3590,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                     lock (_writeGate)
                     {
-                        if (_dead)
+                        if (IsDead)
                         {
                             return;
                         }
@@ -3687,7 +3693,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     sending.Reset();
                     sending = null;
 
-                    if (Volatile.Read(ref _retired))
+                    if (IsRetired)
                     {
                         _capacitySignal.Signal();
                     }
@@ -4042,7 +4048,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             var closeError = Volatile.Read(ref _abortReason)
                 ?? fault
                 ?? new RespireConnectionException($"Connection to {Host}:{Port} closed.");
-            var unexpectedClose = Volatile.Read(ref _disposeCompletion) is null && !Volatile.Read(ref _retired);
+            var unexpectedClose = Volatile.Read(ref _disposeCompletion) is null && !IsRetired;
 
             if (unexpectedClose)
             {
@@ -4635,7 +4641,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             // A command enqueued since the drain may already be on the wire, and a dead
             // connection must not wait for delivery to observe its close.
-            deferred = _inflight.Count == 0 && !_dead;
+            deferred = _inflight.Count == 0 && !IsDead;
             _receiveDeferred = deferred;
         }
 
@@ -5288,7 +5294,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         lock (_writeGate)
         {
-            if (_dead)
+            if (IsDead)
             {
                 return false;
             }
@@ -5300,7 +5306,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 RespireTelemetry.MarkConnectionError(reason);
             }
 
-            _dead = true;
+            Interlocked.Or(ref _admissionState, DeadAdmissionState);
             _abortReason = reason;
             _abortPeerClosed = Volatile.Read(ref _peerClosed);
             // The flush loop owns an in-progress send: it completes that buffer when the socket
@@ -5454,7 +5460,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void ThrowIfRetired(bool allowRetired = false)
     {
-        if (!allowRetired && (Volatile.Read(ref _retired) || _generation?.IsRetired == true))
+        if (!allowRetired && (IsRetired || _generation?.IsRetired == true))
         {
             throw new RespireConnectionRetiredException(Host, Port);
         }
@@ -5465,7 +5471,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     {
         lock (_writeGate)
         {
-            Volatile.Write(ref _retired, true);
+            Interlocked.Or(ref _admissionState, RetiredAdmissionState);
         }
 
         _retiredSignal.TrySetResult();
@@ -5524,7 +5530,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             }
 
             completion = _retirementCompletion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            Volatile.Write(ref _retired, true);
+            Interlocked.Or(ref _admissionState, RetiredAdmissionState);
         }
 
         StopAcceptingCommands();
@@ -5546,8 +5552,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 lock (_writeGate)
                 {
                     // An exited producer cannot supply another reply; abort cleanup also covers
-                    // an unexpected exit before _dead is published, without spinning on its task.
-                    if (_dead || _receiveTask.IsCompleted)
+                    // an unexpected exit before the dead flag is published, without spinning on its task.
+                    if (IsDead || _receiveTask.IsCompleted)
                     {
                         break;
                     }

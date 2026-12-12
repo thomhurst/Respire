@@ -469,7 +469,7 @@ internal sealed partial class RespireConnection
                     : RespireCommandStage.Writing));
         }
 
-        if (phase < StreamedSetPhase.HeaderQueued && Volatile.Read(ref _retired))
+        if (phase < StreamedSetPhase.HeaderQueued && IsRetired)
         {
             return new RespireConnectionRetiredException(Host, Port);
         }
@@ -615,7 +615,7 @@ internal sealed partial class RespireConnection
             ThrowIfRetired();
         }
 
-        if (_dead)
+        if (IsDead)
         {
             throw new RespireConnectionException($"Connection to {Host}:{Port} is closed.") { Endpoint = new(Host, Port) };
         }
