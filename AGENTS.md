@@ -47,9 +47,6 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | Workflow | Label |
 | --- | --- |
 | `benchmark-byte-get.yml` | `run-byte-get-benchmarks` |
-| `benchmark-cache-aside.yml` | `run-cache-aside-benchmarks` |
-| `benchmark-cache-contention.yml` | `run-cache-contention-benchmarks` |
-| `benchmark-cache-invalidation.yml` | `run-cache-invalidation-benchmarks` |
 | `benchmark-client-cache.yml` | `run-client-cache-benchmarks` |
 | `benchmark-cluster-routing.yml` | `run-cluster-ready-benchmarks` |
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
@@ -58,7 +55,6 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
 | `benchmark-fair-locks.yml` | `run-fair-lock-benchmarks` |
 | `benchmark-fenced-locks.yml` | `run-fenced-locks-benchmarks` |
-| `benchmark-hash-partial-reads.yml` | `run-hash-partial-reads-benchmarks` |
 | `benchmark-inflight.yml` | `run-inflight-benchmarks` |
 | `benchmark-job-metrics.yml` | `run-job-metrics-benchmarks` |
 | `benchmark-job-queue.yml` | `run-job-queue-benchmarks` |

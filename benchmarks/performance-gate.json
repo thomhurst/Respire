@@ -19,9 +19,6 @@
   "unmeasured": [
     "benchmarks/Respire.Benchmarks/BinarySerializerBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/CacheAsideBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ClientCacheContentionBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/ClientCacheInvalidationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClientCacheTrackingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReplicaRoutingBenchmarks.cs",
@@ -111,6 +108,20 @@
       ]
     },
     {
+      "name": "cache-aside",
+      "fixture": "benchmarks/Respire.Benchmarks/CacheAsideBenchmarks.cs",
+      "filter": "*CacheAsideBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "HotGetOrSet,MissBurst",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireClient.CacheAside.cs",
+        "src/Respire/RespireCacheAsideOptions.cs",
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
       "name": "cache-classification",
       "fixture": "benchmarks/Respire.Benchmarks/ClientCacheClassificationBenchmarks.cs",
       "filter": "*ClientCacheClassificationBenchmarks*",
@@ -123,6 +134,34 @@
         "src/Respire/RespireCacheMutation.cs",
         "src/Respire/Commands/ClientCacheCommandMetadata.cs",
         "src/Respire/Commands/MutationCommand.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-contention",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheContentionBenchmarks.cs",
+      "filter": "*ClientCacheContentionBenchmarks*",
+      "expected-case-count": 12,
+      "expected-methods": "GetMissBurst,GetManyMissBurst,HashGetMissBurst,HotGet",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClient.HashCache.cs",
+        "src/Respire/Facets/StringCommands.cs",
+        "src/Respire/Facets/HashCommands.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-invalidation",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheInvalidationBenchmarks.cs",
+      "filter": "*ClientCacheInvalidationBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "LocalInvalidation,ServerInvalidation",
+      "zero-allocation-methods": "LocalInvalidation,ServerInvalidation",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClientCacheInvalidation.cs",
         "src/Respire/Internal/ClientCache*.cs"
       ]
     },

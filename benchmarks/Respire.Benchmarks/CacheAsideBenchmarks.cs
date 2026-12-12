@@ -1,4 +1,3 @@
-#define RESPIRE_CACHE_ASIDE_API
 using System.Diagnostics;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
@@ -6,7 +5,7 @@ using BenchmarkDotNet.Columns;
 
 namespace Respire.Benchmarks;
 
-/// <summary>Compares cache-aside calls with equivalent GET/SET NX GET composition on the baseline.</summary>
+/// <summary>Measures cache-aside hits and miss bursts, with and without miss coalescing.</summary>
 [MemoryDiagnoser]
 [OperationsPerSecond]
 public class CacheAsideBenchmarks
@@ -24,11 +23,7 @@ public class CacheAsideBenchmarks
         get; set;
     }
 
-    private delegate ValueTask<string?> Read(RespireClient client, RespireKey key,
-        Func<CancellationToken, ValueTask<string?>> factory, TimeSpan ttl, CancellationToken cancellationToken);
-
     private RespireClient _client = null!;
-    private Read _read = null!;
     private Func<CancellationToken, ValueTask<string?>> _factory = null!;
     private readonly RespireKey _key = "benchmark:cache-aside";
     private static readonly TimeSpan Ttl = TimeSpan.FromMinutes(1);
@@ -47,20 +42,13 @@ public class CacheAsideBenchmarks
             ClientSideCache = new() { CoalesceConcurrentMisses = Scenario != Workload.DefaultSingle },
         };
         _client = await RespireClient.ConnectAsync(options);
-        // CI removes only the file-local symbol for the old-build fixture. Both adapters
-        // use the same delegate signature; binding is checked by the compiler, not reflection.
-#if RESPIRE_CACHE_ASIDE_API
-        _read = static (client, key, factory, ttl, token) => client.GetOrSetAsync(key, factory, ttl, token);
-#else
-        _read = ReferenceReadAsync;
-#endif
         _factory = FactoryAsync;
         await _client.SetAsync(_key, "value", TimeSpan.FromHours(1));
         _ = await _client.GetStringAsync(_key);
 
-        if (await _read(_client, _key, _factory, Ttl, default) != "value" || _factoryCalls != 0)
+        if (await _client.GetOrSetAsync(_key, _factory, Ttl) != "value" || _factoryCalls != 0)
         {
-            throw new InvalidOperationException("The selected cache-aside adapter did not return the primed hit.");
+            throw new InvalidOperationException("GetOrSetAsync did not return the primed hit.");
         }
 
         _cpuStarted = Process.GetCurrentProcess().TotalProcessorTime;
@@ -71,7 +59,7 @@ public class CacheAsideBenchmarks
     public ValueTask<string?> HotGetOrSet()
     {
         Interlocked.Increment(ref _operations);
-        return _read(_client, _key, _factory, Ttl, default);
+        return _client.GetOrSetAsync(_key, _factory, Ttl);
     }
 
     [Benchmark]
@@ -86,7 +74,7 @@ public class CacheAsideBenchmarks
 
         for (var index = 0; index < reads.Length; index++)
         {
-            reads[index] = _read(_client, _key, _factory, Ttl, default).AsTask();
+            reads[index] = _client.GetOrSetAsync(_key, _factory, Ttl).AsTask();
         }
 
         return await Task.WhenAll(reads);
@@ -97,27 +85,6 @@ public class CacheAsideBenchmarks
         Interlocked.Increment(ref _factoryCalls);
         await Task.Delay(1, token);
         return "value";
-    }
-
-    private static async ValueTask<string?> ReferenceReadAsync(RespireClient client, RespireKey key,
-        Func<CancellationToken, ValueTask<string?>> factory, TimeSpan ttl, CancellationToken cancellationToken)
-    {
-        var existing = await client.GetStringAsync(key, cancellationToken);
-
-        if (existing is not null)
-        {
-            return existing;
-        }
-
-        var created = await factory(cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        if (created is null)
-        {
-            return null;
-        }
-
-        return await client.Strings.GetAndSetAsync(key, created, ttl, RespireSetWhen.NotExists, cancellationToken) ?? created;
     }
 
     [GlobalCleanup]

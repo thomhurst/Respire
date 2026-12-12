@@ -8,7 +8,6 @@ namespace Respire.Benchmarks;
 /// Measures a burst of callers after local eviction, with the same key and query arguments.
 /// One invocation is one burst (not one caller). The loop creates the workload's concurrent
 /// callers; BenchmarkDotNet controls repetition. The one-caller case measures miss overhead.
-/// This fixture also compiles against the implementation before request coalescing.
 /// </summary>
 [MemoryDiagnoser]
 [OperationsPerSecond]
@@ -41,26 +40,16 @@ public class ClientCacheContentionBenchmarks
     private long _startedAt;
     private long _operations;
     private string _operation = "";
-    private bool _sharingSupported;
 
     [GlobalSetup]
     public async Task Setup()
     {
         var host = Environment.GetEnvironmentVariable("REDIS_HOST") ?? "127.0.0.1";
         var port = int.Parse(Environment.GetEnvironmentVariable("REDIS_PORT") ?? "6379");
-        var cacheOptions = new RespireClientSideCacheOptions();
-        var sharing = typeof(RespireClientSideCacheOptions).GetProperty("CoalesceConcurrentMisses");
-        _sharingSupported = sharing is not null;
-
-        if (Scenario != Workload.DefaultSingle)
+        var cacheOptions = new RespireClientSideCacheOptions
         {
-            if (sharing is null && Environment.GetEnvironmentVariable("RESPIRE_CONTENTION_BASELINE") != "1")
-            {
-                throw new InvalidOperationException("Candidate does not expose CoalesceConcurrentMisses.");
-            }
-
-            sharing?.SetValue(cacheOptions, true);
-        }
+            CoalesceConcurrentMisses = Scenario != Workload.DefaultSingle,
+        };
 
         _client = await RespireClient.ConnectAsync(new RespireOptions
         {
@@ -147,7 +136,6 @@ public class ClientCacheContentionBenchmarks
             operation = _operation,
             scenario = Scenario.ToString(),
             callers = Callers,
-            sharingSupported = _sharingSupported,
             elapsedSeconds = Stopwatch.GetElapsedTime(_startedAt).TotalSeconds,
             cpuMilliseconds = (_process.TotalProcessorTime - _cpuAt).TotalMilliseconds,
             operations = _operations

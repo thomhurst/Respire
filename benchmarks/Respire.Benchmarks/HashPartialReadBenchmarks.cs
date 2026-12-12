@@ -27,29 +27,18 @@ public class HashPartialReadBenchmarks
         get; set;
     }
 
-    [ParamsSource(nameof(Modes))]
+    [Params(false, true)]
     public bool ReuseHashFields
     {
         get; set;
     }
-
-    public IEnumerable<bool> Modes => Environment.GetEnvironmentVariable("RESPIRE_BENCH_BASELINE") == "1"
-        ? [false] : [false, true];
 
     [GlobalSetup]
     public async Task Setup()
     {
         var host = Environment.GetEnvironmentVariable("REDIS_HOST") ?? "127.0.0.1";
         var port = int.Parse(Environment.GetEnvironmentVariable("REDIS_PORT") ?? "6379");
-        var cache = new RespireClientSideCacheOptions();
-
-        if (ReuseHashFields)
-        {
-            // Setup-only reflection keeps the identical fixture source compatible with old builds.
-            var option = typeof(RespireClientSideCacheOptions).GetProperty("ReuseHashFields")
-                ?? throw new InvalidOperationException("The selected build does not support partial hash reads.");
-            option.SetValue(cache, true);
-        }
+        var cache = new RespireClientSideCacheOptions { ReuseHashFields = ReuseHashFields };
 
         _client = await RespireClient.ConnectAsync(new RespireOptions
         {
