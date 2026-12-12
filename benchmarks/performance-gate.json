@@ -17,7 +17,6 @@
     "benchmarks/Respire.Benchmarks/*.cs"
   ],
   "unmeasured": [
-    "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClientCacheTrackingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReplicaRoutingBenchmarks.cs",
@@ -25,14 +24,11 @@
     "benchmarks/Respire.Benchmarks/CommandRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/CommandTimeoutCancellationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ConnectionSelectionBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/DedicatedPoolBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/DiagnosticsPipelineBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/InflightRingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/JsonWriteBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/MapperBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PipelineBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/PubSubDeliveryBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
@@ -99,6 +95,20 @@
         "src/Respire.Serialization.*/*.cs",
         "src/Respire/Serialization/IRespireSerializer.cs",
         "src/Respire/Serialization/RespireSystemTextJsonSerializer.cs"
+      ]
+    },
+    {
+      "name": "byte-get",
+      "fixture": "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
+      "filter": "*ByteGetBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "GetBytes,GetTypedBytes",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/Networking/BytesPendingResponseSource.cs",
+        "src/Respire/Networking/RespireConnection.Bytes.cs",
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Facets/StringCommands.cs"
       ]
     },
     {
@@ -359,6 +369,16 @@
       ]
     },
     {
+      "name": "dedicated-pool",
+      "fixture": "benchmarks/Respire.Benchmarks/DedicatedPoolBenchmarks.cs",
+      "filter": "*DedicatedPoolBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "SequentialLeaseReuse,FourWorkerLeaseReuse",
+      "paths": [
+        "src/Respire/Internal/DedicatedConnectionPool*.cs"
+      ]
+    },
+    {
       "name": "fair-locks",
       "fixture": "benchmarks/Respire.Benchmarks/FairLockBenchmarks.cs",
       "filter": "*FairLockBenchmarks*",
@@ -479,6 +499,19 @@
       ]
     },
     {
+      "name": "key-notifications",
+      "fixture": "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
+      "filter": "*KeyNotificationBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "ParseAndInspect",
+      "zero-allocation-methods": "ParseAndInspect",
+      "paths": [
+        "src/Respire/PubSub/KeyNotificationParser.cs",
+        "src/Respire/PubSub/RespireKeyNotification*.cs",
+        "src/Respire/PubSub/RespireMessage.cs"
+      ]
+    },
+    {
       "name": "key-prefix",
       "fixture": "benchmarks/Respire.Benchmarks/KeyPrefixBenchmarks.cs",
       "filter": "*KeyPrefixBenchmarks*",
@@ -521,6 +554,20 @@
         "src/Respire/Serialization/PrimitiveCodec.cs",
         "src/Respire/Serialization/IRespireSerializer.cs",
         "src/Respire/Serialization/RespireSystemTextJsonSerializer.cs"
+      ]
+    },
+    {
+      "name": "pubsub-delivery",
+      "fixture": "benchmarks/Respire.Benchmarks/PubSubDeliveryBenchmarks.cs",
+      "filter": "*PubSubDeliveryBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "RouteAndConsume",
+      "paths": [
+        "src/Respire/PubSub/SubscriptionHub*.cs",
+        "src/Respire/PubSub/SubscriptionBuffer.cs",
+        "src/Respire/PubSub/RespireSubscription.cs",
+        "src/Respire/PubSub/ByteRouteDictionary.cs",
+        "src/Respire/PubSub/RespireMessage.cs"
       ]
     },
     {

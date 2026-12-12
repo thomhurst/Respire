@@ -46,18 +46,15 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 
 | Workflow | Label |
 | --- | --- |
-| `benchmark-byte-get.yml` | `run-byte-get-benchmarks` |
 | `benchmark-client-cache.yml` | `run-client-cache-benchmarks` |
 | `benchmark-cluster-routing.yml` | `run-cluster-ready-benchmarks` |
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
 | `benchmark-connection-contention.yml` | `run-connection-contention-improvement-benchmarks` |
-| `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
 | `benchmark-inflight.yml` | `run-inflight-benchmarks` |
 | `benchmark-local-initialization.yml` | `run-local-initialization-benchmarks` |
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
 | `benchmark-performance-gate.yml` | `run-performance-benchmarks` |
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
-| `benchmark-pubsub.yml` | `run-pubsub-benchmarks` |
 | `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks` |
 | `benchmark-standalone-replica.yml` | `run-standalone-replica-benchmarks` |
 | `benchmark-thread-pool.yml` | `run-thread-pool-benchmarks` |
