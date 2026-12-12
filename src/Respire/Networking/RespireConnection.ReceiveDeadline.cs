@@ -32,11 +32,13 @@ internal sealed partial class RespireConnection
     {
         private const long TimeoutClaimed = -1;
 
-        internal void MarkReplyReceived()
+        internal void MarkRepliesReceived(int count)
         {
             // A timeout claims this same counter before closing. Replies racing
             // that claim either advance first (invalidating the sample) or see
             // the terminal sentinel. Other pending replies need no gate entry.
+            // The receive loop publishes one drain's replies together, before
+            // any await, so the watchdog never waits on unpublished replies.
             long received;
 
             while (true)
@@ -48,7 +50,7 @@ internal sealed partial class RespireConnection
                     return;
                 }
 
-                received = previous + 1;
+                received = previous + count;
 
                 if (Interlocked.CompareExchange(ref ReceivedReplyCount, received, previous) == previous)
                 {

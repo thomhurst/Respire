@@ -238,6 +238,69 @@ public class RespireConnectionTests
         // The read that completes the payload also takes its CRLF, so no read is spent on it alone.
         await Assert.That(connection.TrailingCrlfReceiveCountForTests).IsEqualTo(0);
     }
+
+    [Test]
+    public async Task BufferedReplies_PublishReceivedProgressOncePerDrain()
+    {
+        const int Replies = 50;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream, TimeSpan.FromDays(1));
+        var sends = new Task<RespValue>[Replies];
+
+        for (var i = 0; i < Replies; i++)
+        {
+            sends[i] = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        }
+
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        // Every reply arrives in one read, so one drain completes them all.
+        stream.Publish(Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat(":1\r\n", Replies))));
+
+        foreach (var send in sends)
+        {
+            using var response = await send.WaitAsync(deadline.Token);
+            await Assert.That(response.AsInteger()).IsEqualTo(1);
+        }
+
+        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
+        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(Replies);
+    }
+
+    [Test]
+    public async Task BufferedReplies_PublishReceivedProgressBeforeDirectFillAwait()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var payload = new string('t', TailPayloadLength);
+        var frame = Encoding.ASCII.GetBytes($":1\r\n${payload.Length}\r\n{payload}\r\n");
+        var stream = new ControlledStream();
+        await using var connection = await ConnectControlledAsync(stream, TimeSpan.FromDays(1));
+
+        var integer = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var bulk = connection.SendAsync(new Cmd1(Verbs.Get, "key"), deadline.Token).AsTask();
+        var directOffset = ":1\r\n".Length + $"${TailPayloadLength}\r\n".Length + TailPrefixLength;
+        var tailOffset = directOffset + TailDirectReadLength;
+
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        stream.Publish(frame[..directOffset]);
+        // The loop now waits for the payload read straight into the bulk. The integer reply drained
+        // before it must already be visible to the idle-read watchdog.
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailPayloadLength - TailPrefixLength);
+        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(1);
+        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(1);
+
+        using var integerResponse = await integer.WaitAsync(deadline.Token);
+        await Assert.That(integerResponse.AsInteger()).IsEqualTo(1);
+
+        stream.Publish(frame[directOffset..tailOffset]);
+        await Assert.That(await stream.NextReadSizeAsync(deadline.Token)).IsEqualTo(TailReceiveBufferSize);
+        stream.Publish(frame[tailOffset..]);
+
+        using var bulkResponse = await bulk.WaitAsync(deadline.Token);
+        await Assert.That(bulkResponse.AsString()).IsEqualTo(payload);
+        await Assert.That(connection.ReceivedReplyCountForTests).IsEqualTo(2);
+        await Assert.That(connection.ReplyPublicationsForTests).IsEqualTo(2);
+    }
 #endif
 
     [Test]
@@ -286,12 +349,13 @@ public class RespireConnectionTests
     private const int TailPrefixLength = 100;
     private const int TailDirectReadLength = 4000;
 
-    private static Task<RespireConnection> ConnectControlledAsync(ControlledStream stream)
+    private static Task<RespireConnection> ConnectControlledAsync(ControlledStream stream, TimeSpan? responseTimeout = null)
         => RespireConnection.ConnectAsync("scripted", 6379,
             new RespireConnectionOptions
             {
                 Protocol = RespireProtocol.Resp2,
                 ReceiveBufferSize = TailReceiveBufferSize,
+                ResponseTimeout = responseTimeout,
                 TestingStreamFactory = (_, _, _) => ValueTask.FromResult<Stream>(stream),
             });
 
