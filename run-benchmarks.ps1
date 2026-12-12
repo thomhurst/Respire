@@ -2,7 +2,7 @@
 
 param(
     [Parameter()]
-    [ValidateSet("Container", "Throughput", "All")]
+    [ValidateSet("Throughput", "All")]
     [string]$BenchmarkType = "All",
     
     [Parameter()]
@@ -44,7 +44,6 @@ try {
         
         $benchmarkFilter = ""
         switch ($BenchmarkType) {
-            "Container" { $benchmarkFilter = "*RedisContainerBenchmarks*" }
             "Throughput" { $benchmarkFilter = "*RedisThroughputBenchmarks*" }
             "All" { $benchmarkFilter = "*" }
         }
@@ -92,7 +91,7 @@ try {
 Write-Host @"
 
 Benchmark Tips:
-- For quick validation: .\run-benchmarks.ps1 -BenchmarkType Container -Framework net11.0
+- For quick validation: .\run-benchmarks.ps1 -BenchmarkType Throughput -Framework net11.0
 - For full comparison: .\run-benchmarks.ps1 -BenchmarkType All -Framework Both
 - To open results automatically: .\run-benchmarks.ps1 -OpenResults
 - Custom filter: .\run-benchmarks.ps1 -Filter "*Set*"

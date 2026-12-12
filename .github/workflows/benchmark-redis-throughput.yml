@@ -35,6 +35,7 @@ jobs:
       # The scheduled run has no inputs, so it falls back to the dispatch defaults.
       RESPIRE_THROUGHPUT_CLIENTS: ${{ inputs.concurrent-clients || '1,10,50' }}
       RESPIRE_THROUGHPUT_OPERATIONS: ${{ inputs.operations-per-client || '100' }}
+      REDIS_IMAGE: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
 
     strategy:
       matrix:
@@ -68,19 +69,63 @@ jobs:
           dotnet-version: |
             11.0.x
 
+      - name: Assign disjoint server and client CPUs
+        run: python3 .github/scripts/split_benchmark_cpus.py --github-env
+
+      - name: Configure host and start pinned Redis
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          cpuset_args=()
+          if [ -n "${SERVER_CPUS:-}" ]; then
+            cpuset_args=(--cpuset-cpus "$SERVER_CPUS")
+          fi
+          docker run -d --name redis --network host --ulimit nofile=65536:65536 \
+            "${cpuset_args[@]}" "$REDIS_IMAGE" \
+            redis-server \
+            --bind 127.0.0.1 \
+            --port 6379 \
+            --protected-mode no \
+            --save "" \
+            --appendonly no \
+            --dynamic-hz no \
+            --slowlog-log-slower-than -1 \
+            --tcp-backlog 511 \
+            --maxclients 10000
+          for _ in $(seq 1 30); do
+            if docker exec redis redis-cli -h 127.0.0.1 -p 6379 ping 2>/dev/null | grep -q PONG; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo '::error::Redis did not answer PING within 30 seconds'
+          docker logs redis
+          exit 1
+
       - name: Build benchmarks
         run: dotnet build benchmarks/Respire.Benchmarks -c Release -f ${{ matrix.framework }}
 
       - name: Run Redis Throughput Benchmarks
         working-directory: benchmarks/Respire.Benchmarks
+        env:
+          REDIS_HOST: 127.0.0.1
+          REDIS_PORT: 6379
         # One run covers every client count; the benchmark reads its params from the environment.
+        # Medium with one launch gives 15 measured iterations; no gate reads confidence intervals here.
         run: |
-          dotnet run -c Release -f ${{ matrix.framework }} --no-build -- \
-            --filter "*RedisThroughputBenchmarks*" \
-            --exporters json markdown html \
-            --artifacts ./BenchmarkDotNet.Artifacts \
-            --iterationCount 5 \
-            --warmupCount 3
+          cmd=(
+            dotnet run -c Release -f ${{ matrix.framework }} --no-build --
+            --filter "*RedisThroughputBenchmarks*"
+            --job Medium
+            --launchCount 1
+            --exporters json markdown html
+            --artifacts ./BenchmarkDotNet.Artifacts
+          )
+          if [ -n "${CLIENT_CPUS:-}" ] && command -v taskset >/dev/null 2>&1; then
+            taskset -c "$CLIENT_CPUS" "${cmd[@]}"
+          else
+            "${cmd[@]}"
+          fi
 
       - name: Generate throughput report
         if: always()
@@ -96,7 +141,13 @@ jobs:
             echo "| Concurrent clients | $RESPIRE_THROUGHPUT_CLIENTS |"
             echo "| Operations per client | $RESPIRE_THROUGHPUT_OPERATIONS |"
             echo "| Runner | ${{ runner.os }} - ${{ runner.arch }} |"
+            echo "| Server CPUs | ${SERVER_CPUS:-unpinned} |"
+            echo "| Client CPUs | ${CLIENT_CPUS:-unpinned} |"
+            echo "| Redis | \`$REDIS_IMAGE\` on 127.0.0.1:6379 (host network, persistence off) |"
             echo "| Date | $(date -u +'%Y-%m-%d %H:%M:%S UTC') |"
+            echo ""
+            echo "Commands/sec counts every Redis command across all clients; a SET+GET operation is two commands."
+            echo "Each category uses StackExchange.Redis as its baseline, so a Ratio below 1.00 means Respire is faster."
             echo ""
             if compgen -G "$results/*-report-github.md" > /dev/null; then
               cat "$results"/*-report-github.md
@@ -115,3 +166,7 @@ jobs:
             benchmarks/Respire.Benchmarks/BenchmarkDotNet.Artifacts/
             benchmarks/Respire.Benchmarks/throughput-report.md
           retention-days: 30
+
+      - name: Stop Redis container
+        if: always()
+        run: docker rm -f redis || true

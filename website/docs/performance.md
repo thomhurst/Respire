@@ -102,7 +102,7 @@ network matter more, so profile your own workload before tuning.
 
 The repository's [`benchmarks`](https://github.com/thomhurst/Respire/tree/main/benchmarks)
 folder contains the suites behind these results. `benchmarks/Respire.Benchmarks` covers protocol,
-pipeline, throughput, allocation and container scenarios:
+pipeline, throughput and allocation scenarios:
 
 ```bash
 bash ./run-benchmarks.sh -t All
