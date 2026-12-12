@@ -124,6 +124,11 @@ that node. Point every server's queries and subscriptions at the same writable e
 If some servers subscribe on a read replica, the primary can report zero for active groups
 or users. Send to the full audience when servers use different endpoints.
 
+To test code that uses these queries without a Redis container, point every host's client at one
+[`RespireFakeServer`](../guides/in-memory-testing.md). It answers `PUBSUB NUMSUB` and `PUBSUB SHARDNUMSUB`
+from its own subscriptions, so counts never include other tests' traffic. A fault rule can fail the query
+without an ACL change.
+
 In classic Cluster mode, the query uses `CLUSTER NODES` and checks every discovered node,
 including replicas. In sharded mode, it batches channels by slot primary. The query throws
 if a required node fails or the client detects an ownership change during a sharded query.

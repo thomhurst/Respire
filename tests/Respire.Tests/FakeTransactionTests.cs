@@ -473,7 +473,7 @@ public class FakeTransactionTests
 
         foreach (var arguments in new[] { new[] { "HELLO", "3" }, new[] { "SUBSCRIBE", "channel" }, new[] { "UNSUBSCRIBE", "channel" },
             new[] { "PSUBSCRIBE", "*" }, new[] { "PUNSUBSCRIBE" }, new[] { "SSUBSCRIBE", "channel" },
-            new[] { "SUNSUBSCRIBE" }, new[] { "SPUBLISH", "channel", "payload" } })
+            new[] { "SUNSUBSCRIBE" } })
         {
             using (var multi = await session.CommandAsync("MULTI"))
             {

@@ -17,15 +17,27 @@ public class SubscriberQueryTests(RedisTestContainer fixture)
         await AssertSubscribersAsync(fixture.ConnectionString, fixture.ConnectionString, sharded, cluster: false);
     }
 
-    internal static async Task AssertSubscribersAsync(string readerEndpoint, string writerEndpoint, bool sharded, bool cluster)
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FakeServerFindsOnlySubscribedNames(bool sharded)
+    {
+        await using var fake = new RespireFakeServer();
+        await AssertSubscribersAsync("fake", "fake", sharded, cluster: false, fake);
+    }
+
+    internal static async Task AssertSubscribersAsync(string readerEndpoint, string writerEndpoint, bool sharded, bool cluster,
+        RespireFakeServer? fake = null)
     {
         string prefix = Guid.NewGuid().ToString("N") + ":";
         const string clientPrefix = "&pubSubPrefix=transport%3A";
+        Func<RespireOptions>? createOptions = fake is null ? null : () => fake.CreateOptions() with { PubSubPrefix = "transport:" };
         var hook = new SubscriberQueryHook(sharded);
         await using var reader = await BackplaneHost.StartAsync(readerEndpoint + clientPrefix, prefix, false, sharded,
-            cluster: cluster, commandHook: hook);
+            cluster: cluster, commandHook: hook, createOptions: createOptions);
         // Keep classic subscriptions on the second node to exercise node-local NUMSUB replies.
-        await using var writer = await BackplaneHost.StartAsync(writerEndpoint + clientPrefix, prefix, false, sharded, cluster: cluster && sharded);
+        await using var writer = await BackplaneHost.StartAsync(writerEndpoint + clientPrefix, prefix, false, sharded,
+            cluster: cluster && sharded, createOptions: createOptions);
         await using var peer = await writer.ConnectAsync("Zoë", false);
         var query = reader.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
         var otherHub = reader.Application.Services.GetRequiredService<IRespireHubSubscribers<OtherHub>>();

@@ -312,7 +312,7 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
             {
                 if (connection.IsResp2Subscribed && command != "PING")
                 {
-                    return FakeReply.Error($"ERR Can't execute '{command.ToLowerInvariant()}': only SUBSCRIBE / UNSUBSCRIBE / PING are supported in this context");
+                    return SubscribedContextError(command);
                 }
 
                 return connection.Transaction is not null
@@ -336,13 +336,12 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
                 return RejectCommand(connection, command, WrongArity(command));
             }
 
-            if (connection.IsResp2Subscribed
-                && command is not ("SUBSCRIBE" or "UNSUBSCRIBE" or "PING"))
+            if (connection.IsResp2Subscribed && command != "PING" && !IsSubscriptionCommand(command))
             {
-                return FakeReply.Error($"ERR Can't execute '{command.ToLowerInvariant()}': only SUBSCRIBE / UNSUBSCRIBE / PING are supported in this context");
+                return SubscribedContextError(command);
             }
             // Redis resolves subcommands and their command-table arity before queueing.
-            if (command is "CLIENT" or "SCRIPT")
+            if (command is "CLIENT" or "SCRIPT" or "PUBSUB")
             {
                 string subcommand = Token(args[1]);
                 int arity = (command, subcommand) switch
@@ -353,6 +352,8 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
                     ("SCRIPT", "LOAD") => 3,
                     ("SCRIPT", "EXISTS") => -3,
                     ("SCRIPT", "FLUSH") => -2,
+                    ("PUBSUB", "NUMPAT") => 2,
+                    ("PUBSUB", "CHANNELS" or "SHARDCHANNELS" or "NUMSUB" or "SHARDNUMSUB") => -2,
                     _ => 0
                 };
 
@@ -361,8 +362,8 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
                     FakeReply error = (command, subcommand) switch
                     {
                         ("CLIENT", _) => FakeReply.Error($"ERR Respire.Testing does not support CLIENT {subcommand}"),
-                        (_, "DEBUG" or "HELP" or "KILL" or "SHOW") => Syntax(command),
-                        _ => UnknownScriptSubcommand(args[1])
+                        ("SCRIPT", "DEBUG" or "HELP" or "KILL" or "SHOW") => Syntax(command),
+                        _ => UnknownSubcommand(command, args[1])
                     };
 
                     return RejectCommand(connection, command, error);
@@ -391,7 +392,7 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
         catch (OverflowException) { return FakeReply.Error("ERR increment or expiry would overflow"); }
     }
 
-    private static FakeReply UnknownScriptSubcommand(ReadOnlySpan<byte> argument)
+    private static FakeReply UnknownSubcommand(string command, ReadOnlySpan<byte> argument)
     {
         // Redis includes at most 128 bytes and stops at a NUL.
         var name = argument[..Math.Min(argument.Length, 128)];
@@ -402,7 +403,7 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
             name = name[..terminator];
         }
 
-        return FakeReply.Error($"ERR unknown subcommand '{Encoding.UTF8.GetString(name)}'. Try SCRIPT HELP.");
+        return FakeReply.Error($"ERR unknown subcommand '{Encoding.UTF8.GetString(name)}'. Try {command} HELP.");
     }
 
     private static FakeReply Hello(Connection connection, byte[][] args)
@@ -683,7 +684,17 @@ public sealed partial class RespireFakeServer : IAsyncDisposable
             get;
         } = new(BinaryKeyComparer.Instance);
 
-        internal bool IsResp2Subscribed => !Resp3 && Channels.Count != 0;
+        internal HashSet<byte[]> Patterns
+        {
+            get;
+        } = new(BinaryKeyComparer.Instance);
+
+        internal HashSet<byte[]> ShardChannels
+        {
+            get;
+        } = new(BinaryKeyComparer.Instance);
+
+        internal bool IsResp2Subscribed => !Resp3 && Channels.Count + Patterns.Count + ShardChannels.Count != 0;
 
         internal Channel<Outbound> Output
         {

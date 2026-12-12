@@ -116,7 +116,7 @@ a server error that names the command. Each error uses one response slot, so lat
 | Lists | `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`/`RPOP` with optional count, `LLEN`, `LRANGE`, `LINDEX`, `LSET`, `LTRIM`, `LREM`, `LINSERT BEFORE/AFTER`, `LPOS RANK/COUNT/MAXLEN`, `LMOVEM`, `BLMOVEM` |
 | Sets | `SADD`, `SREM`, `SMEMBERS`, `SSCAN` with `MATCH` and `COUNT`, `SCARD`, `SISMEMBER`, `SMISMEMBER`, `SMOVE`, `SINTER`, `SUNION`, `SDIFF`, their `STORE` forms; `SINTERCARD`, `SDIFFCARD`, and `SUNIONCARD` with `LIMIT` (`SUNIONCARD APPROX` returns the exact count) |
 | Sorted sets | `ZADD` with `NX`, `XX`, `GT`, `LT`, `CH`, `INCR`; `ZINCRBY`, `ZREM`, `ZSCAN` with `MATCH` and `COUNT`, `ZCARD`, `ZSCORE`, `ZMSCORE`; `ZRANK` and `ZREVRANK` with optional `WITHSCORE`; `ZCOUNT`, `ZLEXCOUNT`; `ZRANGE` with `BYSCORE`/`BYLEX`, `REV`, `LIMIT`, `WITHSCORES`; legacy `ZREVRANGE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGEBYLEX`, `ZREVRANGEBYLEX`; `ZPOPMIN`, `ZPOPMAX`; `ZREMRANGEBYRANK`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYLEX`; `ZINTERCARD` with `LIMIT`; `ZMOVE`, `ZMOVEMEMBER`, `BZMOVE` |
-| Pub/sub | `SUBSCRIBE`, `UNSUBSCRIBE`, `PUBLISH`, with binary channel names and payloads |
+| Pub/sub | `SUBSCRIBE`, `UNSUBSCRIBE`, `PUBLISH`; `PSUBSCRIBE`, `PUNSUBSCRIBE` with Redis glob patterns; sharded `SSUBSCRIBE`, `SUNSUBSCRIBE`, `SPUBLISH`; `PUBSUB CHANNELS`, `NUMSUB`, `NUMPAT`, `SHARDCHANNELS`, `SHARDNUMSUB`; binary channel names, patterns and payloads |
 | Streams | `XADD` with numeric IDs or `*`, optional `NOMKSTREAM`, and manual `IDMP` with `*`; `XLEN`; `XCFGSET IDMP-DURATION/IDMP-MAXSIZE`; `XGROUP CREATE` with optional `MKSTREAM`; `XREAD` with the latest-entry cursor (`+`); `XREAD`/`XREADGROUP` with `COUNT`, `MAXCOUNT`, `MAXSIZE`, `BLOCK`; `XACK`; `XPENDING` summary and ranges with `IDLE` and consumer filters; `XAUTOCLAIM` with `COUNT` and `JUSTID`; `XDEL`; `XINFO GROUPS`; `EVAL`/`EVALSHA` for the built-in [stream worker](stream-workers.md) scripts only |
 | Keys | `DEL`, `UNLINK`, `EXISTS`, `TYPE`, `PERSIST`, `KEYS`, `SCAN` with `MATCH` and `COUNT` |
 | Server time | `TIME`, using the supplied `TimeProvider` with microsecond precision |
@@ -137,7 +137,7 @@ a server error that names the command. Each error uses one response slot, so lat
 | Lists | `BLPOP`, `BRPOP`, `LMPOP`, `BLMPOP`, `LMOVE`, `BLMOVE`, `RPOPLPUSH`, `BRPOPLPUSH` |
 | Sorted sets | `ZRANDMEMBER`, `BZPOPMIN`, `BZPOPMAX`, `ZMPOP`, `BZMPOP`, `ZUNION`, `ZINTER`, `ZDIFF` and their `STORE` forms, `ZRANGESTORE` |
 | Streams | Trimming, `XCLAIM`, `XREADGROUP` `NOACK` and `CLAIM`, `IDMPAUTO`, range commands, stream metadata, other group-administration commands |
-| Pub/sub | `PSUBSCRIBE`, `PUNSUBSCRIBE`, `SSUBSCRIBE`, `SUNSUBSCRIBE`, `SPUBLISH`, `PUBSUB`, `QUIT`, `RESET` |
+| Pub/sub | `PUBSUB HELP`, `QUIT`, `RESET`, Cluster `MOVED` redirects for sharded channels |
 
 ### Strings, keys, and counters
 
@@ -287,9 +287,15 @@ if (count.Result != 2 || members.Result[0] != "Grace")
 
 ### Pub/sub
 
-- Subscriptions belong to their connection. `PUBLISH` returns the number of subscribed connections, not client-side readers.
-- Duplicate `SUBSCRIBE` acknowledges each argument but counts each channel once. `UNSUBSCRIBE` with no arguments removes all subscriptions.
-- Messages use RESP2 arrays or RESP3 pushes. In RESP2 subscribed mode only `SUBSCRIBE`, `UNSUBSCRIBE`, and `PING` are allowed; RESP3 allows all commands.
+- Subscriptions belong to their connection. A disconnect, a killed connection or a disposed client removes all of them.
+- `PUBLISH` returns the number of matching routes, not client-side readers. A connection subscribed to a channel and to a matching pattern receives a `message` and a `pmessage`, and counts twice.
+- Duplicate subscribe commands acknowledge each argument but count each name once. An unsubscribe command with no arguments removes all subscriptions of its kind.
+- Confirmation counts follow Redis: channels and patterns share one count, and shard channels have their own.
+- Patterns use Redis glob syntax (`*`, `?`, `[...]`, `\` escapes) on raw bytes. `PUBSUB NUMPAT` counts distinct patterns across connections.
+- Sharded pub/sub is separate from regular pub/sub: `SPUBLISH` reaches only `SSUBSCRIBE` routes, and `PUBLISH` never reaches them. The fake is a standalone server, so every slot is local and it never redirects.
+- `PUBSUB CHANNELS` and `SHARDCHANNELS` list channels in no particular order. `NUMSUB` and `SHARDNUMSUB` return `0` for unknown channels.
+- Messages use RESP2 arrays or RESP3 pushes. In RESP2 subscribed mode only the subscribe and unsubscribe commands and `PING` are allowed; RESP3 allows all commands.
+- Fault rules apply to these commands. For example, `InjectFault("PUBSUB", RespireFakeFault.Loading(), occurrences: null, firstArgument: "NUMSUB"u8.ToArray())` fails subscriber discovery without changing server-wide ACLs.
 - A RESP3 connection publishing to its own channel gets the full reply (including a full `EXEC` array) before the message, as in Redis 7.2+.
 
 ```csharp
@@ -370,7 +376,7 @@ if (pending.Status != RespirePendingStatus.Aborted || await client.ExistsAsync("
 - A watched key that has already expired counts as absent.
 - `UNWATCH`, `DISCARD`, `EXEC`, and connection close release watches. `UNWATCH` inside `MULTI` is queued.
 - A changed watch aborts the commit, which returns `false`.
-- Unknown commands, arity errors, `HELLO`, `SUBSCRIBE`, and `UNSUBSCRIBE` inside `MULTI` invalidate the queue; `EXEC` then returns `EXECABORT`. Option and value errors stay queued and fail individually at `EXEC`.
+- Unknown commands, arity errors, `HELLO`, and subscribe or unsubscribe commands inside `MULTI` invalidate the queue; `EXEC` then returns `EXECABORT`. Option and value errors stay queued and fail individually at `EXEC`.
 - Nested `MULTI` and `WATCH` inside `MULTI` fail without invalidating the queue.
 - Each connection can queue at most 16 MiB of arguments; exceeding it invalidates the queue.
 - A disconnect after `EXEC` loses the reply but keeps all mutations. The client never replays an ambiguous transaction, and cancellation does not undo one.
@@ -530,8 +536,9 @@ change stored data or invalidate watches. Arrays can contain nested replies and 
 shape expected by the client API. Overrides can supply replies for commands the fake does not implement;
 this tests your application's interaction, not that command's Redis behavior.
 
-Connection, subscription, and transaction control (`HELLO`, `CLIENT`, `SUBSCRIBE`, `UNSUBSCRIBE`, `MULTI`,
-`EXEC`, `DISCARD`, `WATCH`, `UNWATCH`) can be observed but cannot have reply overrides. Overrides are also
+Connection, subscription, and transaction control (`HELLO`, `CLIENT`, `SUBSCRIBE`, `UNSUBSCRIBE`, `PSUBSCRIBE`,
+`PUNSUBSCRIBE`, `SSUBSCRIBE`, `SUNSUBSCRIBE`, `MULTI`, `EXEC`, `DISCARD`, `WATCH`, `UNWATCH`) can be observed but
+cannot have reply overrides. Overrides are also
 rejected while a connection is in RESP2 subscribed mode, except `PING`. A subscribed RESP2 `PING`
 override must use its normal array shape (for example, `Array(Bulk("pong"), Bulk("payload"))`).
 

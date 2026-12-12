@@ -35,6 +35,10 @@ public class PubSubIntegrationTests
     [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Sharded, false)]
     [Arguments(RespireProtocol.Resp2, RespireSubscriptionKind.Channel, true)]
     [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Channel, true)]
+    [Arguments(RespireProtocol.Resp2, RespireSubscriptionKind.Pattern, true)]
+    [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Pattern, true)]
+    [Arguments(RespireProtocol.Resp2, RespireSubscriptionKind.Sharded, true)]
+    [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Sharded, true)]
     public async Task BinaryChannels_RoundTrip(RespireProtocol protocol, RespireSubscriptionKind kind, bool useFake)
     {
         Skip.When(RedisTestContainer.GarnetSelected && !useFake && kind == RespireSubscriptionKind.Sharded, "Garnet 2.2.12 supports sharded pub/sub only in cluster mode.");

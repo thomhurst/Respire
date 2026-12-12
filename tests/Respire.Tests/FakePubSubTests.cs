@@ -81,7 +81,7 @@ public class FakePubSubTests
             if (protocol == 2)
             {
                 await Assert.That(get.IsError).IsTrue();
-                await Assert.That(get.GetErrorMessage()).IsEqualTo("ERR Can't execute 'get': only SUBSCRIBE / UNSUBSCRIBE / PING are supported in this context");
+                await Assert.That(get.GetErrorMessage()).IsEqualTo("ERR Can't execute 'get': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context");
             }
             else
             {
@@ -417,23 +417,222 @@ public class FakePubSubTests
     }
 
     [Test]
-    public async Task UnsupportedPubSubVariantsLeaveFollowingRepliesInOrder()
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task PatternAndShardConfirmationsFollowRedisCounts(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+        await using var wire = await WireClient.ConnectAsync(server, protocol);
+        await wire.SendAsync("SUBSCRIBE", "channel");
+        await Confirmation(wire, "subscribe", "channel", 1, protocol);
+        // Channels and patterns share one count; shard channels have their own.
+        await wire.SendAsync("PSUBSCRIBE", "pattern:*", "pattern:*");
+        await Confirmation(wire, "psubscribe", "pattern:*", 2, protocol);
+        await Confirmation(wire, "psubscribe", "pattern:*", 2, protocol);
+        await wire.SendAsync("SSUBSCRIBE", "shard");
+        await Confirmation(wire, "ssubscribe", "shard", 1, protocol);
+        await wire.SendAsync("GET", "missing");
+
+        using (var get = await wire.ReadAsync())
+        {
+            if (protocol == 2)
+            {
+                await Assert.That(get.GetErrorMessage()).IsEqualTo("ERR Can't execute 'get': only (P|S)SUBSCRIBE / (P|S)UNSUBSCRIBE / PING / QUIT / RESET are allowed in this context");
+            }
+            else
+            {
+                await Assert.That(get.IsNull).IsTrue();
+            }
+        }
+
+        await wire.SendAsync("PUNSUBSCRIBE");
+        await Confirmation(wire, "punsubscribe", "pattern:*", 1, protocol);
+        await wire.SendAsync("PUNSUBSCRIBE");
+        await Confirmation(wire, "punsubscribe", null, 1, protocol);
+        await wire.SendAsync("UNSUBSCRIBE");
+        await Confirmation(wire, "unsubscribe", "channel", 0, protocol);
+        // A remaining shard channel keeps RESP2 subscribed mode.
+        await wire.SendAsync("PING");
+
+        using (var pong = await wire.ReadAsync())
+        {
+            await Assert.That(pong.Type).IsEqualTo(protocol == 2 ? RespireDataType.Array : RespireDataType.SimpleString);
+        }
+
+        await wire.SendAsync("SUNSUBSCRIBE", "missing");
+        await Confirmation(wire, "sunsubscribe", "missing", 1, protocol);
+        await wire.SendAsync("SUNSUBSCRIBE");
+        await Confirmation(wire, "sunsubscribe", "shard", 0, protocol);
+        await wire.SendAsync("SUNSUBSCRIBE");
+        await Confirmation(wire, "sunsubscribe", null, 0, protocol);
+        await wire.SendAsync("PING");
+        using var ordinaryPong = await wire.ReadAsync();
+        await Assert.That(ordinaryPong.AsString()).IsEqualTo("PONG");
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task PublicationsRouteToChannelPatternAndShardSubscriptionsSeparately(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var publisher = await RespireClient.ConnectAsync(server.CreateOptions());
+#pragma warning restore RESP010
+        await using var wire = await WireClient.ConnectAsync(server, protocol);
+        await wire.SendAsync("SUBSCRIBE", "news:1");
+        await Confirmation(wire, "subscribe", "news:1", 1, protocol);
+        await wire.SendAsync("PSUBSCRIBE", "news:*", "n?ws:[0-9]", "sport:*");
+        await Confirmation(wire, "psubscribe", "news:*", 2, protocol);
+        await Confirmation(wire, "psubscribe", "n?ws:[0-9]", 3, protocol);
+        await Confirmation(wire, "psubscribe", "sport:*", 4, protocol);
+        await wire.SendAsync("SSUBSCRIBE", "news:1");
+        await Confirmation(wire, "ssubscribe", "news:1", 1, protocol);
+
+        // One frame per matching route, each counted as a receiver.
+        await Assert.That(await publisher.PublishAsync("news:1", "classic")).IsEqualTo(3);
+        var frames = new List<string>();
+
+        for (var index = 0; index < 3; index++)
+        {
+            using var frame = await wire.ReadAsync();
+            await Assert.That(frame.Type).IsEqualTo(protocol == 3 ? RespireDataType.Push : RespireDataType.Array);
+            frames.Add(Frame(frame));
+        }
+
+        await Assert.That(frames[0]).IsEqualTo("message|news:1|classic");
+        await Assert.That(frames.Skip(1).Order(StringComparer.Ordinal).ToArray())
+            .IsEquivalentTo(new[] { "pmessage|n?ws:[0-9]|news:1|classic", "pmessage|news:*|news:1|classic" });
+
+        await Assert.That(await publisher.PublishShardedAsync("news:1", "sharded")).IsEqualTo(1);
+
+        using (var sharded = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(sharded)).IsEqualTo("smessage|news:1|sharded");
+        }
+
+        await Assert.That(await publisher.PublishShardedAsync("news:2", "no shard route")).IsEqualTo(0);
+        await Assert.That(await publisher.PublishAsync("news:10", "pattern only")).IsEqualTo(1);
+
+        using (var patternOnly = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(patternOnly)).IsEqualTo("pmessage|news:*|news:10|pattern only");
+        }
+
+        var commands = publisher.Server;
+        await Assert.That(await commands.PubSubPatternCountAsync()).IsEqualTo(3);
+        await Assert.That((await commands.PubSubChannelsAsync()).Select(channel => channel.ToString()).ToArray()).IsEquivalentTo(new[] { "news:1" });
+        await Assert.That(await commands.PubSubChannelsAsync("sport:*")).IsEmpty();
+        await Assert.That((await commands.PubSubChannelsAsync("news:*", sharded: true)).Single().Kind).IsEqualTo(RespireSubscriptionKind.Sharded);
+        var counts = await commands.PubSubSubscriberCountsAsync(["news:1", "missing"]);
+        await Assert.That(counts.Select(count => count.Subscribers).ToArray()).IsEquivalentTo(new long[] { 1, 0 });
+        var shardCounts = await commands.PubSubSubscriberCountsAsync(["news:1", "news:2"], sharded: true);
+        await Assert.That(shardCounts.Select(count => count.Subscribers).ToArray()).IsEquivalentTo(new long[] { 1, 0 });
+
+        // Closing the subscriber removes every route it owned.
+        await wire.DisposeAsync();
+        var deadline = DateTime.UtcNow + Limit;
+
+        while (await commands.PubSubPatternCountAsync() != 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10);
+        }
+
+        await Assert.That(await commands.PubSubPatternCountAsync()).IsEqualTo(0);
+        await Assert.That(await commands.PubSubChannelsAsync()).IsEmpty();
+        await Assert.That(await commands.PubSubChannelsAsync(sharded: true)).IsEmpty();
+        await Assert.That(await publisher.PublishAsync("news:1", "nobody")).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task LongPatternsMatchWithoutAWorkLimit()
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var publisher = await RespireClient.ConnectAsync(server.CreateOptions());
+#pragma warning restore RESP010
+        await using var wire = await WireClient.ConnectAsync(server, 3);
+        // Matching retries this star at each channel offset: about four million steps.
+        var pattern = "*" + new string('a', 2000) + "b";
+        var channel = new string('a', 4000) + "b";
+        await wire.SendAsync("SUBSCRIBE", channel);
+        await Confirmation(wire, "subscribe", channel, 1, 3);
+        await wire.SendAsync("PSUBSCRIBE", pattern);
+        await Confirmation(wire, "psubscribe", pattern, 2, 3);
+
+        await Assert.That(await publisher.PublishAsync(channel, "payload")).IsEqualTo(2);
+
+        using (var message = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(message)).IsEqualTo($"message|{channel}|payload");
+        }
+
+        using (var patternMessage = await wire.ReadAsync())
+        {
+            await Assert.That(Frame(patternMessage)).IsEqualTo($"pmessage|{pattern}|{channel}|payload");
+        }
+
+        var channels = await publisher.Server.PubSubChannelsAsync(pattern);
+        await Assert.That(channels.Select(found => found.ToString()).ToArray()).IsEquivalentTo(new[] { channel });
+    }
+
+    [Test]
+    public async Task PubSubSubcommandErrorsAndFaultsLeaveFollowingRepliesInOrder()
     {
         await using var server = new RespireFakeServer();
 #pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
         await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { Connections = 1 });
-
 #pragma warning restore RESP010
-        foreach (var command in new[] { "PSUBSCRIBE", "PUNSUBSCRIBE", "SSUBSCRIBE", "SUNSUBSCRIBE", "SPUBLISH" })
+        (string[] Arguments, string Error)[] cases =
+        [
+            (["NOPE"], "ERR unknown subcommand 'NOPE'. Try PUBSUB HELP."),
+            (["NUMPAT", "extra"], "ERR wrong number of arguments for 'pubsub|numpat' command"),
+            (["CHANNELS", "a", "b"], "ERR unknown subcommand or wrong number of arguments for 'CHANNELS'. Try PUBSUB HELP."),
+        ];
+
+        foreach (var (arguments, expected) in cases)
         {
             var error = await Assert.That(async () =>
                 {
-                    using var ignored = await client.ExecuteAsync(command, "channel", "value");
+                    using var ignored = await client.ExecuteAsync("PUBSUB", arguments.Select(argument => (RespireValue)argument).ToArray());
+                })
+                .Throws<RespireServerException>();
+            await Assert.That(error!.Message).Contains(expected);
+            await Assert.That(await client.Server.PubSubPatternCountAsync()).IsEqualTo(0);
+        }
+
+        // A test can fail discovery without changing server-wide ACLs.
+        using (server.InjectFault("PUBSUB", RespireFakeFault.Loading(), occurrences: null, firstArgument: "NUMSUB"u8.ToArray()))
+        {
+            await Assert.That(async () => await client.Server.PubSubSubscriberCountsAsync(["channel"]))
+                .Throws<RespireServerException>();
+        }
+
+        await Assert.That((await client.Server.PubSubSubscriberCountsAsync(["channel"])).Single().Subscribers).IsEqualTo(0);
+
+        foreach (var command in new[] { "QUIT", "RESET" })
+        {
+            var error = await Assert.That(async () =>
+                {
+                    using var ignored = await client.ExecuteAsync(command);
                 })
                 .Throws<RespireServerException>();
             await Assert.That(error!.Message).Contains(command);
             await Assert.That(await client.PublishAsync("channel", "no routes")).IsEqualTo(0);
         }
+    }
+
+    private static string Frame(in RespValue frame)
+    {
+        var items = frame.AsArray();
+        var parts = new string[items.Length];
+
+        for (var index = 0; index < items.Length; index++)
+        {
+            parts[index] = items[index].AsString();
+        }
+
+        return string.Join("|", parts);
     }
 
     private static async Task Confirmation(WireClient wire, string kind, string? channel, long count, int protocol)
