@@ -15,7 +15,8 @@ socket writes automatically, and most commands allocate little or nothing per ca
 These figures come from one BenchmarkDotNet run on .NET 11 against StackExchange.Redis 3.5.0,
 on a 4-vCPU (2 physical cores, AMD EPYC 9V74) GitHub-hosted Linux runner talking to a local
 Redis 8.12 container. Both clients ran on the same machine in that run. For the full,
-weekly-refreshed tables, see [Benchmarks](./benchmarks).
+weekly-refreshed tables, see [Benchmarks](./benchmarks). For sustained load with many concurrent callers, see
+[Stress tests](./stress-tests).
 
 **Concurrent and pipelined reads.** When many GETs are in flight at once, Respire completes
 them faster:

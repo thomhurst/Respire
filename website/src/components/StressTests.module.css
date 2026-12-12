@@ -1,0 +1,180 @@
+.summary {
+  background: var(--resp-rule);
+  border: 1px solid var(--resp-rule);
+  display: grid;
+  gap: 1px;
+  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  margin: 1.5rem 0;
+}
+
+.stat {
+  background: var(--resp-surface);
+  padding: 0.9rem 1rem;
+}
+
+.stat dt {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.82rem;
+  font-weight: 500;
+}
+
+.stat dd {
+  margin: 0.2rem 0 0;
+}
+
+.statValue,
+.statHint {
+  display: block;
+}
+
+.statValue {
+  color: var(--ifm-heading-color);
+  font-size: 1.3rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.statHint {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.75rem;
+}
+
+.timeline {
+  background: var(--resp-surface);
+  border: 1px solid var(--resp-rule);
+  margin: 1.5rem 0 2rem;
+  padding: 1.25rem;
+}
+
+.title,
+.description {
+  display: block;
+}
+
+.title {
+  color: var(--ifm-heading-color);
+  font-size: 1rem;
+}
+
+.description {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  margin-top: 0.25rem;
+}
+
+.panels {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fill, minmax(min(16rem, 100%), 1fr));
+  margin-top: 1.25rem;
+}
+
+.panelHeader,
+.readout,
+.axis {
+  display: flex;
+  justify-content: space-between;
+}
+
+.panelHeader {
+  align-items: baseline;
+  font-size: 0.82rem;
+}
+
+.panelHeader span,
+.axis {
+  color: var(--ifm-color-emphasis-700);
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.68rem;
+}
+
+.readout {
+  color: var(--ifm-color-emphasis-700);
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.7rem;
+  margin: 0.25rem 0 0.4rem;
+}
+
+.readout b {
+  color: var(--ifm-font-color-base);
+}
+
+.respireKey,
+.otherKey {
+  border-top: 2px solid var(--resp-bulk);
+  display: inline-block;
+  margin-right: 0.35rem;
+  vertical-align: middle;
+  width: 0.9rem;
+}
+
+.otherKey {
+  border-top-color: var(--resp-ink-soft);
+  border-top-style: dashed;
+}
+
+.plot {
+  border-bottom: 1px solid var(--resp-ink-soft);
+  height: 6.5rem;
+  position: relative;
+  touch-action: pan-y;
+}
+
+.plot svg {
+  display: block;
+  height: 100%;
+  width: 100%;
+}
+
+.grid,
+.respireLine,
+.otherLine {
+  fill: none;
+  vector-effect: non-scaling-stroke;
+}
+
+.grid {
+  stroke: var(--resp-rule);
+}
+
+.respireLine,
+.otherLine {
+  stroke-linejoin: round;
+  stroke-width: 2;
+}
+
+.respireLine {
+  stroke: var(--resp-bulk);
+}
+
+.otherLine {
+  stroke: var(--resp-ink-soft);
+  stroke-dasharray: 4 3;
+}
+
+.crosshair {
+  background: var(--resp-ink-soft);
+  bottom: 0;
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  width: 1px;
+}
+
+.axis {
+  margin-top: 0.2rem;
+}
+
+.tableScroll {
+  overflow-x: auto;
+}
+
+.tableScroll td {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.tableScroll :is(th, td):nth-child(n + 3) {
+  text-align: right;
+}
