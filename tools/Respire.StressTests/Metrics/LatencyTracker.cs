@@ -1,88 +1,50 @@
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
+using System.Numerics;
 
 namespace Respire.StressTests.Metrics;
 
 /// <summary>
-/// Thread-safe latency tracker using a microsecond-resolution histogram for percentile
-/// calculations. Pre-allocates all buckets up front so recording is allocation-free.
-/// Default configuration: 10μs bucket width covering 0–5,000ms (500,000 buckets ≈ 4MB).
+/// Latency recording for one stress pass. Each worker records into its own
+/// <see cref="LatencyHistogram"/>, so the measured loop performs no shared atomic
+/// operations; histograms are merged once, after the workers have stopped.
 /// </summary>
 internal sealed class LatencyTracker
 {
-    private readonly long[] _buckets;
-    private readonly double _bucketWidthUs;
-    private readonly double _maxValueUs;
-    private long _count;
-    private long _overflowCount;
-    private long _minTicks = long.MaxValue;
-    private long _maxTicks;
+    private readonly LatencyHistogram[] _histograms;
 
-    /// <param name="maxValueMs">Upper bound of the histogram in milliseconds. Values above this are counted as overflow.</param>
-    /// <param name="bucketWidthUs">Width of each bucket in microseconds. Smaller = higher resolution but more memory.</param>
-    public LatencyTracker(double maxValueMs = 5000, double bucketWidthUs = 10)
+    public LatencyTracker(int workerCount)
     {
-        _maxValueUs = maxValueMs * 1000.0;
-        _bucketWidthUs = bucketWidthUs;
-        _buckets = new long[(int)(_maxValueUs / bucketWidthUs)];
-    }
+        _histograms = new LatencyHistogram[workerCount];
 
-    public long Count => Interlocked.Read(ref _count);
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public void RecordTicks(long ticks)
-    {
-        Interlocked.Increment(ref _count);
-        UpdateMinMax(ticks);
-
-        var microseconds = ticks * 1_000_000.0 / Stopwatch.Frequency;
-
-        if (microseconds >= _maxValueUs)
+        for (var i = 0; i < _histograms.Length; i++)
         {
-            Interlocked.Increment(ref _overflowCount);
-            return;
+            _histograms[i] = new LatencyHistogram();
         }
-
-        var bucketIndex = (int)(microseconds / _bucketWidthUs);
-
-        if ((uint)bucketIndex >= (uint)_buckets.Length)
-        {
-            bucketIndex = _buckets.Length - 1;
-        }
-
-        Interlocked.Increment(ref _buckets[bucketIndex]);
     }
 
-    private void UpdateMinMax(long ticks)
-    {
-        long currentMin;
+    /// <summary>The histogram owned by one worker. Only that worker may record into it.</summary>
+    public LatencyHistogram ForWorker(int workerIndex) => _histograms[workerIndex];
 
-        do
-        {
-            currentMin = Interlocked.Read(ref _minTicks);
-
-            if (ticks >= currentMin)
-            {
-                break;
-            }
-        } while (Interlocked.CompareExchange(ref _minTicks, ticks, currentMin) != currentMin);
-
-        long currentMax;
-
-        do
-        {
-            currentMax = Interlocked.Read(ref _maxTicks);
-
-            if (ticks <= currentMax)
-            {
-                break;
-            }
-        } while (Interlocked.CompareExchange(ref _maxTicks, ticks, currentMax) != currentMax);
-    }
-
+    /// <summary>Merges every worker's histogram. Call only after all workers have stopped.</summary>
     public LatencySnapshot ToSnapshot()
     {
-        var count = Interlocked.Read(ref _count);
+        var merged = new long[LatencyHistogram.BucketCount];
+        long count = 0;
+        var minTicks = long.MaxValue;
+        long maxTicks = 0;
+
+        foreach (var histogram in _histograms)
+        {
+            if (histogram.Count == 0)
+            {
+                continue;
+            }
+
+            histogram.AddTo(merged);
+            count += histogram.Count;
+            minTicks = Math.Min(minTicks, histogram.MinTicks);
+            maxTicks = Math.Max(maxTicks, histogram.MaxTicks);
+        }
 
         if (count == 0)
         {
@@ -94,54 +56,131 @@ internal sealed class LatencyTracker
                 P50Ms = 0,
                 P95Ms = 0,
                 P99Ms = 0,
-                P999Ms = 0,
-                OverflowCount = 0
+                P999Ms = 0
             };
         }
 
         return new LatencySnapshot
         {
             Count = count,
-            MinMs = TicksToMs(Interlocked.Read(ref _minTicks)),
-            MaxMs = TicksToMs(Interlocked.Read(ref _maxTicks)),
-            P50Ms = GetPercentileMs(0.50),
-            P95Ms = GetPercentileMs(0.95),
-            P99Ms = GetPercentileMs(0.99),
-            P999Ms = GetPercentileMs(0.999),
-            OverflowCount = Interlocked.Read(ref _overflowCount)
+            MinMs = TicksToMs(minTicks),
+            MaxMs = TicksToMs(maxTicks),
+            P50Ms = GetPercentileMs(merged, count, maxTicks, 0.50),
+            P95Ms = GetPercentileMs(merged, count, maxTicks, 0.95),
+            P99Ms = GetPercentileMs(merged, count, maxTicks, 0.99),
+            P999Ms = GetPercentileMs(merged, count, maxTicks, 0.999)
         };
     }
 
     private static double TicksToMs(long ticks) => ticks * 1000.0 / Stopwatch.Frequency;
 
     /// <summary>
-    /// Percentile over all recorded operations. When the target rank lands in the
-    /// overflow region (beyond the histogram's upper bound) the observed maximum is
-    /// returned, which is the tightest bound available.
+    /// Returns the upper edge of the bucket holding the target rank, capped at the
+    /// observed maximum so a sparse top bucket never reports beyond what was seen.
     /// </summary>
-    private double GetPercentileMs(double percentile)
+    private static double GetPercentileMs(long[] buckets, long count, long maxTicks, double percentile)
     {
-        var count = Interlocked.Read(ref _count);
-        var target = (long)Math.Ceiling(count * percentile);
-
-        if (target <= 0)
-        {
-            target = 1;
-        }
-
+        var target = Math.Max(1, (long)Math.Ceiling(count * percentile));
         long cumulative = 0;
 
-        for (var i = 0; i < _buckets.Length; i++)
+        for (var i = 0; i < buckets.Length; i++)
         {
-            cumulative += Interlocked.Read(ref _buckets[i]);
+            cumulative += buckets[i];
 
             if (cumulative >= target)
             {
-                return (i + 1) * _bucketWidthUs / 1000.0;
+                return TicksToMs(Math.Min(LatencyHistogram.UpperEdgeTicks(i), maxTicks));
             }
         }
 
-        return TicksToMs(Interlocked.Read(ref _maxTicks));
+        return TicksToMs(maxTicks);
+    }
+}
+
+/// <summary>
+/// Single-writer log-linear histogram of <see cref="Stopwatch"/> ticks. Values below
+/// 2^<see cref="SubBucketBits"/> ticks are exact; above that each power-of-two range
+/// is split into 2^<see cref="SubBucketBits"/> buckets, so a bucket's width is at most
+/// 1/128 of its value. The whole positive <see cref="long"/> range fits in about 58 KB,
+/// which stays off the large object heap.
+/// </summary>
+internal sealed class LatencyHistogram
+{
+    private const int SubBucketBits = 7;
+    private const int SubBucketCount = 1 << SubBucketBits;
+
+    /// <summary>Exact range plus one sub-bucket set for every shift up to bit 62.</summary>
+    public const int BucketCount = (63 - SubBucketBits + 1) * SubBucketCount;
+
+    private readonly long[] _buckets = new long[BucketCount];
+
+    public long Count
+    {
+        get; private set;
+    }
+
+    public long MinTicks
+    {
+        get; private set;
+    } = long.MaxValue;
+
+    public long MaxTicks
+    {
+        get; private set;
+    }
+
+    public void Record(long ticks)
+    {
+        if (ticks < 0)
+        {
+            ticks = 0;
+        }
+
+        _buckets[BucketIndex(ticks)]++;
+        Count++;
+
+        if (ticks < MinTicks)
+        {
+            MinTicks = ticks;
+        }
+
+        if (ticks > MaxTicks)
+        {
+            MaxTicks = ticks;
+        }
+    }
+
+    public void AddTo(long[] merged)
+    {
+        for (var i = 0; i < _buckets.Length; i++)
+        {
+            merged[i] += _buckets[i];
+        }
+    }
+
+    internal static int BucketIndex(long ticks)
+    {
+        var highestBit = 63 - BitOperations.LeadingZeroCount((ulong)ticks | 1);
+
+        if (highestBit < SubBucketBits)
+        {
+            return (int)ticks;
+        }
+
+        var shift = highestBit - SubBucketBits;
+        return ((shift + 1) << SubBucketBits) + (int)((ticks >> shift) - SubBucketCount);
+    }
+
+    internal static long UpperEdgeTicks(int index)
+    {
+        if (index < SubBucketCount)
+        {
+            return index;
+        }
+
+        var shift = (index >> SubBucketBits) - 1;
+        var lower = (long)(SubBucketCount + (index & (SubBucketCount - 1))) << shift;
+        return lower + (1L << shift) - 1;
     }
 }
 
@@ -178,11 +217,6 @@ internal sealed class LatencySnapshot
     }
 
     public required double P999Ms
-    {
-        get; init;
-    }
-
-    public required long OverflowCount
     {
         get; init;
     }

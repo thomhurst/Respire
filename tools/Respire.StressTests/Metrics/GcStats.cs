@@ -5,7 +5,8 @@ namespace Respire.StressTests.Metrics;
 /// for one stress pass. Create at the start of the measured window, then call
 /// <see cref="Capture"/> after it to compute deltas. Only the client under test is
 /// active during the window, so process-wide deltas attribute to that client plus
-/// a harness overhead that is identical across clients.
+/// a harness overhead that is identical across clients. The runner forces a full
+/// collection before every pass, so one pass's garbage is not collected in the next.
 /// </summary>
 internal sealed class GcStats
 {

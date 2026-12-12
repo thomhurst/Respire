@@ -55,5 +55,5 @@ A ratio above 1.00x means Respire sustained more operations per second.
 ## Notes
 
 - Latency is per operation as issued by the workload; composite scenarios (hash, list) time the pair as one operation.
-- Alloc/op and CPU µs/op include a harness overhead that is identical for both clients.
+- These results predate the harness fairness fixes: in this run StackExchange.Redis used RESP2 while Respire used RESP3, and the StackExchange.Redis adapter added one extra async state machine per call in the get, incr, hash, list and mixed scenarios. The next scheduled run replaces this page.
 - Drift compares the last-third average of per-second throughput samples against the first third; a sustained negative value indicates degradation over the run.

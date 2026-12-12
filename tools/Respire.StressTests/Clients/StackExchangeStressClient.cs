@@ -1,3 +1,4 @@
+using Respire.StressTests.Reporting;
 using StackExchange.Redis;
 
 namespace Respire.StressTests.Clients;
@@ -15,10 +16,23 @@ internal sealed class StackExchangeStressClient : IStressClient
         _db = connection.GetDatabase();
     }
 
+    // Both clients use RESP3 so the comparison measures the clients, not the protocol.
     public static async Task<StackExchangeStressClient> ConnectAsync(string host, int port) =>
-        new(await ConnectionMultiplexer.ConnectAsync($"{host}:{port}").ConfigureAwait(false));
+        new(await ConnectionMultiplexer.ConnectAsync($"{host}:{port},protocol=resp3").ConfigureAwait(false));
 
     public string Name => ClientName;
+
+    // Reports what the connection negotiated, so a silent RESP2 fallback shows in the report.
+    public string Protocol =>
+        _connection.GetServers().FirstOrDefault()?.Protocol switch
+        {
+            RedisProtocol.Resp3 => "RESP3",
+            RedisProtocol.Resp2 => "RESP2",
+            _ => "unknown"
+        };
+
+    /// <summary>The StackExchange.Redis package version, for the report.</summary>
+    public static string PackageVersion => RunEnvironment.InformationalVersion(typeof(ConnectionMultiplexer));
 
     public async ValueTask PingAsync() =>
         _ = await _db.PingAsync().ConfigureAwait(false);
@@ -43,6 +57,18 @@ internal sealed class StackExchangeStressClient : IStressClient
 
     public async ValueTask<string?> ListLeftPopAsync(string key) =>
         await _db.ListLeftPopAsync(key).ConfigureAwait(false);
+
+    public async ValueTask DeleteKeysAsync(IReadOnlyList<string> keys)
+    {
+        var redisKeys = new RedisKey[keys.Count];
+
+        for (var i = 0; i < redisKeys.Length; i++)
+        {
+            redisKeys[i] = keys[i];
+        }
+
+        _ = await _db.KeyDeleteAsync(redisKeys).ConfigureAwait(false);
+    }
 
     public async ValueTask DisposeAsync() =>
         await _connection.DisposeAsync().ConfigureAwait(false);

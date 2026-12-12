@@ -77,8 +77,8 @@ internal static class StressTestRunner
             }
         }
 
-        var latency = new LatencyTracker();
-        var tracker = new ThroughputTracker();
+        var latency = new LatencyTracker(contexts.Length);
+        var tracker = new ThroughputTracker(contexts.Length);
         var gcStats = new GcStats();
         var startedAtUtc = DateTime.UtcNow;
 
@@ -103,27 +103,63 @@ internal static class StressTestRunner
 
         tracker.Stop();
 
+        var completedAtUtc = DateTime.UtcNow;
+        var gc = gcStats.Capture();
+
+        // Remove this pass's keys outside the measured window, so later passes do not
+        // run against a keyspace that grew with every earlier pass.
+        await DeleteKeysAsync(client, contexts, setupTimeout).ConfigureAwait(false);
+
         return new StressTestResult
         {
             Scenario = scenario.Name,
             ScenarioDescription = scenario.Description,
             Client = client.Name,
+            Protocol = client.Protocol,
             DurationSeconds = options.DurationSeconds,
             WarmupSeconds = options.WarmupSeconds,
             Concurrency = options.Concurrency,
             ValueSizeBytes = options.ValueSizeBytes,
             StartedAtUtc = startedAtUtc,
-            CompletedAtUtc = DateTime.UtcNow,
+            CompletedAtUtc = completedAtUtc,
             ElapsedSeconds = tracker.Elapsed.TotalSeconds,
             Operations = tracker.OperationCount,
             Errors = tracker.ErrorCount,
             ErrorSamples = tracker.GetErrorSamples(),
             OperationsPerSecondSamples = tracker.GetSamples(),
             Latency = latency.ToSnapshot(),
-            Gc = gcStats.Capture(),
+            Gc = gc,
             CpuTimeSeconds = tracker.CpuTimeSeconds,
             Stalled = stalled
         };
+    }
+
+    private static async Task DeleteKeysAsync(IStressClient client, WorkerContext[] contexts, TimeSpan timeout)
+    {
+        var keys = new List<string>((contexts.Length * 4) + 2)
+        {
+            contexts[0].SeededStringKey,
+            contexts[0].SeededHashKey
+        };
+
+        foreach (var context in contexts)
+        {
+            keys.Add(context.WorkerStringKey);
+            keys.Add(context.WorkerCounterKey);
+            keys.Add(context.WorkerHashKey);
+            keys.Add(context.WorkerListKey);
+        }
+
+        // Best effort: a pass that stalled or hit errors still reports its result, and the
+        // next pass uses its own key prefix either way.
+        try
+        {
+            await client.DeleteKeysAsync(keys).AsTask().WaitAsync(timeout).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"  [{client.Name}] could not delete the pass's keys: {ex.GetType().Name}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -228,8 +264,10 @@ internal static class StressTestRunner
         for (var i = 0; i < contexts.Length; i++)
         {
             var context = contexts[i];
+            var histogram = latency?.ForWorker(i);
+            var operations = tracker?.ForWorker(i);
             tasks[i] = Task.Run(
-                () => WorkerLoopAsync(scenario, client, context, latency, tracker, stopToken),
+                () => WorkerLoopAsync(scenario, client, context, histogram, operations, tracker, stopToken),
                 CancellationToken.None);
         }
 
@@ -240,7 +278,8 @@ internal static class StressTestRunner
         StressScenario scenario,
         IStressClient client,
         WorkerContext context,
-        LatencyTracker? latency,
+        LatencyHistogram? latency,
+        OperationCounter? operations,
         ThroughputTracker? tracker,
         CancellationToken stopToken)
     {
@@ -269,8 +308,8 @@ internal static class StressTestRunner
                 continue;
             }
 
-            tracker?.RecordOperation();
-            latency?.RecordTicks(Stopwatch.GetTimestamp() - start);
+            operations?.Increment();
+            latency?.Record(Stopwatch.GetTimestamp() - start);
         }
     }
 }

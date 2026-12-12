@@ -41,7 +41,25 @@ dotnet run -c Release -f net11.0 -- --scenario get --client respire --duration 2
 - Each pass has a 10-second warmup by default, so the full run takes about
   14 × 5 min 10 s.
 - `dotnet run -- --help` lists all options; an unknown option prints usage.
-- Results go to `./results`: one JSON file per pass plus `stress-report.md`.
+- Results go to `./results`: one JSON file per pass, `run-environment.json`, and
+  `stress-report.md`.
+
+## Fairness
+
+- Both clients connect with RESP3, and the report records each client's
+  negotiated protocol.
+- Both clients are called through identical `async` adapter methods, so each pays
+  the same per-call harness cost.
+- Latency histograms and operation counters are per worker and merged after the
+  pass, so the harness adds no shared atomic operations to the measured loop.
+- Before every pass the runner forces a full blocking garbage collection, and after
+  it the pass deletes its keys. The client that runs first alternates from one
+  scenario to the next.
+- The process uses Server GC.
+- The report's Environment section and `run-environment.json` record the CPU
+  model, core counts, GC mode, Redis version and image (from `REDIS_IMAGE` when
+  set), and the Respire and StackExchange.Redis versions.
+- Both clients still run in the same process, one pass after the other.
 
 ## Hedged-read tail latency
 

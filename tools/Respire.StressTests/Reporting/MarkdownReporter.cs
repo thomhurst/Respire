@@ -12,7 +12,7 @@ namespace Respire.StressTests.Reporting;
 /// </summary>
 internal static class MarkdownReporter
 {
-    public static string Build(IReadOnlyList<StressTestResult> results, StressTestOptions options)
+    public static string Build(IReadOnlyList<StressTestResult> results, StressTestOptions options, RunEnvironment environment)
     {
         var sb = new StringBuilder();
         sb.AppendLine("# Respire vs StackExchange.Redis — sustained stress");
@@ -27,11 +27,13 @@ internal static class MarkdownReporter
         AppendThroughputSummary(sb, results, scenarios);
         AppendDetails(sb, results);
         AppendFailures(sb, results);
+        AppendEnvironment(sb, results, environment);
 
         sb.AppendLine("## Notes");
         sb.AppendLine();
         sb.AppendLine("- Latency is per operation as issued by the workload; composite scenarios (hash, list) time the pair as one operation.");
-        sb.AppendLine("- Alloc/op and CPU µs/op include a harness overhead that is identical for both clients.");
+        sb.AppendLine("- Both clients are called through identical `async` adapter methods, and the latency and throughput counters are per worker, so Alloc/op and CPU µs/op include a harness overhead that is the same for both clients.");
+        sb.AppendLine("- Each pass runs after a full blocking garbage collection, deletes its keys afterwards, and the client that runs first alternates from one scenario to the next.");
         sb.AppendLine("- Drift compares the last-third average of per-second throughput samples against the first third; a sustained negative value indicates degradation over the run.");
 
         return sb.ToString();
@@ -106,6 +108,28 @@ internal static class MarkdownReporter
             {
                 sb.AppendLine($"  - `{sample}`");
             }
+        }
+
+        sb.AppendLine();
+    }
+
+    private static void AppendEnvironment(
+        StringBuilder sb, IReadOnlyList<StressTestResult> results, RunEnvironment environment)
+    {
+        sb.AppendLine("## Environment");
+        sb.AppendLine();
+        sb.AppendLine("| | |");
+        sb.AppendLine("|---|---|");
+        sb.AppendLine($"| CPU | {environment.CpuModel} |");
+        sb.AppendLine(Invariant($"| Cores | {environment.ProcessorCount} logical available to the client, {(environment.PhysicalCoreCount is { } cores ? cores.ToString(CultureInfo.InvariantCulture) : "unknown")} physical on the machine |"));
+        sb.AppendLine($"| GC | {(environment.ServerGc ? "Server" : "Workstation")} |");
+        sb.AppendLine($"| Redis | {environment.RedisVersion ?? "unknown"}{(environment.RedisImage is { } image ? $" (`{image}`)" : string.Empty)} |");
+        sb.AppendLine($"| Respire | {environment.RespireVersion} |");
+        sb.AppendLine($"| StackExchange.Redis | {environment.StackExchangeRedisVersion} |");
+
+        foreach (var client in results.GroupBy(r => r.Client))
+        {
+            sb.AppendLine($"| {client.Key} protocol | {string.Join(", ", client.Select(r => r.Protocol).Distinct())} |");
         }
 
         sb.AppendLine();
