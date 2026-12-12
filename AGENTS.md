@@ -40,69 +40,46 @@ Keep benchmark builds cheap:
 
 ## Running benchmarks
 
-Pull request benchmark workflows start only when someone adds their label. They have no path triggers, so ordinary PR pushes do not run them. Run a benchmark only when you change a hot path and want to check its performance. To start one, add the workflow's label to the pull request, for example `gh pr edit <number> --add-label run-transport-benchmarks`. The run measures the pull request as it is when you add the label. To measure a later push, remove the label and add it again. Choose the benchmark that covers the code you changed, and report the result in the PR description. Do not add `paths`, `push`, `opened` or `synchronize` triggers to a benchmark workflow. A new benchmark workflow gets its own `run-<name>-benchmarks` label and a `pull_request: types: [labeled]` trigger. Create the label with `gh label create` if it does not exist.
+Pull request benchmark workflows start only when someone adds their label. They have no path triggers, so ordinary PR pushes do not run them. Run a benchmark only when you change a hot path and want to check its performance. To start one, add the workflow's label to the pull request, for example `gh pr edit <number> --add-label run-transport-benchmarks`. The run measures the pull request as it is when you add the label. To measure a later push, remove the label and add it again. Choose the benchmark that covers the code you changed, and report the result in the PR description. Start with the performance gate (`run-performance-benchmarks`): it picks the benchmark classes whose source paths the pull request changed, from `benchmarks/performance-gate.json`, runs each class as its own `benchmark-compare.yml` job, and reports one `Performance gate` result. Its plan job's summary lists the selected classes and the files that selected each. Do not add `paths`, `push`, `opened` or `synchronize` triggers to a benchmark workflow. A new benchmark that compares one fixture against the merge base is a class in `benchmarks/performance-gate.json`, not a new workflow: give it the fixture, its `benchmark-compare.yml` inputs, and the source paths that should select it. A benchmark fixture that the gate does not run goes in the catalog's `unmeasured` list instead; `PerformanceGateTests` fails until every fixture is a class or listed there. Other files in the benchmark project are shared helpers and select every class. Add a separate workflow only for a check the gate cannot run. That workflow gets its own `run-<name>-benchmarks` label and a `pull_request: types: [labeled]` trigger. Create the label with `gh label create` if it does not exist.
 
 Benchmark concurrency groups must include `github.event.label.name` alongside their existing workflow, PR and optional head/matrix scope. Every label event starts each label-triggered workflow before its jobs evaluate their conditions; an unrelated label must not cancel an active comparison whose jobs were selected. Reapplying the same label still supersedes an older run within the same group. For workflows that also support manual dispatch, the empty label segment retains their existing branch/matrix cancellation scope.
 
 | Workflow | Label |
 | --- | --- |
-| `benchmark-aggregate-parsing.yml` | `run-aggregate-benchmarks` |
-| `benchmark-argument-formatting.yml` | `run-argument-formatting-benchmarks` |
 | `benchmark-byte-get.yml` | `run-byte-get-benchmarks` |
 | `benchmark-cache-aside.yml` | `run-cache-aside-benchmarks` |
-| `benchmark-cache-classification.yml` | `run-cache-classification-benchmarks` |
 | `benchmark-cache-contention.yml` | `run-cache-contention-benchmarks` |
 | `benchmark-cache-invalidation.yml` | `run-cache-invalidation-benchmarks` |
-| `benchmark-cache-writes.yml` | `run-cache-write-benchmarks` |
-| `benchmark-cache-read.yml` | `run-cache-read-benchmarks` |
-| `benchmark-cache-read-parity.yml` | `run-cache-read-parity-benchmarks` |
-| `benchmark-cache-publication.yml` | `run-cache-publication-benchmarks` |
-| `benchmark-cache-query.yml` | `run-cache-query-benchmarks` |
-| `benchmark-cache-query-hash.yml` | `run-cache-query-hash-benchmarks` |
 | `benchmark-client-cache.yml` | `run-client-cache-benchmarks` |
 | `benchmark-cluster-routing.yml` | `run-cluster-ready-benchmarks` |
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
-| `benchmark-command-conversion.yml` | `run-command-conversion-benchmarks` |
-| `benchmark-command-duration.yml` | `run-command-duration-benchmarks` |
 | `benchmark-command-retry-owners.yml` | `run-command-retry-owner-benchmarks`, `run-unit-retry-benchmarks` |
-| `benchmark-command-retry.yml` | `run-command-retry-benchmarks` |
-| `benchmark-command-retry-profile.yml` | `run-command-retry-profile-benchmarks` |
 | `benchmark-connection-contention.yml` | `run-connection-contention-benchmarks`, `run-connection-contention-improvement-benchmarks` |
-| `benchmark-connection-establishment.yml` | `run-connection-establishment-benchmarks` |
 | `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
 | `benchmark-fair-locks.yml` | `run-fair-lock-benchmarks` |
 | `benchmark-fenced-locks.yml` | `run-fenced-locks-benchmarks` |
 | `benchmark-hash-partial-reads.yml` | `run-hash-partial-reads-benchmarks` |
-| `benchmark-hedge-ownership.yml` | `run-hedge-ownership-benchmarks` |
-| `benchmark-idle-read-watchdog.yml` | `run-idle-read-watchdog-benchmarks` |
 | `benchmark-inflight.yml` | `run-inflight-benchmarks` |
-| `benchmark-import-health-hooks.yml` | `run-import-health-hook-benchmarks` |
 | `benchmark-job-metrics.yml` | `run-job-metrics-benchmarks` |
 | `benchmark-job-queue.yml` | `run-job-queue-benchmarks` |
-| `benchmark-key-prefix.yml` | `run-key-prefix-benchmarks` |
 | `benchmark-large-command-serialization.yml` | `run-large-command-serialization-benchmarks` |
 | `benchmark-local-initialization.yml` | `run-local-initialization-benchmarks` |
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
+| `benchmark-performance-gate.yml` | `run-performance-benchmarks` |
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
 | `benchmark-primitive-codec.yml` | `run-primitive-codec-benchmarks` |
 | `benchmark-pubsub.yml` | `run-pubsub-benchmarks` |
 | `benchmark-rate-limiters.yml` | `run-rate-limiters-benchmarks` |
-| `benchmark-redlock.yml` | `run-redlock-benchmarks` |
-| `benchmark-receive-compaction.yml` | `run-receive-compaction-benchmarks` |
 | `benchmark-resp-framing.yml` | `run-resp-framing-benchmarks` |
 | `benchmark-response-routing.yml` | `run-response-routing-benchmarks` |
-| `benchmark-response-pools.yml` | `run-response-pools-benchmarks` |
 | `benchmark-semaphores.yml` | `run-semaphores-benchmarks` |
 | `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks`, `run-sentinel-benchmarks` |
-| `benchmark-single-reply-completion.yml` | `run-single-reply-completion-benchmarks` |
 | `benchmark-standalone-replica.yml` | `run-standalone-replica-benchmarks` |
-| `benchmark-stream-add-hooks.yml` | `run-stream-add-hook-benchmarks` |
 | `benchmark-thread-pool.yml` | `run-thread-pool-benchmarks` |
 | `benchmark-transport.yml` | `run-transport-benchmarks` |
 | `benchmark-typed-serialization.yml` | `run-typed-serialization-benchmarks` |
 | `benchmark-unix-sockets.yml` | `run-unix-sockets-benchmarks` |
 | `benchmark-utf8-decoder.yml` | `run-utf8-decoder-benchmarks` |
-| `benchmark-utf8-suffix.yml` | `run-utf8-suffix-benchmarks` |
 | `benchmark-valkey-glide.yml` | `run-valkey-glide-benchmarks` |
 | `benchmark-value-codecs.yml` | `benchmark-value-codecs` |
 | `benchmark-vector.yml` | `run-vector-benchmarks` |

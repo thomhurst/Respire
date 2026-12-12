@@ -1,0 +1,453 @@
+{
+  "label": "run-performance-benchmarks",
+  "shared": [
+    ".github/workflows/benchmark-compare.yml",
+    ".github/workflows/benchmark-performance-gate.yml",
+    "benchmarks/performance-gate.json",
+    "scripts/workflows/PerformanceGate.py",
+    "benchmarks/Respire.Benchmarks/Program.cs",
+    "benchmarks/Respire.Benchmarks/Respire.Benchmarks.csproj",
+    "Directory.Build.*",
+    "Directory.Packages.props",
+    "global.json",
+    "src/Respire/Respire.csproj"
+  ],
+  "fallback": [
+    "src/Respire/*.cs",
+    "benchmarks/Respire.Benchmarks/*.cs"
+  ],
+  "unmeasured": [
+    "benchmarks/Respire.Benchmarks/BinarySerializerBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/CacheAsideBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ClientCacheContentionBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ClientCacheInvalidationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ClientCacheTrackingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ClusterReplicaRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/CommandInputBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/CommandRetryOwnerBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/CommandRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/CommandTimeoutCancellationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ConnectionContentionBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ConnectionSelectionBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/DedicatedPoolBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/DiagnosticsPipelineBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/FairLockBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/FencedLockBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/InflightRingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/JobMetricsBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/JobQueueBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/JsonWriteBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/LargeCommandSerializationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/LockFreeStackBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/LockFreeStackMultithreadedBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/MapperBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/PipelineBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/PrimitiveSerializationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/PubSubDeliveryBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/RespFramingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ResponseRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/SemaphoreBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/SentinelReadyRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/StandaloneReplicaRoutingBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/StringWriteBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ThreadPoolMonitoringBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/TransportAcceptanceBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/TypedSerializationBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/UnixSocketBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ValueCodecBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ValueCodecChecksumBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/VectorEncodingBenchmarks.cs"
+  ],
+  "classes": [
+    {
+      "name": "aggregate-parsing",
+      "fixture": "benchmarks/Respire.Benchmarks/AggregateParsingBenchmarks.cs",
+      "filter": "*AggregateParsingBenchmarks*",
+      "expected-case-count": 10,
+      "expected-methods": "Complete,Nested,ScalarBatch,Fragmented,FragmentedNested",
+      "zero-allocation-methods": "Complete,Nested,ScalarBatch,Fragmented,FragmentedNested",
+      "paths": [
+        "src/Respire/Protocol/*.cs",
+        "src/Respire/Internal/*ResponseReader.cs"
+      ]
+    },
+    {
+      "name": "aggregate-payload",
+      "fixture": "benchmarks/Respire.Benchmarks/AggregatePayloadBenchmarks.cs",
+      "filter": "*AggregatePayloadBenchmarks*",
+      "expected-case-count": 8,
+      "expected-methods": "MGet,HGetAll,MGetLargeValues,HGetAllLargeValues,RetainedMGet,RetainedHGetAll,SparseMixed,RetainedSparseMixed",
+      "paths": [
+        "src/Respire/Protocol/*.cs",
+        "src/Respire/Internal/*ResponseReader.cs",
+        "src/Respire/Commands/MGetCommand.cs",
+        "src/Respire/Facets/HashCommands.cs",
+        "src/Respire/Networking/*PendingResponseSource.cs",
+        "src/Respire/Networking/BoundedResponseArrayPool.cs"
+      ]
+    },
+    {
+      "name": "argument-formatting",
+      "fixture": "benchmarks/Respire.Benchmarks/ArgumentFormattingBenchmarks.cs",
+      "filter": "*ArgumentFormattingBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "Utf16Key,Utf8Key,Utf16Value,Utf8Value,SerializeValue,ValueEquals",
+      "zero-allocation-methods": "Utf16Key,Utf8Key,Utf16Value,Utf8Value,SerializeValue,ValueEquals",
+      "paths": [
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Protocol/RespWriter.cs"
+      ]
+    },
+    {
+      "name": "cache-classification",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheClassificationBenchmarks.cs",
+      "filter": "*ClientCacheClassificationBenchmarks*",
+      "expected-case-count": 10,
+      "expected-methods": "TypedSetConcurrent50Cache,TypedSetConcurrent50Coalescing,TypedSetConcurrent50CacheDisabled,RawSetConcurrent50Cache,RawSetConcurrent50CacheDisabled,MultiKeyMutationConcurrent50Cache,ClassifyTypedSet,ClassifyMultiKeyMutation,ClassifyRawCatalogSet,GetMissCache",
+      "zero-allocation-methods": "ClassifyTypedSet,ClassifyMultiKeyMutation,ClassifyRawCatalogSet",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClientCacheInvalidation.cs",
+        "src/Respire/RespireCacheMutation.cs",
+        "src/Respire/Commands/ClientCacheCommandMetadata.cs",
+        "src/Respire/Commands/MutationCommand.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-publication",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCachePublicationBenchmarks.cs",
+      "filter": "*ClientCachePublicationBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "ColdStringMiss,ColdMissAndFirstReuse,WarmStringHit",
+      "zero-allocation-methods": "WarmStringHit",
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-first-reuse,after-dispose",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClientCacheInvalidation.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-query-hash",
+      "fixture": "benchmarks/Respire.Benchmarks/HashPartialReadBenchmarks.cs",
+      "filter": "*HashPartialReadBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "ReadBatch",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClient.HashCache.cs",
+        "src/Respire/Facets/HashCommands.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-query",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheQueryBenchmarks.cs",
+      "filter": "*ClientCacheQueryBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "SetConcurrent50,SetConcurrent50CacheOff,UnrelatedQueriesWithWrites,UnrelatedQueriesWithoutCoalescing,AffectedQueriesWithWrites,QueryMissesWithoutWrites",
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClientCacheInvalidation.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-read",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheReadBenchmarks.cs",
+      "filter": "*ClientCacheReadBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "StringHit,ConcurrentStringHits,EvictAndReadMiss",
+      "zero-allocation-methods": "StringHit",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "cache-writes",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheWriteBenchmarks.cs",
+      "filter": "*ClientCacheWriteBenchmarks*",
+      "expected-case-count": 7,
+      "expected-methods": "SetConcurrent50Coalescing,SetConcurrent50WithoutCoalescing,SetConcurrent50CacheDisabled,SetConcurrent50SameKey,FailedSetConcurrent50,ReadWriteConcurrent50,CoalescedGetMissBurst",
+      "require-eventpipe-traces": true,
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/RespireClientCacheInvalidation.cs",
+        "src/Respire/RespireCacheMutation.cs",
+        "src/Respire/Commands/MutationCommand.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
+      "name": "command-conversion",
+      "fixture": "benchmarks/Respire.Benchmarks/CommandConversionBenchmarks.cs",
+      "filter": "*CommandConversionBenchmarks*",
+      "expected-case-count": 9,
+      "expected-methods": "SmallLength,LargeSetRange,SmallLengthPipeline,LargeSetRangePipeline,RawLength,RawLengthPipeline,InterpolatedOwnedLength,InterpolatedLeasedLength,InterpolatedFireAndForgetLength",
+      "paths": [
+        "src/Respire/Commands/*.cs",
+        "src/Respire/RawPayloadCommand*.cs",
+        "src/Respire/Internal/RawCommandDescriptorLookup.cs",
+        "src/Respire/Protocol/RespWriter.cs"
+      ]
+    },
+    {
+      "name": "command-duration",
+      "fixture": "benchmarks/Respire.Benchmarks/CommandDurationBenchmarks.cs",
+      "filter": "*CommandDurationBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "StringGetMiss,BytesGetMiss,StringLength",
+      "zero-allocation-methods": "StringGetMiss,BytesGetMiss,StringLength",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireMetrics*.cs",
+        "src/Respire/RespireClient.DispatchObservation.cs",
+        "src/Respire/Internal/RespireTelemetry*.cs",
+        "src/Respire/Internal/MetricOperationNames.cs"
+      ]
+    },
+    {
+      "name": "command-retry",
+      "fixture": "benchmarks/Respire.Benchmarks/CommandRetryBenchmarks.cs",
+      "filter": "*CommandRetryBenchmarks*",
+      "expected-case-count": 12,
+      "expected-methods": "TypedLength,CatalogLength,ScriptLength,GroupLength",
+      "redis-server": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-group-field": "policy",
+      "retained-memory-group-values": "Default,Disabled,Enabled",
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/RespireCommandRetryCategory.cs",
+        "src/Respire/RespireClient.CommandRetries.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/Internal/RetryCategorySet.cs",
+        "src/Respire/Internal/ImmediateRetryState.cs",
+        "src/Respire/Internal/RespireTelemetry.CommandRetries.cs"
+      ]
+    },
+    {
+      "name": "command-retry-profile",
+      "fixture": "benchmarks/Respire.Benchmarks/CommandRetryBenchmarks.cs",
+      "filter": "*CommandRetryScriptProfileBenchmarks.ScriptLength*",
+      "expected-case-count": 3,
+      "expected-methods": "ScriptLength",
+      "redis-server": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-group-field": "policy",
+      "retained-memory-group-values": "Default,Disabled,Enabled",
+      "require-eventpipe-traces": true,
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/RespireClient.CommandRetries.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/Internal/ScriptSubmission.cs"
+      ]
+    },
+    {
+      "name": "connection-establishment",
+      "fixture": "benchmarks/Respire.Benchmarks/ConnectionEstablishmentBenchmarks.cs",
+      "filter": "*ConnectionEstablishmentBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "ConnectAndDispose,HealthyPing",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/RespireConnection.Lifetime.cs",
+        "src/Respire/Networking/RespireConnection.Credentials.cs",
+        "src/Respire/Networking/ResolvedAddressConnector.cs",
+        "src/Respire/Networking/MultipathTcpSocket.cs",
+        "src/Respire/Commands/HandshakeCommands.cs",
+        "src/Respire/Internal/ConnectionFailures.cs",
+        "src/Respire/Internal/ConnectionTelemetry.cs"
+      ]
+    },
+    {
+      "name": "hedge-ownership",
+      "fixture": "benchmarks/Respire.Benchmarks/HedgeOwnershipBenchmarks.cs",
+      "filter": "*HedgeOwnershipBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "SingleLeg,OriginalWinner,HedgeWinner",
+      "zero-allocation-methods": "SingleLeg",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireClient.Hedge*.cs",
+        "src/Respire/RespireHedgedReadOptions.cs",
+        "src/Respire/Internal/*Hedge*.cs",
+        "src/Respire/Internal/DispatchResponseSource.cs"
+      ]
+    },
+    {
+      "name": "idle-read-watchdog-pipelines",
+      "fixture": "benchmarks/Respire.Benchmarks/IdleReadWatchdogBenchmarks.cs",
+      "filter": "*IdleReadWatchdogBenchmarks*GetPipeline*",
+      "expected-case-count": 4,
+      "expected-methods": "GetPipeline,ConcurrentGetPipelines",
+      "paths": [
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/RespireConnection.ReceiveDeadline.cs",
+        "src/Respire/Networking/RespireConnection.KeepAlive.cs",
+        "src/Respire/Networking/ReceiveBuffer.cs"
+      ]
+    },
+    {
+      "name": "idle-read-watchdog-values",
+      "fixture": "benchmarks/Respire.Benchmarks/IdleReadWatchdogBenchmarks.cs",
+      "filter": "*IdleReadWatchdogBenchmarks*Bytes*",
+      "expected-case-count": 4,
+      "expected-methods": "GetSmallBytes,GetLargeBytes",
+      "paths": [
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/RespireConnection.ReceiveDeadline.cs",
+        "src/Respire/Networking/RespireConnection.KeepAlive.cs",
+        "src/Respire/Networking/ReceiveBuffer.cs"
+      ]
+    },
+    {
+      "name": "import-health-hooks",
+      "fixture": "benchmarks/Respire.Benchmarks/ImportHealthHookBenchmarks.cs",
+      "filter": "*ImportHealthHookBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "ImportSet,BulkSetIfAbsent,HealthProbe,OpenAndDisposeSession",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireHashImportSession.cs",
+        "src/Respire/Facets/HashImportCommands.cs",
+        "src/Respire/IRespireHealthProbe.cs",
+        "src/Respire/RespireClient.Health.cs",
+        "src/Respire/RespireCommandHook.cs",
+        "src/Respire/RespireClient.CommandHooks.cs",
+        "src/Respire/Internal/CommandHookScope.cs"
+      ]
+    },
+    {
+      "name": "key-prefix",
+      "fixture": "benchmarks/Respire.Benchmarks/KeyPrefixBenchmarks.cs",
+      "filter": "*KeyPrefixBenchmarks*",
+      "expected-case-count": 11,
+      "expected-methods": "PlainStringGet,PrefixedStringGet,PlainBinaryGet,PrefixedBinaryGet,CreatePrefixView,CreatePlainBatch,CreatePrefixedBatch,ReadInitializedFacet,FixedTagLargeTextSlot,FixedTagLargeBinarySlot,SplitTagLargeTextSlot",
+      "zero-allocation-methods": "PlainStringGet,PrefixedStringGet,PlainBinaryGet,PrefixedBinaryGet,FixedTagLargeTextSlot,FixedTagLargeBinarySlot,SplitTagLargeTextSlot",
+      "paths": [
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/Internal/KeyPrefix.cs",
+        "src/Respire/Protocol/RespWriter.cs"
+      ]
+    },
+    {
+      "name": "receive-compaction",
+      "fixture": "benchmarks/Respire.Benchmarks/ReceiveCompactionBenchmarks.cs",
+      "filter": "*ReceiveCompactionBenchmarks*",
+      "expected-case-count": 3,
+      "expected-methods": "GetPipeline",
+      "paths": [
+        "src/Respire/Networking/ReceiveBuffer.cs",
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Protocol/RespParser.cs"
+      ]
+    },
+    {
+      "name": "redlock",
+      "fixture": "benchmarks/Respire.Benchmarks/RedlockCommandHookBenchmarks.cs",
+      "filter": "*RedlockCommandHookBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "AcquireRelease,AcquireRenewDispose",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Coordination/*Redlock*.cs",
+        "src/Respire/RespireCommandHook.cs",
+        "src/Respire/RespireClient.CommandHooks.cs",
+        "src/Respire/Internal/CommandHookScope.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "response-pools",
+      "fixture": "benchmarks/Respire.Benchmarks/ResponsePoolBenchmarks.cs",
+      "filter": "*ResponsePoolBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "GetPipeline,ConcurrentGetPipelines,GetSmallValue,GetLargeValue",
+      "retained-memory": true,
+      "paths": [
+        "src/Respire/Networking/*PendingResponseSource.cs",
+        "src/Respire/Networking/RespirePools.cs",
+        "src/Respire/Networking/BoundedResponseArrayPool.cs",
+        "src/Respire/Internal/PooledResponseSource.cs",
+        "src/Respire/Internal/PooledValueOwner.cs"
+      ]
+    },
+    {
+      "name": "single-reply-completion",
+      "fixture": "benchmarks/Respire.Benchmarks/SingleReplyCompletionBenchmarks.cs",
+      "filter": "*SingleReplyCompletionBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "CallerReleasesFirst,ReceiverReleasesFirst,MultiReply3CallerFirst,MultiReply3ReceiverFirst,MultiReply64CallerFirst,MultiReply64ReceiverFirst",
+      "zero-allocation-methods": "CallerReleasesFirst,ReceiverReleasesFirst,MultiReply3CallerFirst,MultiReply3ReceiverFirst,MultiReply64CallerFirst,MultiReply64ReceiverFirst",
+      "paths": [
+        "src/Respire/Networking/PendingResponseSource.cs",
+        "src/Respire/Networking/CompletionScheduler.cs"
+      ]
+    },
+    {
+      "name": "single-reply-socket",
+      "fixture": "benchmarks/Respire.Benchmarks/PinnedReceiveBenchmarks.cs",
+      "filter": "*PinnedReceiveBenchmarks*",
+      "expected-case-count": 5,
+      "expected-methods": "Ping,Get64,GetLarge64KiB,GetPipeline128,GetConcurrent50",
+      "paths": [
+        "src/Respire/Networking/*.cs",
+        "src/Respire/Protocol/RespParser.cs"
+      ]
+    },
+    {
+      "name": "stream-add-hooks",
+      "fixture": "benchmarks/Respire.Benchmarks/StreamAddHookBenchmarks.cs",
+      "filter": "*StreamAddHookBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "Append",
+      "job": "Short",
+      "paths": [
+        "src/Respire/Facets/StreamCommands.cs",
+        "src/Respire/RespireCommandHook.cs",
+        "src/Respire/RespireClient.CommandHooks.cs",
+        "src/Respire/Internal/CommandHookScope.cs"
+      ]
+    },
+    {
+      "name": "utf8-suffix",
+      "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
+      "filter": "*Utf8SuffixBenchmarks*",
+      "expected-case-count": 18,
+      "expected-methods": "Serialize,SerializePrefixed,Single,SinglePrefixed,Pipeline,PipelinePrefixed",
+      "zero-allocation-methods": "Serialize,SerializePrefixed",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    }
+  ]
+}
