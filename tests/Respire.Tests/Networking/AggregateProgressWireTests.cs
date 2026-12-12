@@ -20,7 +20,7 @@ public class AggregateProgressWireTests
     public async Task ConnectionTransfersCompletedChildrenBeforeReceiveBufferCompaction(string prefix, int metadataScalars)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var stream = new ControlledStream();
+        var stream = new ControlledReceiveStream();
         await using var connection = await RespireConnection.ConnectAsync("scripted", 6379,
             new RespireConnectionOptions
             {
