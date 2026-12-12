@@ -66,7 +66,8 @@ class InstallAptPackagesTests(unittest.TestCase):
                 f'echo "apt-get $*" >> "{log.as_posix()}"\n'
                 f'results="{temp.as_posix()}/$1-results"\n'
                 'status="$(head -n 1 "$results")"\n'
-                'sed -i 1d "$results"\n'
+                # Portable across GNU and BSD: BSD sed -i needs a suffix argument.
+                'tail -n +2 "$results" > "$results.next" && mv "$results.next" "$results"\n'
                 'if [ "$1" = install ] && [ "${status:-0}" = 0 ]; then\n'
                 + ''.join(f'  {line}\n' for line in provides)
                 + '  :\n'

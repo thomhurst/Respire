@@ -47,7 +47,6 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | Workflow | Label |
 | --- | --- |
 | `benchmark-aggregate-parsing.yml` | `run-aggregate-benchmarks` |
-| `benchmark-aggregate-recovery.yml` | `run-aggregate-recovery-benchmarks` |
 | `benchmark-argument-formatting.yml` | `run-argument-formatting-benchmarks` |
 | `benchmark-byte-get.yml` | `run-byte-get-benchmarks` |
 | `benchmark-cache-aside.yml` | `run-cache-aside-benchmarks` |
@@ -65,12 +64,10 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
 | `benchmark-command-conversion.yml` | `run-command-conversion-benchmarks` |
 | `benchmark-command-duration.yml` | `run-command-duration-benchmarks` |
-| `benchmark-command-retry-owners.yml` | `run-command-retry-owner-benchmarks`, `run-command-retry-default-benchmarks`, `run-command-retry-audit-benchmarks`, `run-unit-retry-benchmarks` |
+| `benchmark-command-retry-owners.yml` | `run-command-retry-owner-benchmarks`, `run-unit-retry-benchmarks` |
 | `benchmark-command-retry.yml` | `run-command-retry-benchmarks` |
-| `benchmark-command-retry-jit.yml` | `run-command-retry-jit-benchmarks` |
-| `benchmark-command-retry-synchronization.yml` | `run-command-retry-synchronization-benchmarks` |
 | `benchmark-command-retry-profile.yml` | `run-command-retry-profile-benchmarks` |
-| `benchmark-connection-contention.yml` | `run-connection-contention-benchmarks`, `run-connection-contention-improvement-benchmarks`, `run-connection-contention-original-benchmarks` |
+| `benchmark-connection-contention.yml` | `run-connection-contention-benchmarks`, `run-connection-contention-improvement-benchmarks` |
 | `benchmark-connection-establishment.yml` | `run-connection-establishment-benchmarks` |
 | `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
 | `benchmark-fair-locks.yml` | `run-fair-lock-benchmarks` |
@@ -83,7 +80,7 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-job-metrics.yml` | `run-job-metrics-benchmarks` |
 | `benchmark-job-queue.yml` | `run-job-queue-benchmarks` |
 | `benchmark-key-prefix.yml` | `run-key-prefix-benchmarks` |
-| `benchmark-large-command-serialization.yml` | `run-large-command-serialization-benchmarks`, `run-large-command-original-benchmarks` |
+| `benchmark-large-command-serialization.yml` | `run-large-command-serialization-benchmarks` |
 | `benchmark-local-initialization.yml` | `run-local-initialization-benchmarks` |
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
@@ -110,7 +107,9 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-value-codecs.yml` | `benchmark-value-codecs` |
 | `benchmark-vector.yml` | `run-vector-benchmarks` |
 
-`run-connection-contention-improvement-benchmarks` requires the candidate's timing confidence interval to sit below both control intervals for each of the two GET workloads. `run-connection-contention-original-benchmarks` applies the same gate using the pinned original control commit.
+`run-connection-contention-improvement-benchmarks` requires the candidate's timing confidence interval to sit below both control intervals for each of the two GET workloads.
+
+A comparison against a pinned historical `control-sha` measures that commit on net11.0, so the control must target net11.0. Commits from before the net11.0 retarget cannot be controls; `benchmark-compare.yml` fails early when a control does not target the benchmark framework.
 
 `run-job-metrics-benchmarks` compares terminal job completion with metrics enabled and disabled on the same pull request build. `run-job-queue-benchmarks` compares enqueue and durable completion between the base and candidate builds.
 

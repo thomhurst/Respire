@@ -60,3 +60,48 @@ class BenchmarkRevisionTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class BenchmarkControlFrameworkTests(unittest.TestCase):
+    FIXTURE = 'benchmarks/Respire.Benchmarks/ExampleBenchmarks.cs'
+
+    def run_source_step(self, project=None, props=None):
+        workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
+        document = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
+        step = next(step for step in document['jobs']['compare']['steps']
+                    if step.get('name') == 'Verify pinned sources and use an identical fixture')
+        base, head = 'b' * 40, 'a' * 40
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for source in ('baseline', 'candidate'):
+                (root / source / 'benchmarks/Respire.Benchmarks').mkdir(parents=True)
+            (root / 'candidate' / self.FIXTURE).write_text('// fixture\n')
+            if project is not None:
+                (root / 'baseline/benchmarks/Respire.Benchmarks/Respire.Benchmarks.csproj').write_text(project)
+            if props is not None:
+                (root / 'baseline/Directory.Build.props').write_text(props)
+            variables = dict(BASE_SHA=base, HEAD_SHA=head, FRAMEWORK='net11.0', BENCH_JOB='Medium',
+                             FIXTURE=self.FIXTURE)
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, variables), \
+                        patch('subprocess.check_output', side_effect=[base + '\n', head + '\n']):
+                    exec(compile(textwrap.dedent(step['run']), '<source-step>', 'exec'), {})
+                return (root / 'baseline' / self.FIXTURE).read_text()
+            finally:
+                os.chdir(previous)
+
+    def test_control_inheriting_the_framework_from_directory_props_builds(self):
+        fixture = self.run_source_step(project='<Project Sdk="Microsoft.NET.Sdk" />',
+                                       props='<PropertyGroup><TargetFrameworks>net10.0;net11.0</TargetFrameworks></PropertyGroup>')
+        self.assertEqual(fixture, '// fixture\n')
+
+    def test_control_without_the_framework_fails_before_restore(self):
+        with self.assertRaises(SystemExit):
+            self.run_source_step(project='<PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup>',
+                                 props='<PropertyGroup><TargetFrameworks>net10.0;net11.0</TargetFrameworks></PropertyGroup>')
+
+    def test_control_without_any_declared_framework_fails(self):
+        with self.assertRaises(SystemExit):
+            self.run_source_step(project='<Project Sdk="Microsoft.NET.Sdk" />')
