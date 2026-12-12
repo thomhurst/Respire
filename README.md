@@ -1,16 +1,18 @@
 # Respire
 
-**Redis for .NET, without the ceremony.** Plain C# types in, plain C# types out, and the hard
-parts of Redis (caching, locks, queues, rate limits) are one call each. 
+**Redis for .NET, minus the ceremony.**
 
-Works with Redis, Valkey, KeyDB, and other RESP-compatible servers, on .NET 10 and .NET 11.
+You put plain C# objects in, you get plain C# objects back. And the stuff that's usually a pain
+to build on Redis (caching, locks, queues, rate limits) is a single call.
+
+It talks to Redis, Valkey, KeyDB, and anything else that speaks RESP, on .NET 10 and .NET 11.
 
 [Documentation](https://respire.tomlonghurst.dev/) ·
 [Quick start](https://respire.tomlonghurst.dev/docs/quick-start) ·
 [Performance](https://respire.tomlonghurst.dev/docs/performance) ·
 [Coming from StackExchange.Redis?](https://respire.tomlonghurst.dev/docs/stackexchange-redis)
 
-## Quick start
+## Getting started
 
 ```bash
 dotnet add package Respire
@@ -24,31 +26,43 @@ await redis.SetAsync("user:1", new User("Ada", 36), expiry: TimeSpan.FromMinutes
 User? user = await redis.GetAsync<User>("user:1");
 ```
 
-That's the whole setup. No multiplexer to configure, no `RedisValue` to unwrap. Create one
-client at startup and share it. Concurrent calls are pipelined automatically, and the client
-reconnects on its own. In ASP.NET Core, use `services.AddRespire(connectionString)` from
-`Respire.DependencyInjection`.
+Yep, that's it. No multiplexer to configure, no `RedisValue` to unwrap.
 
-## Why Respire?
+A couple of tips:
 
-- **Real return types.** `string?`, `long`, `bool`, `TimeSpan`, or your own `T?`.
-- **Reads from memory.** With server-assisted client-side caching, a cached `GET` takes about
-  150 ns and allocates nothing. Redis tells Respire when to evict.
-- **Pipelined by default.** Concurrent calls share socket writes. No batching switch.
-- **Blocking commands that work.** `BLPOP` and blocking stream reads get their own connections,
-  so they never stall other calls.
+- Make **one client** when your app starts and share it everywhere. It pipelines concurrent calls
+  for you and reconnects by itself if the connection drops.
+- On ASP.NET Core? Grab `Respire.DependencyInjection` and call `services.AddRespire(connectionString)`.
+
+## Why you might like it
+
+- **You get real types back.** `string?`, `long`, `bool`, `TimeSpan`, or your own `T?`. No
+  wrapper types to unpack.
+- **Hot reads come straight from memory.** Turn on client-side caching and a cached `GET` takes
+  about 150 ns and allocates nothing. Redis itself tells Respire when something changed, so the
+  cache doesn't go stale.
+- **Pipelining just happens.** Calls made at the same time share socket writes. There's no
+  batching switch to remember.
+- **Blocking commands don't block everyone else.** `BLPOP` and blocking stream reads get their
+  own connections, so the rest of your app keeps moving.
 - **Batteries included.** Locks, rate limiters, semaphores, leader election, job queues, and
-  stream workers, with no extra libraries to glue on.
-- **Resilient.** Automatic reconnects, Cluster and Sentinel failover, safe retries, circuit
-  breakers, and timeout errors that tell you what was happening.
-- **Tests without Docker.** An in-memory server with a fake clock runs your real client code.
-- **Every command.** Typed facets per data type (`redis.Hashes`, `redis.Streams`, …), typed
-  JSON, Search, TimeSeries, and vector APIs, plus raw access to any command.
+  stream workers are all here. No extra libraries to glue together.
+- **It copes when things go wrong.** Automatic reconnects, Cluster and Sentinel failover, safe
+  retries, circuit breakers, and timeout errors that actually tell you what was going on.
+- **Tests without Docker.** There's an in-memory server with a fake clock that runs your real
+  client code.
+- **Every command is covered.** Typed APIs per data type (`redis.Hashes`, `redis.Streams`, …),
+  typed JSON, Search, TimeSeries, and vectors. And if you need something unusual, you can send any
+  raw command.
 
-## The hard parts, one call each
+## The tricky stuff, one call each
 
-**Cache-aside with stampede protection.** Memory hit, else Redis, else your factory. Concurrent
-misses share one factory call.
+Here's a quick tour of things that normally take a fair bit of code.
+
+### Caching that won't stampede your database
+
+Respire checks memory first, then Redis, and only then calls your loader. If lots of requests
+miss at the same time, they share a single loader call.
 
 ```csharp
 await using var redis = await RespireClient.ConnectAsync(new RespireOptions
@@ -62,7 +76,9 @@ User? user = await redis.GetOrSetAsync<User>("user:42", LoadUserAsync, TimeSpan.
 static ValueTask<User?> LoadUserAsync(CancellationToken cancellationToken) => new(new User("Ada", 36));
 ```
 
-**A distributed lock that renews itself.** Disposing the attempt releases the lock.
+### A distributed lock that keeps itself alive
+
+The lock renews itself while your work runs, and it's released when you dispose it.
 
 ```csharp
 await using var attempt = await redis.Locks.AcquireAsync(
@@ -74,8 +90,10 @@ if (attempt.Acquired)
 }
 ```
 
-**A rate limit shared by every server.** A standard .NET `RateLimiter`, so the ASP.NET Core
-middleware accepts it.
+### One rate limit across all your servers
+
+It's a standard .NET `RateLimiter`, so you can plug it straight into ASP.NET Core's rate
+limiting middleware.
 
 ```csharp
 using Respire.Coordination;
@@ -90,8 +108,10 @@ if (!lease.IsAcquired)
 }
 ```
 
-**Optimistic transactions with retries.** Read, decide, write. If another client changes the key
-first, Respire runs the callback again.
+### Transactions that retry for you
+
+Read a value, decide what to do, write the result. If someone else changes the key in the
+meantime, Respire simply runs your callback again.
 
 ```csharp
 await redis.RunTransactionWithReadsAsync(["stock:42"], async (reads, transaction, token) =>
@@ -102,7 +122,10 @@ await redis.RunTransactionWithReadsAsync(["stock:42"], async (reads, transaction
 });
 ```
 
-**A reliable queue.** Deduplicated sends, visibility timeouts, and redelivery when a worker dies.
+### A queue that doesn't lose messages
+
+Duplicate sends are ignored, and if a worker dies mid-job, the message comes back for someone
+else to pick up.
 
 ```csharp
 using System.Text;
@@ -118,7 +141,9 @@ foreach (var message in await queue.ReceiveAsync(visibilityTimeout: TimeSpan.Fro
 }
 ```
 
-**Pub/sub as `await foreach`.**
+### Pub/sub is just a loop
+
+Subscribe, then `await foreach` over the messages.
 
 ```csharp
 await using var orders = await redis.SubscribeAsync("orders");
@@ -129,7 +154,9 @@ await foreach (var message in orders)
 }
 ```
 
-**Many commands, one round trip.** Results are typed.
+### Lots of commands, one round trip
+
+Queue up a batch, send it once, and read back typed results.
 
 ```csharp
 await using var batch = redis.CreateBatch();
@@ -140,7 +167,9 @@ await batch.ExecuteAsync();
 Console.WriteLine($"{name.Result}: {visits.Result}");
 ```
 
-**Tests without Docker.** Expire a key by moving the clock, not by waiting.
+### Tests that don't need Docker (or patience)
+
+Want to check a key expires after 20 minutes? Move the fake clock forward instead of waiting.
 
 ```csharp
 using Respire.Testing;
@@ -154,9 +183,11 @@ clock.Advance(TimeSpan.FromMinutes(21));
 string? expired = await client.GetStringAsync("session"); // null
 ```
 
-## More in the box
+## What else is in there?
 
-| You need | With Respire |
+Quite a lot. Here are the highlights:
+
+| If you want… | With Respire |
 | --- | --- |
 | [ASP.NET Core registration](https://respire.tomlonghurst.dev/docs/integrations/dependency-injection) | `services.AddRespire(connectionString)` |
 | [`IDistributedCache` and `HybridCache`](https://respire.tomlonghurst.dev/docs/integrations/caching) | `services.AddRespireHybridCache(...)` |
@@ -170,9 +201,11 @@ string? expired = await client.GetStringAsync("session"); // null
 | [OpenTelemetry](https://respire.tomlonghurst.dev/docs/integrations/observability) | Traces and metrics built in |
 | [NativeAOT](https://respire.tomlonghurst.dev/docs/fundamentals/values-and-serialization#nativeaot-and-trimming) | Pass a source-generated `JsonSerializerContext` |
 
-## Packages
+## Which package do I need?
 
-| Package | Adds |
+Start with `Respire`. Add the others when you need what they bring.
+
+| Package | What you get |
 | --- | --- |
 | `Respire` | The client, locks, pub/sub, streams, batches, Cluster, and Sentinel |
 | `Respire.Coordination` | Rate limiters, semaphores, read-write locks, latches, leader election, and Redlock |
@@ -182,17 +215,19 @@ string? expired = await client.GetStringAsync("session"); // null
 | `Respire.Json`, `.Search`, `.TimeSeries`, `.Probabilistic` | Typed module APIs such as `redis.Json` |
 | `Respire.Testing`, `Respire.Testing.Containers` | An in-memory server, or Redis in a container |
 
-Plus SignalR, DataProtection, output caching, health checks, FusionCache, and more:
-see [choose packages](https://respire.tomlonghurst.dev/docs/packages).
+There are also packages for SignalR, DataProtection, output caching, health checks,
+FusionCache, and more. The [package guide](https://respire.tomlonghurst.dev/docs/packages) has
+the full list.
 
 ## Versioning
 
-**2.0.0** is Respire's first stable release. Breaking changes to supported APIs require a major release.
-See [versioning and compatibility](https://respire.tomlonghurst.dev/docs/versioning).
+**2.0.0** is the first stable release. From here on, breaking a supported API means a new major
+version. The details are in [versioning and compatibility](https://respire.tomlonghurst.dev/docs/versioning).
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
+Found a bug or have an idea? Issues and pull requests are very welcome. Have a look at
+[CONTRIBUTING.md](CONTRIBUTING.md) to get started.
 
 ## License
 
