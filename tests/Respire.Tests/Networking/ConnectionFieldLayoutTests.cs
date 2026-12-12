@@ -25,10 +25,13 @@ public class ConnectionFieldLayoutTests
         var sent = new[] { Offset(holder, "SentReplyCount"), Offset(holder, "DeadlineTimestamp") };
         var received = new[] { Offset(holder, "ReceivedReplyCount"), Offset(holder, "LastReadTimestamp") };
 
-        await Assert.That(received.Min() - sent.Min()).IsGreaterThanOrEqualTo(SeparationBytes);
+        // Measure from the end of the last sent-side field to the start of the first received-side field: the object
+        // is only 8-byte aligned, so any smaller gap can put both on one line for some placement.
+        await Assert.That(received.Min() - (sent.Max() + sizeof(long))).IsGreaterThanOrEqualTo(SeparationBytes);
         // The read-mostly coordination objects come first, so the previous heap object cannot reach the sent side.
         await Assert.That(sent.Min()).IsGreaterThanOrEqualTo(64);
-        await Assert.That(DeclaredSize(holder)).IsGreaterThan(received.Max() + sizeof(long));
+        // Padding after the received side keeps the next heap object off its line.
+        await Assert.That(DeclaredSize(holder) - (received.Max() + sizeof(long))).IsGreaterThanOrEqualTo(64);
     }
 
     [Test]

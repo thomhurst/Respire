@@ -155,9 +155,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     }
 
     // The flush loop writes the sent side for each batch, and the receive loop writes the
-    // received side for each reply. The two groups start 128 bytes apart, so they never share
-    // a line, even with 128-byte lines or adjacent-line prefetch.
-    [StructLayout(LayoutKind.Explicit, Size = 256)]
+    // received side for each reply. The last sent-side byte and the first received-side byte
+    // are 128 bytes apart, so the two sides never share a line wherever the object lands, even
+    // with 128-byte lines or adjacent-line prefetch.
+    [StructLayout(LayoutKind.Explicit, Size = 288)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
@@ -174,9 +175,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long DeadlineTimestamp;
         // Received side, written by the receive loop for each reply.
         // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
-        [FieldOffset(192)]
+        [FieldOffset(208)]
         internal long ReceivedReplyCount;
-        [FieldOffset(200)]
+        [FieldOffset(216)]
         internal long LastReadTimestamp = -1;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
