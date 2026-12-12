@@ -102,6 +102,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled >/dev/null 2>&1 || \
+            echo '::notice::Could not disable Transparent Huge Pages on this runner'
           cpuset_args=()
           if [ -n "${SERVER_CPUS:-}" ]; then
             cpuset_args=(--cpuset-cpus "$SERVER_CPUS")

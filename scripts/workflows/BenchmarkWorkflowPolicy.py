@@ -5,6 +5,9 @@
   emitted assemblies, are most of the compile time, and as a workflow environment variable the
   setting also reaches BenchmarkDotNet's build of its generated project. A mismatch between the
   first build and that one would make it recompile every referenced project.
+- Reject job service containers. A service container reaches the runner through Docker's port
+  proxy on every round trip, and its healthcheck runs during measurements. Start the server with
+  `docker run --network host` in a step instead.
 """
 
 import re
@@ -20,7 +23,7 @@ LABEL_EXPRESSION = re.compile(r"\$\{\{\s*github\.event\.label\.name\s*\}\}")
 def check_workflow(text):
     # BaseLoader preserves GitHub's `on` key instead of treating it as a YAML 1.1 boolean.
     workflow = yaml.load(text, Loader=yaml.BaseLoader)
-    return check_analyzers(workflow) + check_concurrency(workflow)
+    return check_analyzers(workflow) + check_concurrency(workflow) + check_services(workflow)
 
 
 def check_analyzers(workflow):
@@ -35,6 +38,14 @@ def check_analyzers(workflow):
     if not isinstance(env, dict) or str(env.get("RunAnalyzers", "")).lower() != "false":
         return ["env: workflows that build with .NET must set RunAnalyzers: 'false' at the top level"]
     return []
+
+
+def check_services(workflow):
+    jobs = workflow.get("jobs", {})
+    if not isinstance(jobs, dict):
+        return []
+    return [f"jobs.{name}.services: start benchmark servers with docker run --network host in a step"
+            for name, job in jobs.items() if isinstance(job, dict) and job.get("services")]
 
 
 def check_concurrency(workflow):

@@ -9,7 +9,7 @@ namespace Respire.Benchmarks;
 [MemoryDiagnoser]
 public class ThreadPoolMonitoringBenchmarks
 {
-    private readonly RedisContainer _redis = new RedisBuilder("redis:7.2-alpine").Build();
+    private readonly RedisContainer _redis = BenchmarkRedisServer.Build();
     private readonly RespireKey _key = "thread-pool-monitoring-benchmark";
     private RespireClient _client = null!;
     private readonly Process _process = Process.GetCurrentProcess();

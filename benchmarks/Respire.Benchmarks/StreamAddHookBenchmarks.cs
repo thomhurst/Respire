@@ -28,7 +28,7 @@ public class StreamAddHookBenchmarks
     [GlobalSetup]
     public async Task Setup()
     {
-        _server = new RedisBuilder(Route == "Fallback" ? "redis:7.4.2" : "redis:8.10").Build();
+        _server = BenchmarkRedisServer.Build(Route == "Fallback" ? BenchmarkRedisServer.Redis74Image : BenchmarkRedisServer.Image);
         await _server.StartAsync();
         _client = await RespireClient.ConnectAsync(new RespireOptions
         {

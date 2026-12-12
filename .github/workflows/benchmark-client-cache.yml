@@ -23,15 +23,6 @@ jobs:
     name: Compare cache tracking (informational)
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    services:
-      redis:
-        image: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
-        ports: ['6379:6379']
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 10
     env:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6379
@@ -54,6 +45,29 @@ jobs:
         if: steps.docker-mirror-checkout.outcome == 'failure'
         shell: bash
         run: echo '::warning::Could not load Docker mirror action; pulls go straight to Docker Hub'
+      # Host networking avoids docker-proxy on every round trip; persistence is off so no BGSAVE
+      # forks mid-measurement, and readiness is checked once instead of by a recurring healthcheck.
+      - name: Configure host and start pinned Redis
+        shell: bash
+        env:
+          REDIS_IMAGE: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
+        run: |
+          set -euo pipefail
+          sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled >/dev/null 2>&1 || \
+            echo '::notice::Could not disable Transparent Huge Pages on this runner'
+          docker run -d --name redis --network host --ulimit nofile=65536:65536 "$REDIS_IMAGE" \
+            redis-server --bind 127.0.0.1 --port 6379 --protected-mode no --save "" --appendonly no \
+            --dynamic-hz no --slowlog-log-slower-than -1 --maxclients 10000
+          for _ in $(seq 1 30); do
+            if docker exec redis redis-cli -p 6379 ping 2>/dev/null | grep -q PONG; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo '::error::Redis did not answer PING within 30 seconds'
+          docker logs redis
+          exit 1
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: |
@@ -217,3 +231,7 @@ jobs:
           path: |
             cache-results/
             cache-*.log
+      - name: Stop Redis
+        if: always()
+        shell: bash
+        run: docker rm -f redis || true

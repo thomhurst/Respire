@@ -11,7 +11,7 @@ namespace Respire.Benchmarks;
 public class DedicatedPoolBenchmarks
 {
     private const int LeasesPerWorker = 256;
-    private readonly RedisContainer _redis = new RedisBuilder("redis:7.2-alpine").Build();
+    private readonly RedisContainer _redis = BenchmarkRedisServer.Build();
     private DedicatedConnectionPool _pool = null!;
 
     [GlobalSetup]

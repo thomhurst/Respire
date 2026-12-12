@@ -28,7 +28,7 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
-  VALKEY_IMAGE: valkey/valkey:9.0
+  VALKEY_IMAGE: valkey/valkey:9.0@sha256:576f01afef3e5fa0110d73dfc24b33369a16c74c16d5f31846c71fc345355d9d
 
 permissions:
   contents: read
@@ -90,6 +90,8 @@ jobs:
         run: |
           set -euo pipefail
           sudo sysctl -w vm.overcommit_memory=1 net.core.somaxconn=4096 2>/dev/null || true
+          echo never | sudo tee /sys/kernel/mm/transparent_hugepage/enabled >/dev/null 2>&1 || \
+            echo '::notice::Could not disable Transparent Huge Pages on this runner'
           cpuset_args=()
           if [ -n "${SERVER_CPUS:-}" ]; then
             cpuset_args=(--cpuset-cpus "$SERVER_CPUS")

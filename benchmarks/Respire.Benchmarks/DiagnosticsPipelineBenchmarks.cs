@@ -8,7 +8,7 @@ namespace Respire.Benchmarks;
 public class DiagnosticsPipelineBenchmarks
 {
     private const int CommandCount = 32;
-    private readonly RedisContainer _redis = new RedisBuilder("redis:7.2-alpine").Build();
+    private readonly RedisContainer _redis = BenchmarkRedisServer.Build();
     private readonly RespirePending<long>[] _pending = new RespirePending<long>[CommandCount];
     private readonly RespireKey _key = "diagnostics-benchmark";
     private readonly Exception _retryError = new IOException("Recovered deferred failure.");
