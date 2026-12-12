@@ -35,7 +35,8 @@ namespace Respire.GlideComparisonBenchmarks;
 [CategoriesColumn]
 public class GlideCommonOperationsBenchmarks
 {
-    private const string ValkeyImage = "valkey/valkey:9.0";
+    private const string ValkeyImage =
+        "valkey/valkey:9.0@sha256:576f01afef3e5fa0110d73dfc24b33369a16c74c16d5f31846c71fc345355d9d";
     private const int ConcurrentOps = 50;
     private const int SteadyStateOps = 100;
     private const int PipelinedOps = 200;
@@ -117,7 +118,9 @@ public class GlideCommonOperationsBenchmarks
             return (host, ushort.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var p) ? p : (ushort)6379);
         }
 
+        // Persistence off, so no snapshot fork runs during a measurement.
         _container = new ContainerBuilder(ValkeyImage)
+            .WithCommand("valkey-server", "--save", "", "--appendonly", "no")
             .WithPortBinding(6379, true)
             .WithWaitStrategy(Wait.ForUnixContainer().UntilCommandIsCompleted("valkey-cli", "ping"))
             .Build();

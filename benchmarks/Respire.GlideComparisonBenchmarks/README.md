@@ -45,8 +45,9 @@ versions, and `rig.txt` with the commit, runner, CPU and server identity.
 
 ## Run locally
 
-Without `REDIS_HOST`, setup starts a throwaway `valkey/valkey:9.0` container
-with Testcontainers, so Docker must be running:
+Without `REDIS_HOST`, setup uses Testcontainers to start a throwaway Valkey 9.0
+container from a pinned image digest, with persistence disabled, so Docker must
+be running:
 
 ```sh
 dotnet run -c Release -f net11.0 --project benchmarks/Respire.GlideComparisonBenchmarks -- --filter '*' --job short
