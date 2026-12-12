@@ -19,7 +19,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
                     group_field='', group_values=(), collapse_methods=False, allocation=None):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         section = workflow.read_text().split('      - name: Require complete results and summarize both controls\n')[1]
-        script = section.split('        run: |\n')[1].split('      - uses:')[0]
+        script = section.split('        run: |\n')[1].split('\n      - ')[0]
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'summary.py').write_text(textwrap.dedent(script))

@@ -581,6 +581,15 @@ jobs:
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as stream:
               stream.write(summary)
           assert not failures, '; '.join(failures)
+      - name: Collect Redis logs
+        if: always()
+        shell: bash
+        run: |
+          for container in redis benchmark-topology; do
+            if docker container inspect "$container" >/dev/null 2>&1; then
+              docker logs "$container" > "redis-$container.log" 2>&1 || true
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
