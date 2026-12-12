@@ -40,7 +40,9 @@ if (Environment.GetEnvironmentVariable("RESPIRE_SELECTION_CONTROLS") == "1")
 {
     // Fix the engine shape: first-invocation JIT/logging time must not choose a
     // different unroll factor or silently disable overhead in a diagnostic control.
-    var reference = Job.ShortRun.WithLaunchCount(2).WithUnrollFactor(16);
+    // BenchmarkDotNet 0.16 no longer evaluates overhead by default, so the reference
+    // enables it explicitly; only the no-subtraction control turns it off.
+    var reference = Job.ShortRun.WithLaunchCount(2).WithUnrollFactor(16).WithEvaluateOverhead(true);
     var affinity = long.Parse(Environment.GetEnvironmentVariable("RESPIRE_SELECTION_AFFINITY")
         ?? throw new ArgumentException("Selection controls require an allowed CPU affinity mask."),
         System.Globalization.CultureInfo.InvariantCulture);
@@ -48,6 +50,13 @@ if (Environment.GetEnvironmentVariable("RESPIRE_SELECTION_CONTROLS") == "1")
         .AddJob(reference.WithId("selection-tiering-off").WithEnvironmentVariable("DOTNET_TieredCompilation", "0"))
         .AddJob(reference.WithId("selection-pinned").WithAffinity(new IntPtr(affinity)))
         .AddJob(reference.WithId("selection-no-subtraction").WithEvaluateOverhead(false));
+}
+
+// BenchmarkDotNet 0.16 no longer evaluates overhead by default. Workflows whose reports
+// and evidence gates assume overhead-adjusted samples opt back in for their public jobs.
+if (Environment.GetEnvironmentVariable("RESPIRE_BENCH_EVALUATE_OVERHEAD") == "1")
+{
+    config = config.AddJob(Job.Default.WithEvaluateOverhead(true).AsMutator());
 }
 
 // Opt-in evidence runs keep every public benchmark body and its setup unchanged.
