@@ -37,7 +37,7 @@ internal sealed partial class RespireConnection
             }
 
             var mark = _activeBuffer.Count;
-            startedBatch = mark == 0 && _inflight.Count == 0;
+            startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
             int offset;
             int frameLength;
 
@@ -71,16 +71,16 @@ internal sealed partial class RespireConnection
 
             for (var index = 0; index < discardRepliesBefore; index++)
             {
-                _inflight.TryEnqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, start);
+                _inflight.Enqueue(retainRepliesBefore ? source : InflightRing.DiscardSentinel, start);
             }
 
             if (discardedOperation is not null)
             {
-                _inflight.TryEnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
+                _inflight.EnqueueDiscard(discardedOperation, _producerProgress.EnqueuedBytes, discardedErrorAttempts);
             }
             else
             {
-                _inflight.TryEnqueue(source, _producerProgress.EnqueuedBytes);
+                _inflight.Enqueue(source, _producerProgress.EnqueuedBytes);
             }
 
             if (trackWrite)

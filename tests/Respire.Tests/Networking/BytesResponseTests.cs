@@ -220,11 +220,20 @@ public class BytesResponseTests
     // ring's only consumer, as the receive loop would be.
     private static bool TryCompleteBulkDirect(
         RespireConnection connection, ReadOnlySpan<byte> buffer, int headerEnd, long length, out int frameEnd)
-        => TryCompleteBulkDirect(connection, buffer, RespireDataType.BulkString, length, headerEnd, out frameEnd);
+    {
+        // The receive loop peeks the head once and hands it to the direct path; mirror that.
+        if (!Inflight(connection).TryPeekHead(out var head))
+        {
+            frameEnd = 0;
+            return false;
+        }
+
+        return TryCompleteBulkDirect(connection, buffer, head, length, headerEnd, out frameEnd);
+    }
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "TryCompleteBulkDirect")]
     private static extern bool TryCompleteBulkDirect(
-        RespireConnection connection, ReadOnlySpan<byte> buffer, RespireDataType type, long payloadLength, int headerEnd, out int frameEnd);
+        RespireConnection connection, ReadOnlySpan<byte> buffer, PendingResponse head, long payloadLength, int headerEnd, out int frameEnd);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_completions")]
     private static extern ref CompletionScheduler Completions(RespireConnection connection);

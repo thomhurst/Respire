@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -30,18 +31,20 @@ internal sealed class InflightRing
     internal int CapacitySnapshotHeadReadsForTests;
 #endif
 
-    // The regions need not start on a cache-line boundary: 128 bytes between the
-    // producer and consumer counters prevents sharing on 64/128-byte cache lines.
-    [StructLayout(LayoutKind.Explicit, Size = 272)]
+    // The regions need not start on a cache-line boundary: 128 bytes before the producer
+    // counters keeps the read-mostly slot, metadata and mask fields off the line every
+    // enqueue writes, 128 bytes between the producer and consumer counters prevents sharing
+    // on 64/128-byte cache lines, and 128 trailing bytes isolate the consumer counters.
+    [StructLayout(LayoutKind.Explicit, Size = 416)]
     private struct Positions
     {
-        [FieldOffset(0)]
+        [FieldOffset(128)]
         internal long Tail;
-        [FieldOffset(8)]
+        [FieldOffset(136)]
         internal long CachedHead;
-        [FieldOffset(144)]
+        [FieldOffset(272)]
         internal long Head;
-        [FieldOffset(152)]
+        [FieldOffset(280)]
         internal long CompletedWriteEnd;
     }
 
@@ -82,27 +85,44 @@ internal sealed class InflightRing
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryEnqueue(PendingResponse source, long writeEnd = 0)
     {
-        var tail = _positions.Tail;
-
         if (!HasCapacity(1))
         {
             return false;
         }
 
-        PublishSlot(tail, source, writeEnd);
+        PublishSlot(_positions.Tail, source, writeEnd);
         return true;
+    }
+
+    /// <summary>
+    /// Producer only, under the write gate, after <see cref="HasCapacity"/> admitted this slot
+    /// in the same gate hold. The consumer can only free slots in between.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Enqueue(PendingResponse source, long writeEnd)
+    {
+        Debug.Assert(HasCapacity(1), "Enqueue requires capacity admitted under the write gate.");
+        PublishSlot(_positions.Tail, source, writeEnd);
     }
 
     // Generation bookkeeping, publication metrics, and retried submissions retain metadata
     // in a lazily allocated, bounded array. Other rings allocate none; the slot layout is unchanged.
     internal bool TryEnqueueDiscard(string? operation, long writeEnd, int retryAttempts = 0)
     {
-        var tail = _positions.Tail;
-
         if (!HasCapacity(1))
         {
             return false;
         }
+
+        EnqueueDiscard(operation, writeEnd, retryAttempts);
+        return true;
+    }
+
+    /// <summary>Producer only, under the write gate, after <see cref="HasCapacity"/> admitted this slot.</summary>
+    internal void EnqueueDiscard(string? operation, long writeEnd, int retryAttempts = 0)
+    {
+        Debug.Assert(HasCapacity(1), "EnqueueDiscard requires capacity admitted under the write gate.");
+        var tail = _positions.Tail;
 
         if (operation is not null || retryAttempts != 0)
         {
@@ -110,10 +130,9 @@ internal sealed class InflightRing
         }
 
         PublishSlot(tail, DiscardSentinel, writeEnd);
-        return true;
     }
 
-    // Both callers admit capacity under the write gate before publishing. The consumer
+    // Every caller admits capacity under the write gate before publishing. The consumer
     // can only free slots in between; no other producer can consume the admitted slot.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void PublishSlot(long tail, PendingResponse source, long writeEnd)
@@ -142,6 +161,26 @@ internal sealed class InflightRing
         return _slots.Length - (tail - head) >= count;
     }
 
+    /// <summary>
+    /// Producer only, under the write gate. Equivalent to <c>Count == 0</c>, but an unchanged
+    /// tail that the cached head already reached proves emptiness without reading the
+    /// consumer's cache line; otherwise the head read refreshes the cache.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool IsEmptyForProducer()
+    {
+        var tail = _positions.Tail;
+
+        if (tail == _positions.CachedHead)
+        {
+            return true;
+        }
+
+        var head = Volatile.Read(ref _positions.Head);
+        Volatile.Write(ref _positions.CachedHead, head);
+        return tail == head;
+    }
+
     /// <summary>Racy producer hint only. Admission must still call HasCapacity under the write gate.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal bool HasCapacitySnapshot(int count)
@@ -166,10 +205,31 @@ internal sealed class InflightRing
     internal bool TryDequeue(out PendingResponse source, out string? discardedOperation)
         => TryDequeue(out source, out discardedOperation, out _);
 
-    /// <summary>Consumer only. Returns the head source without consuming it, so the receive
-    /// loop can choose a specialized completion path before dequeuing.</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    /// <summary>
+    /// Returns the head source without consuming it. Never writes ring state, so tests and
+    /// diagnostics may call it while the receive loop runs; the receive loop itself uses
+    /// <see cref="TryPeekHead"/>.
+    /// </summary>
     public bool TryPeek(out PendingResponse source)
+    {
+        var head = Volatile.Read(ref _positions.Head);
+
+        if (Volatile.Read(ref _positions.Tail) == head)
+        {
+            source = null!;
+            return false;
+        }
+
+        source = _slots[head & _mask].Source!;
+        return true;
+    }
+
+    /// <summary>
+    /// Consumer only. Returns the head source without consuming it, so the receive loop can
+    /// choose a specialized completion path before <see cref="DequeuePeeked"/>.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal bool TryPeekHead(out PendingResponse source)
     {
         var head = _positions.Head;
 
@@ -293,8 +353,28 @@ internal sealed class InflightRing
             return false;
         }
 
+        source = DequeueHead(head);
+        return true;
+    }
+
+    /// <summary>
+    /// Consumer only. Consumes <paramref name="peeked"/>, the head that <see cref="TryPeekHead"/>
+    /// just returned. Debug builds check that the head has not changed since the peek.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void DequeuePeeked(PendingResponse peeked)
+    {
+        var head = _positions.Head;
+        Debug.Assert(Volatile.Read(ref _positions.Tail) != head, "DequeuePeeked requires a head returned by TryPeekHead.");
+        Debug.Assert(ReferenceEquals(_slots[head & _mask].Source, peeked), "DequeuePeeked must consume the head that TryPeekHead returned.");
+        DequeueHead(head);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private PendingResponse DequeueHead(long head)
+    {
         ref var slot = ref _slots[head & _mask];
-        source = slot.Source!;
+        var source = slot.Source!;
         // Callers that ignore metadata still release its references before slot reuse.
         // Avoid reading the record and constructing unused outputs on this common path.
         if (_discardedReplies is { } replies)
@@ -305,7 +385,7 @@ internal sealed class InflightRing
         Volatile.Write(ref _positions.CompletedWriteEnd, slot.WriteEnd);
         slot.Source = null;
         Volatile.Write(ref _positions.Head, head + 1);
-        return true;
+        return source;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
