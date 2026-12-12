@@ -16,7 +16,7 @@ on:
         required: true
         type: string
       control-sha:
-        description: Optional full historical control SHA; otherwise use the merge's first parent
+        description: Optional full historical control SHA, which must target the benchmark framework; otherwise use the merge's first parent
         default: ''
         type: string
       fixture:
@@ -263,6 +263,18 @@ jobs:
               assert re.fullmatch(r'[0-9a-f]{40}', expected), 'A pinned full SHA is required'
               actual = subprocess.check_output(['git', '-C', source, 'rev-parse', 'HEAD'], text=True).strip()
               assert actual == expected, f'Wrong source: {source}'
+          # A control that predates the framework cannot build it; fail before restore with the cause.
+          framework = os.environ['FRAMEWORK']
+          for path in (Path('baseline/benchmarks/Respire.Benchmarks/Respire.Benchmarks.csproj'),
+                       Path('baseline/Directory.Build.props')):
+              declared = re.search(r'<TargetFrameworks?>([^<]*)</TargetFrameworks?>', path.read_text()) if path.exists() else None
+              if declared:
+                  break
+          if not declared or framework not in declared.group(1).split(';'):
+              found = declared.group(1) if declared else 'none'
+              print(f'::error::Control {os.environ["BASE_SHA"]} targets {found}, not {framework}. '
+                    f'Pin a control that targets {framework}, or remove the historical comparison.')
+              raise SystemExit(1)
           assert os.environ['BENCH_JOB'] in ('Short', 'Default', 'Medium')
           fixture = PurePosixPath(os.environ['FIXTURE'])
           assert not fixture.is_absolute() and '..' not in fixture.parts and fixture.suffix == '.cs'

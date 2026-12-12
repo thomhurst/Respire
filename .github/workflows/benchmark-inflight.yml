@@ -26,13 +26,15 @@ jobs:
       fail-fast: false
       matrix:
         error-metrics: [disabled, enabled]
-        # Keep all three controls for each suite on one runner, within the same timeout.
+        # Keep all three controls for each suite on one runner, within its timeout.
         suite: [ring, pipeline]
     env:
       RESPIRE_BENCH_ERRORS: ${{ matrix.error-metrics }}
       RESPIRE_BENCH_SUITE: ${{ matrix.suite }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Each pipeline control measures six cases for about 5.5 minutes, so validation and three
+    # controls take about 19 minutes; the ring suite finishes in about 13.
+    timeout-minutes: ${{ matrix.suite == 'pipeline' && 30 || 20 }}
     steps:
       # Load infrastructure from the workflow revision, independently of benchmark source revisions.
       - name: Checkout Docker mirror action
