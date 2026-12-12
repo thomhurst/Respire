@@ -158,11 +158,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     // The reply counters share one line on purpose: the receive loop reads SentReplyCount after
     // every reply and the flush loop reads ReceivedReplyCount for every batch, so splitting them
-    // makes each loop miss on two lines instead of one. The holder's start is only 8-byte
-    // aligned, so 64 bytes separate the counters from the end of the read-mostly coordination
-    // objects, and 64 bytes of padding keep them off the next heap object. The padding assumes
-    // 64-byte cache lines.
-    [StructLayout(LayoutKind.Explicit, Size = 192)]
+    // makes each loop miss on two lines instead of one. LastReadTimestamp and
+    // UnpublishedReplyCount are written only by the receive loop, on every read and every reply,
+    // so they sit on their own line: on the counters' line, each flush batch's write would make
+    // the receive loop's next reply miss. The holder's start is only 8-byte aligned, so 64 bytes
+    // separate the counters from the read-mostly coordination objects and from the receive-only
+    // fields, and 64 bytes of padding keep the receive-only fields off the next heap object. The
+    // padding assumes 64-byte cache lines.
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
@@ -177,15 +180,16 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal long SentReplyCount;
         [FieldOffset(96)]
         internal long DeadlineTimestamp;
-        // Written by the receive loop for each reply.
+        // Published by the receive loop once per drain.
         // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
         [FieldOffset(104)]
         internal long ReceivedReplyCount;
-        [FieldOffset(112)]
+        // Written by the receive loop for each read; the idle-read watchdog reads it.
+        [FieldOffset(176)]
         internal long LastReadTimestamp = -1;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
-        [FieldOffset(120)]
+        [FieldOffset(184)]
         internal int UnpublishedReplyCount;
     }
 

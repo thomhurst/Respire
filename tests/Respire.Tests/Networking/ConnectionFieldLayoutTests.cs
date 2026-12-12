@@ -20,12 +20,15 @@ public class ConnectionFieldLayoutTests
     public async Task ReceiveProgressKeepsReplyCountersTogetherAndPadded()
     {
         var holder = Holder("ReceiveProgress");
-        var counters = Fields(holder, "SentReplyCount", "DeadlineTimestamp", "ReceivedReplyCount", "LastReadTimestamp", "UnpublishedReplyCount");
+        var counters = Fields(holder, "SentReplyCount", "DeadlineTimestamp", "ReceivedReplyCount");
+        var receiveOnly = Fields(holder, "LastReadTimestamp", "UnpublishedReplyCount");
 
         // Each loop reads the other's counter on every batch or reply, so the counters share one 64-byte span rather
         // than paying a second coherence miss per operation.
         await Assert.That(counters.Max(field => field.End) - counters.Min(field => field.Offset)).IsLessThanOrEqualTo(64);
-        await AssertIsolated(holder, counters);
+        // The receive loop writes LastReadTimestamp and UnpublishedReplyCount on every read and reply, so the flush
+        // loop's counter writes must not share their line.
+        await AssertIsolated(holder, counters, receiveOnly);
     }
 
     [Test]
@@ -90,19 +93,26 @@ public class ConnectionFieldLayoutTests
     }
 
     // The holder's start is only 8-byte aligned, so a 64-byte gap is the only way to keep two fields off one line.
-    private static async Task AssertIsolated(Type holder, LayoutField[] written)
+    private static async Task AssertIsolated(Type holder, params LayoutField[][] groups)
     {
+        var written = groups.SelectMany(group => group).ToArray();
         var first = written.Min(field => field.Offset);
         var shared = AllFields(holder).Where(field => !written.Contains(field)).ToArray();
 
         await Assert.That(shared.Where(field => field.Offset > first)).IsEmpty();
 
-        var sharedEnd = shared.Length == 0 ? 0 : shared.Max(field => field.End);
-
         // 64 bytes from the read-mostly fields, or from the previous heap object when the holder has none.
-        await Assert.That(first - sharedEnd).IsGreaterThanOrEqualTo(64);
+        var previousEnd = shared.Length == 0 ? 0 : shared.Max(field => field.End);
+
+        // Each group is written by a different loop, so 64 bytes also separate it from the group before it.
+        foreach (var group in groups.OrderBy(group => group.Min(field => field.Offset)))
+        {
+            await Assert.That(group.Min(field => field.Offset) - previousEnd).IsGreaterThanOrEqualTo(64);
+            previousEnd = group.Max(field => field.End);
+        }
+
         // Padding after the written fields keeps the next heap object off their line.
-        await Assert.That(DeclaredSize(holder) - written.Max(field => field.End)).IsGreaterThanOrEqualTo(64);
+        await Assert.That(DeclaredSize(holder) - previousEnd).IsGreaterThanOrEqualTo(64);
     }
 
     private static LayoutField[] Fields(Type holder, params string[] names) =>
