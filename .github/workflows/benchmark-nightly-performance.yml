@@ -1,0 +1,109 @@
+name: Nightly performance gate
+
+# Measures the current main head against the head of the last successful nightly run, with the
+# benchmark classes that the pull request performance gate selects for the changed paths. This
+# covers pull requests merged without the run-performance-benchmarks label.
+# scripts/workflows/NightlyPerformanceGate.py chooses the two heads and plans the matrix.
+on:
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+    inputs:
+      control-sha:
+        description: Optional full control SHA on main; otherwise the head of the last successful nightly run
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    name: Select main heads and benchmark classes
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      control: ${{ steps.plan.outputs.control }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: List successful nightly runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: >-
+          gh api "repos/$REPOSITORY/actions/workflows/benchmark-nightly-performance.yml/runs?branch=main&status=success&per_page=50"
+          > nightly-runs.json
+      - name: Plan the comparison matrix
+        id: plan
+        env:
+          RUN_ID: ${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          CONTROL_SHA: ${{ inputs.control-sha }}
+        run: >-
+          python3 scripts/workflows/NightlyPerformanceGate.py
+          --runs nightly-runs.json --run-id "$RUN_ID" --head "$HEAD_SHA" --control "$CONTROL_SHA"
+
+  compare:
+    name: ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    uses: ./.github/workflows/benchmark-compare.yml
+    with:
+      event-base-sha: ${{ needs.plan.outputs.control }}
+      candidate-sha: ${{ needs.plan.outputs.candidate }}
+      expected-head-sha: ${{ needs.plan.outputs.candidate }}
+      control-sha: ${{ needs.plan.outputs.control }}
+      plain-candidate: true
+      fixture: ${{ matrix.fixture }}
+      filter: ${{ matrix.filter }}
+      expected-case-count: ${{ matrix.expected_case_count }}
+      expected-methods: ${{ matrix.expected_methods }}
+      zero-allocation-methods: ${{ matrix.zero_allocation_methods }}
+      redis-server: ${{ matrix.redis_server }}
+      retained-memory: ${{ matrix.retained_memory }}
+      retained-memory-stages: ${{ matrix.retained_memory_stages }}
+      retained-memory-group-field: ${{ matrix.retained_memory_group_field }}
+      retained-memory-group-values: ${{ matrix.retained_memory_group_values }}
+      require-eventpipe-traces: ${{ matrix.require_eventpipe_traces }}
+      job: ${{ matrix.job }}
+      artifact-prefix: ${{ matrix.artifact_prefix }}
+
+  verdict:
+    name: Nightly performance gate
+    needs: [plan, compare]
+    if: always() && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/workflows/PerformanceGate.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Combine the class results
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          COMPARE_RESULT: ${{ needs.compare.result }}
+          CLASS_COUNT: ${{ needs.plan.outputs.count }}
+        run: >-
+          python3 scripts/workflows/PerformanceGate.py verdict
+          --plan-result "$PLAN_RESULT" --compare-result "$COMPARE_RESULT" --count "$CLASS_COUNT"

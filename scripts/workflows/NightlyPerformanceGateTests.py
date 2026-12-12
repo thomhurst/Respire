@@ -1,0 +1,229 @@
+import json
+import os
+import re
+import subprocess
+import textwrap
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import mock
+
+import yaml
+
+import NightlyPerformanceGate
+from NightlyPerformanceGate import previous_head, select_revisions
+from PerformanceGate import ROOT, load_catalog, matrix
+
+
+WORKFLOW = ROOT / ".github/workflows/benchmark-nightly-performance.yml"
+PR_WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
+COMPARE = ROOT / ".github/workflows/benchmark-compare.yml"
+HEAD, PREVIOUS, OLDER = "a" * 40, "b" * 40, "c" * 40
+
+
+def run(identifier, head_sha, created_at, conclusion="success", event="schedule", branch="main"):
+    return {"id": identifier, "head_sha": head_sha, "created_at": created_at, "conclusion": conclusion,
+            "event": event, "head_branch": branch, "run_number": identifier}
+
+
+class RevisionSelectionTests(unittest.TestCase):
+    def test_newest_successful_run_is_the_control(self):
+        runs = [run(1, OLDER, "2026-12-10T01:30:00Z"), run(2, PREVIOUS, "2026-12-11T01:30:00Z")]
+        self.assertEqual(select_revisions(runs, 3, HEAD)[0], PREVIOUS)
+
+    def test_order_of_the_api_response_does_not_matter(self):
+        runs = [run(2, PREVIOUS, "2026-12-11T01:30:00Z"), run(1, OLDER, "2026-12-10T01:30:00Z")]
+        self.assertEqual(previous_head(runs, 3), PREVIOUS)
+
+    def test_failed_cancelled_and_current_runs_are_ignored(self):
+        runs = [run(1, OLDER, "2026-12-09T01:30:00Z"),
+                run(2, PREVIOUS, "2026-12-10T01:30:00Z", conclusion="failure"),
+                run(3, PREVIOUS, "2026-12-11T01:30:00Z", conclusion="cancelled"),
+                run(4, HEAD, "2026-12-12T01:30:00Z")]
+        self.assertEqual(select_revisions(runs, 4, HEAD)[0], OLDER)
+
+    def test_runs_from_other_branches_or_events_are_ignored(self):
+        runs = [run(1, OLDER, "2026-12-09T01:30:00Z"),
+                run(2, PREVIOUS, "2026-12-10T01:30:00Z", branch="feature"),
+                run(3, PREVIOUS, "2026-12-11T01:30:00Z", event="push")]
+        self.assertEqual(previous_head(runs, 4), OLDER)
+
+    def test_manual_runs_on_main_count(self):
+        runs = [run(1, OLDER, "2026-12-10T01:30:00Z"),
+                run(2, PREVIOUS, "2026-12-11T09:00:00Z", event="workflow_dispatch")]
+        self.assertEqual(previous_head(runs, 3), PREVIOUS)
+
+    def test_run_id_comparison_ignores_type(self):
+        self.assertIsNone(previous_head([run(7, PREVIOUS, "2026-12-11T01:30:00Z")], "7"))
+
+    def test_unchanged_main_is_skipped(self):
+        control, reason = select_revisions([run(1, HEAD, "2026-12-11T01:30:00Z")], 2, HEAD)
+        self.assertIsNone(control)
+        self.assertIn("has not moved", reason)
+
+    def test_first_run_records_its_head(self):
+        control, reason = select_revisions([], 1, HEAD)
+        self.assertIsNone(control)
+        self.assertIn("records", reason)
+
+    def test_override_replaces_the_previous_head(self):
+        runs = [run(1, PREVIOUS, "2026-12-11T01:30:00Z")]
+        self.assertEqual(select_revisions(runs, 2, HEAD, OLDER)[0], OLDER)
+
+    def test_override_equal_to_the_head_is_skipped(self):
+        self.assertIsNone(select_revisions([], 2, HEAD, HEAD)[0])
+
+    def test_moving_refs_are_rejected(self):
+        with self.assertRaisesRegex(ValueError, "control"):
+            select_revisions([], 2, HEAD, "origin/main")
+        with self.assertRaisesRegex(ValueError, "candidate"):
+            select_revisions([], 2, "main")
+
+    def test_runs_without_a_full_head_sha_are_ignored(self):
+        self.assertIsNone(previous_head([run(1, "main", "2026-12-11T01:30:00Z")], 2))
+
+
+class PlanTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.previous = Path.cwd()
+        os.chdir(self.root)
+        self.addCleanup(self.cleanup)
+        for command in (["init", "-q", "-b", "main"], ["config", "user.email", "test@example.com"],
+                        ["config", "user.name", "Test"], ["config", "commit.gpgsign", "false"]):
+            subprocess.run(["git", *command], check=True)
+
+    def cleanup(self):
+        os.chdir(self.previous)
+        self.directory.cleanup()
+
+    def commit(self, path, text):
+        target = self.root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+        subprocess.run(["git", "add", path], check=True)
+        subprocess.run(["git", "commit", "-q", "-m", path], check=True)
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+
+    def plan(self, runs, head, control=""):
+        (self.root / "runs.json").write_text(json.dumps({"workflow_runs": runs}))
+        outputs = self.root / "outputs"
+        outputs.write_text("")
+        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": ""}):
+            code = NightlyPerformanceGate.main(["--runs", "runs.json", "--run-id", "99", "--head", head,
+                                                "--control", control])
+        values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+        return code, values
+
+    def test_changed_paths_between_heads_select_classes(self):
+        catalog = load_catalog()
+        entry = catalog["classes"][0]
+        previous = self.commit("README.md", "one\n")
+        head = self.commit(entry["fixture"], "// changed\n")
+        code, values = self.plan([run(1, previous, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 0)
+        self.assertEqual(values["control"], previous)
+        self.assertEqual(values["candidate"], head)
+        selected = [item["name"] for item in json.loads(values["matrix"])["include"]]
+        self.assertIn(entry["name"], selected)
+        self.assertEqual(values["count"], str(len(selected)))
+        self.assertEqual(json.loads(values["matrix"]), matrix(catalog, selected))
+
+    def test_unchanged_main_plans_nothing(self):
+        head = self.commit("README.md", "one\n")
+        code, values = self.plan([run(1, head, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 0)
+        self.assertEqual((values["count"], values["control"]), ("0", ""))
+        self.assertEqual(json.loads(values["matrix"]), {"include": []})
+
+    def test_control_that_is_not_an_ancestor_fails(self):
+        base = self.commit("README.md", "one\n")
+        other = self.commit("docs.md", "two\n")
+        subprocess.run(["git", "reset", "-q", "--hard", base], check=True)
+        head = self.commit("notes.md", "three\n")
+        code, _ = self.plan([run(1, other, "2026-12-11T01:30:00Z")], head)
+        self.assertEqual(code, 1)
+
+    def test_invalid_override_fails(self):
+        head = self.commit("README.md", "one\n")
+        code, _ = self.plan([], head, control="origin/main")
+        self.assertEqual(code, 1)
+
+
+class WorkflowTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        cls.pr_workflow = yaml.load(PR_WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        cls.compare = yaml.load(COMPARE.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+    def test_runs_nightly_and_manually_only_on_main(self):
+        self.assertEqual(set(self.workflow["on"]), {"schedule", "workflow_dispatch"})
+        for name in ("plan", "verdict"):
+            self.assertIn("github.ref == 'refs/heads/main'", self.workflow["jobs"][name]["if"])
+
+    def test_lists_its_own_runs(self):
+        step = next(step for step in self.workflow["jobs"]["plan"]["steps"] if "gh api" in step.get("run", ""))
+        self.assertIn(f"actions/workflows/{WORKFLOW.name}/runs", step["run"])
+        self.assertEqual(self.workflow["permissions"]["actions"], "read")
+
+    def test_compares_two_plain_commits_with_the_pull_request_gate_inputs(self):
+        passed = self.workflow["jobs"]["compare"]["with"]
+        inputs = self.compare["on"]["workflow_call"]["inputs"]
+        self.assertLessEqual(set(passed), set(inputs))
+        self.assertEqual(passed["plain-candidate"], "true")
+        self.assertEqual(passed["control-sha"], "${{ needs.plan.outputs.control }}")
+        self.assertEqual(passed["candidate-sha"], "${{ needs.plan.outputs.candidate }}")
+        self.assertEqual(passed["expected-head-sha"], "${{ needs.plan.outputs.candidate }}")
+        matrix_inputs = {key: value for key, value in passed.items() if "matrix." in value}
+        pr_inputs = {key: value for key, value in self.pr_workflow["jobs"]["compare"]["with"].items() if "matrix." in value}
+        self.assertEqual(matrix_inputs, pr_inputs)
+
+    def test_verdict_reuses_the_pull_request_gate_judgement(self):
+        verdict = self.workflow["jobs"]["verdict"]
+        self.assertEqual(verdict["needs"], ["plan", "compare"])
+        self.assertTrue(any(re.search(r"PerformanceGate\.py verdict", step.get("run", ""))
+                            for step in verdict["steps"]))
+
+
+class PlainCandidateRevisionTests(unittest.TestCase):
+    def run_revision_step(self, plain, control, expected_head, parents=None):
+        document = yaml.load(COMPARE.read_text(), Loader=yaml.BaseLoader)
+        step = next(step for step in document["jobs"]["compare"]["steps"] if step.get("id") == "revisions")
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            output, environment = root / "output", root / "environment"
+            variables = dict(HEAD_SHA=HEAD, EXPECTED_HEAD_SHA=expected_head, EVENT_BASE_SHA=control or OLDER,
+                             CONTROL_SHA=control, PLAIN_CANDIDATE=plain,
+                             GITHUB_OUTPUT=str(output), GITHUB_ENV=str(environment))
+            responses = [HEAD + "\n"] + ([parents + "\n"] if parents is not None else [])
+            previous = Path.cwd()
+            try:
+                os.chdir(root)
+                with mock.patch.dict(os.environ, variables), mock.patch("subprocess.check_output", side_effect=responses):
+                    exec(compile(textwrap.dedent(step["run"]), "<revision-step>", "exec"), {})
+                return output.read_text(), (root / "revisions.log").read_text()
+            finally:
+                os.chdir(previous)
+
+    def test_plain_candidate_uses_the_explicit_control(self):
+        output, provenance = self.run_revision_step("true", PREVIOUS, HEAD)
+        self.assertEqual(output, "baseline-sha=" + PREVIOUS + "\n")
+        self.assertIn("head=" + HEAD, provenance)
+
+    def test_plain_candidate_requires_a_control(self):
+        with self.assertRaisesRegex(AssertionError, "pinned full control SHA"):
+            self.run_revision_step("true", "", HEAD)
+
+    def test_plain_candidate_must_be_its_own_head(self):
+        with self.assertRaisesRegex(AssertionError, "Wrong PR head"):
+            self.run_revision_step("true", PREVIOUS, OLDER)
+
+    def test_pull_request_mode_still_requires_a_merge(self):
+        with self.assertRaisesRegex(AssertionError, "two-parent PR merge"):
+            self.run_revision_step("false", "", HEAD, parents=PREVIOUS)
+
+
+if __name__ == "__main__":
+    unittest.main()
