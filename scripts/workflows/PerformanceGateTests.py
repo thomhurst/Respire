@@ -99,7 +99,8 @@ class CatalogTests(unittest.TestCase):
 
     def test_compare_options_are_accepted_with_retained_memory(self):
         catalog = json.loads(json.dumps(SAMPLE))
-        catalog["classes"][0].update({"runner": "windows-latest", "retry-topologies": True, "large-set-stress": True,
+        catalog["classes"][0].update({"runner": "windows-latest", "redis-server": True, "retry-topologies": True,
+                                      "large-set-stress": True,
                                       "retained-memory": True, "retained-memory-dimensions": "owner,policy"})
         self.assertEqual(validate(catalog), [])
         entry = matrix(catalog, ["parser"])["include"][0]
