@@ -1,17 +1,17 @@
-using BenchmarkDotNet.Attributes;
-#if RATE_LIMITER_API
 using System.Threading.RateLimiting;
+using BenchmarkDotNet.Attributes;
 using Respire.Coordination;
-#endif
 
 namespace Respire.Benchmarks;
 
-/// <summary>Measures each distributed limiter against the equivalent Redis script control.</summary>
+/// <summary>
+/// Measures each distributed limiter, and the equivalent direct Redis script as a control, so one run
+/// shows both the limiter cost and its overhead over the script.
+/// </summary>
 [MemoryDiagnoser]
 public class RedisRateLimiterBenchmarks
 {
-#if !RATE_LIMITER_API
-    private static readonly RespireScript FixedWindowScript = RespireScript.Create("""
+    private static readonly RespireScript FixedWindowControl = RespireScript.Create("""
         local result = redis.pcall('INCREX', KEYS[1], 'BYINT', 1, 'UBOUND', 2147483647, 'PX', 60000, 'ENX')
         if type(result) == 'table' and not result.err then return tonumber(result[2]) end
         if not string.find(string.lower(result.err or ''), 'unknown', 1, true) then
@@ -26,7 +26,7 @@ public class RedisRateLimiterBenchmarks
         return 1
         """);
 
-    private static readonly RespireScript SlidingWindowScript = RespireScript.Create("""
+    private static readonly RespireScript SlidingWindowControl = RespireScript.Create("""
         local time = redis.call('TIME')
         local now = time[1] * 1000 + math.floor(time[2] / 1000)
         local width = 60000
@@ -53,7 +53,7 @@ public class RedisRateLimiterBenchmarks
         return 1
         """);
 
-    private static readonly RespireScript TokenBucketScript = RespireScript.Create("""
+    private static readonly RespireScript TokenBucketControl = RespireScript.Create("""
         local time = redis.call('TIME')
         local now = time[1] * 1000 + math.floor(time[2] / 1000)
         local last = tonumber(redis.call('HGET', KEYS[1], 'time') or now)
@@ -67,20 +67,17 @@ public class RedisRateLimiterBenchmarks
         redis.call('PEXPIRE', KEYS[1], 42949674000)
         return 1
         """);
-#endif
-
     private RespireClient _client = null!;
     private RespireKey _fixedKey;
     private RespireKey _slidingKey;
     private RespireKey _bucketKey;
-#if !RATE_LIMITER_API
+    private RespireKey _fixedControlKey;
+    private RespireKey _slidingControlKey;
+    private RespireKey _bucketControlKey;
     private long _operationId;
-#endif
-#if RATE_LIMITER_API
     private RateLimiter _fixed = null!;
     private RateLimiter _sliding = null!;
     private RateLimiter _bucket = null!;
-#endif
 
     [GlobalSetup]
     public async Task Setup()
@@ -96,51 +93,41 @@ public class RedisRateLimiterBenchmarks
         _fixedKey = $"{{{tag}}}:fixed";
         _slidingKey = $"{{{tag}}}:sliding";
         _bucketKey = $"{{{tag}}}:bucket";
-#if RATE_LIMITER_API
+        _fixedControlKey = $"{{{tag}}}:fixed-control";
+        _slidingControlKey = $"{{{tag}}}:sliding-control";
+        _bucketControlKey = $"{{{tag}}}:bucket-control";
         var limiters = new RespireCoordination(_client).RateLimiters;
         _fixed = limiters.FixedWindow(_fixedKey, int.MaxValue, TimeSpan.FromMinutes(1));
         _sliding = limiters.SlidingWindow(_slidingKey, int.MaxValue, TimeSpan.FromMinutes(1), segments: 10);
         _bucket = limiters.TokenBucket(_bucketKey, int.MaxValue, 100, TimeSpan.FromSeconds(1));
-#endif
         await FixedWindow();
         await SlidingWindow();
         await TokenBucket();
-#if !RATE_LIMITER_API
+        await FixedWindowScript();
+        await SlidingWindowScript();
+        await TokenBucketScript();
         _operationId = 0;
-#endif
     }
 
     [Benchmark]
-    public Task FixedWindow()
-    {
-#if RATE_LIMITER_API
-        return AcquireAsync(_fixed);
-#else
-        return ExecuteControlAsync(FixedWindowScript, _fixedKey, []);
-#endif
-    }
+    public Task FixedWindow() => AcquireAsync(_fixed);
 
     [Benchmark]
-    public Task SlidingWindow()
-    {
-#if RATE_LIMITER_API
-        return AcquireAsync(_sliding);
-#else
-        return ExecuteControlAsync(SlidingWindowScript, _slidingKey, [Interlocked.Increment(ref _operationId).ToString()]);
-#endif
-    }
+    public Task SlidingWindow() => AcquireAsync(_sliding);
 
     [Benchmark]
-    public Task TokenBucket()
-    {
-#if RATE_LIMITER_API
-        return AcquireAsync(_bucket);
-#else
-        return ExecuteControlAsync(TokenBucketScript, _bucketKey, []);
-#endif
-    }
+    public Task TokenBucket() => AcquireAsync(_bucket);
 
-#if RATE_LIMITER_API
+    [Benchmark]
+    public Task FixedWindowScript() => ExecuteControlAsync(FixedWindowControl, _fixedControlKey, []);
+
+    [Benchmark]
+    public Task SlidingWindowScript()
+        => ExecuteControlAsync(SlidingWindowControl, _slidingControlKey, [Interlocked.Increment(ref _operationId).ToString()]);
+
+    [Benchmark]
+    public Task TokenBucketScript() => ExecuteControlAsync(TokenBucketControl, _bucketControlKey, []);
+
     private static async Task AcquireAsync(RateLimiter limiter)
     {
         using var lease = await limiter.AcquireAsync(1).ConfigureAwait(false);
@@ -150,7 +137,7 @@ public class RedisRateLimiterBenchmarks
             throw new InvalidOperationException("Benchmark limiter unexpectedly denied a permit.");
         }
     }
-#else
+
     private async Task ExecuteControlAsync(RespireScript script, RespireKey key, RespireValue[] args)
     {
         using var result = await _client.Scripts.ExecuteAsync(script, [key], args).ConfigureAwait(false);
@@ -160,19 +147,19 @@ public class RedisRateLimiterBenchmarks
             throw new InvalidOperationException("Benchmark control unexpectedly denied a permit.");
         }
     }
-#endif
 
     [GlobalCleanup]
     public async Task Cleanup()
     {
-#if RATE_LIMITER_API
         await _fixed.DisposeAsync();
         await _sliding.DisposeAsync();
         await _bucket.DisposeAsync();
-#endif
-        await _client.DeleteAsync(_fixedKey);
-        await _client.DeleteAsync(_slidingKey);
-        await _client.DeleteAsync(_bucketKey);
+
+        foreach (var key in new[] { _fixedKey, _slidingKey, _bucketKey, _fixedControlKey, _slidingControlKey, _bucketControlKey })
+        {
+            await _client.DeleteAsync(key);
+        }
+
         await _client.DisposeAsync();
     }
 }

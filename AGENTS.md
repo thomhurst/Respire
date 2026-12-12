@@ -52,20 +52,14 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 | `benchmark-cluster-replica.yml` | `run-cluster-replica-benchmarks` |
 | `benchmark-connection-contention.yml` | `run-connection-contention-improvement-benchmarks` |
 | `benchmark-dedicated-pool.yml` | `run-dedicated-pool-benchmarks` |
-| `benchmark-fair-locks.yml` | `run-fair-lock-benchmarks` |
-| `benchmark-fenced-locks.yml` | `run-fenced-locks-benchmarks` |
 | `benchmark-inflight.yml` | `run-inflight-benchmarks` |
-| `benchmark-job-metrics.yml` | `run-job-metrics-benchmarks` |
-| `benchmark-job-queue.yml` | `run-job-queue-benchmarks` |
 | `benchmark-local-initialization.yml` | `run-local-initialization-benchmarks` |
 | `benchmark-mapper.yml` | `run-mapper-benchmarks` |
 | `benchmark-performance-gate.yml` | `run-performance-benchmarks` |
 | `benchmark-pinned-receive.yml` | `run-pinned-receive-benchmarks` |
 | `benchmark-primitive-codec.yml` | `run-primitive-codec-benchmarks` |
 | `benchmark-pubsub.yml` | `run-pubsub-benchmarks` |
-| `benchmark-rate-limiters.yml` | `run-rate-limiters-benchmarks` |
 | `benchmark-response-routing.yml` | `run-response-routing-benchmarks` |
-| `benchmark-semaphores.yml` | `run-semaphores-benchmarks` |
 | `benchmark-sentinel-routing.yml` | `run-ready-strategy-benchmarks`, `run-sentinel-benchmarks` |
 | `benchmark-standalone-replica.yml` | `run-standalone-replica-benchmarks` |
 | `benchmark-thread-pool.yml` | `run-thread-pool-benchmarks` |
@@ -82,8 +76,6 @@ Benchmark concurrency groups must include `github.event.label.name` alongside th
 `run-pinned-receive-benchmarks` runs no benchmark: it runs the receive-path lifetime tests on Windows and Linux. The performance gate measures `PinnedReceiveBenchmarks` on both runners.
 
 A comparison against a pinned historical `control-sha` measures that commit on net11.0, so the control must target net11.0. Commits from before the net11.0 retarget cannot be controls; `benchmark-compare.yml` fails early when a control does not target the benchmark framework.
-
-`run-job-metrics-benchmarks` compares terminal job completion with metrics enabled and disabled on the same pull request build. `run-job-queue-benchmarks` compares enqueue and durable completion between the base and candidate builds.
 
 `benchmark-comparison.yml` and `benchmark-redis-throughput.yml` are not pull request comparisons. `benchmark-valkey-glide.yml` is not a base-versus-head comparison either: its label measures the pull request head against Valkey GLIDE, and it also supports `gh workflow run`. `benchmark-compare.yml` is a reusable workflow that the label-triggered workflows call; do not run it directly. Start them with `gh workflow run <file>`. `benchmark-comparison.yml` and `benchmark-redis-throughput.yml` also run weekly on a schedule; the weekly comparison run refreshes the published performance docs.
 

@@ -28,11 +28,7 @@
     "benchmarks/Respire.Benchmarks/ConnectionSelectionBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/DedicatedPoolBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/DiagnosticsPipelineBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/FairLockBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/FencedLockBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/InflightRingBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/JobMetricsBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/JobQueueBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/JsonWriteBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/KeyNotificationBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/MapperBenchmarks.cs",
@@ -41,12 +37,10 @@
     "benchmarks/Respire.Benchmarks/ProtocolBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubDeliveryBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ResponseRoutingBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/SemaphoreBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/SentinelReadyRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StandaloneReplicaRoutingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StripedTryLockStackBenchmarks.cs",
@@ -360,6 +354,38 @@
       ]
     },
     {
+      "name": "fair-locks",
+      "fixture": "benchmarks/Respire.Benchmarks/FairLockBenchmarks.cs",
+      "filter": "*FairLockBenchmarks*",
+      "expected-case-count": 3,
+      "expected-methods": "FencedUncontended,FairUncontended,FairContendedFifoHandoff",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Coordination/RespireFairLock.cs",
+        "src/Respire.Coordination/RespireFencedLock.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
+        "src/Respire.Coordination/CoordinationWaitAdmission.cs",
+        "src/Respire.Coordination/CoordinationCommandHooks.cs",
+        "src/Respire/RespireLock*.cs"
+      ]
+    },
+    {
+      "name": "fenced-locks",
+      "fixture": "benchmarks/Respire.Benchmarks/FencedLockBenchmarks.cs",
+      "filter": "*FencedLockBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "AcquireRelease",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Coordination/RespireFencedLock.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
+        "src/Respire.Coordination/CoordinationCommandHooks.cs",
+        "src/Respire/RespireLock*.cs",
+        "src/Respire/RespireClient.NativeLocks.cs",
+        "src/Respire/Facets/LockCommands.cs"
+      ]
+    },
+    {
       "name": "hedge-ownership",
       "fixture": "benchmarks/Respire.Benchmarks/HedgeOwnershipBenchmarks.cs",
       "filter": "*HedgeOwnershipBenchmarks*",
@@ -418,6 +444,36 @@
       ]
     },
     {
+      "name": "job-metrics",
+      "fixture": "benchmarks/Respire.Benchmarks/JobMetricsBenchmarks.cs",
+      "filter": "*JobMetricsBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "Disabled,Enabled",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Streaming/JobQueueScripts.cs",
+        "src/Respire.Streaming/RespireJobMetrics.cs"
+      ]
+    },
+    {
+      "name": "job-queue",
+      "fixture": "benchmarks/Respire.Benchmarks/JobQueueBenchmarks.cs",
+      "filter": "*JobQueueBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "EnqueueAndConsume",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Streaming/RespireJobQueue*.cs",
+        "src/Respire.Streaming/RespireJob.cs",
+        "src/Respire.Streaming/RespireJobEvent.cs",
+        "src/Respire.Streaming/RespireJobOptions.cs",
+        "src/Respire.Streaming/JobQueueScripts.cs",
+        "src/Respire.Streaming/JobQueueScheduling.cs",
+        "src/Respire.Streaming/JobDeduplication.cs",
+        "src/Respire.Streaming/RespireStreamWorker*.cs"
+      ]
+    },
+    {
       "name": "key-prefix",
       "fixture": "benchmarks/Respire.Benchmarks/KeyPrefixBenchmarks.cs",
       "filter": "*KeyPrefixBenchmarks*",
@@ -448,6 +504,21 @@
         "src/Respire/Networking/OversizedBufferTrim.cs",
         "src/Respire/Networking/RespireConnection.GatheredSet.cs",
         "src/Respire/Networking/RespireConnection.WriteOutcomes.cs"
+      ]
+    },
+    {
+      "name": "rate-limiters",
+      "fixture": "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
+      "filter": "*RedisRateLimiterBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "FixedWindow,SlidingWindow,TokenBucket,FixedWindowScript,SlidingWindowScript,TokenBucketScript",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Coordination/RespireRateLimit*.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
+        "src/Respire.Coordination/RedisRateLimiter*.cs",
+        "src/Respire.Coordination/RateLimiterMetrics.cs",
+        "src/Respire.Coordination/CoordinationCommandHooks.cs"
       ]
     },
     {
@@ -520,6 +591,21 @@
         "src/Respire/Networking/BoundedResponseArrayPool.cs",
         "src/Respire/Internal/PooledResponseSource.cs",
         "src/Respire/Internal/PooledValueOwner.cs"
+      ]
+    },
+    {
+      "name": "semaphores",
+      "fixture": "benchmarks/Respire.Benchmarks/SemaphoreBenchmarks.cs",
+      "filter": "*SemaphoreBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "AcquireRelease",
+      "redis-server": true,
+      "paths": [
+        "src/Respire.Coordination/RespireSemaphore.cs",
+        "src/Respire.Coordination/CoordinationCommandHooks.cs",
+        "src/Respire/RespireLock*.cs",
+        "src/Respire/RespireClient.NativeLocks.cs",
+        "src/Respire/Facets/LockCommands.cs"
       ]
     },
     {
