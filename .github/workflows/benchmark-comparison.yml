@@ -145,6 +145,8 @@ jobs:
             echo "Server CPUs: ${SERVER_CPUS:-unpinned}"
             echo "Client CPUs: ${CLIENT_CPUS:-unpinned}"
             echo 'Redis endpoint: 127.0.0.1:6379 (--network host, persistence disabled, no TLS)'
+            echo 'Client protocol: RESP3 on both clients (set explicitly; setup fails unless CLIENT INFO reports resp=3)'
+            echo 'Client isolation: each benchmark process connects only the client it measures'
             docker inspect redis --format 'Redis image: {{.Config.Image}}'
             docker inspect redis --format 'Redis image ID: {{.Image}}'
             docker exec redis redis-server --version

@@ -3,6 +3,7 @@ using BenchmarkDotNet.Configs;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using Valkey.Glide;
+using Valkey.Glide.Pipeline;
 using static Valkey.Glide.ConnectionConfiguration;
 
 namespace Respire.GlideComparisonBenchmarks;
@@ -20,8 +21,13 @@ namespace Respire.GlideComparisonBenchmarks;
 /// </para>
 /// <para>
 /// GLIDE uses its native <see cref="GlideClient"/> API with default configuration (one multiplexed
-/// connection, RESP3). Respire also uses its default configuration. Both clients decode string
-/// replies to <see cref="string"/>, as a typical caller would.
+/// connection, RESP3). Respire uses its default configuration with RESP3 set explicitly. Both
+/// clients decode string replies to <see cref="string"/>, as a typical caller would.
+/// </para>
+/// <para>
+/// Each BenchmarkDotNet process connects only the client it measures, so GLIDE's Rust runtime
+/// does not run alongside Respire measurements, and vice versa. Methods that decode a reply await
+/// it inside the same <c>async ValueTask</c> wrapper on both clients.
 /// </para>
 /// </remarks>
 [MemoryDiagnoser]
@@ -45,49 +51,78 @@ public class GlideCommonOperationsBenchmarks
     private readonly ValueTask<string?>[] _respireConcurrent = new ValueTask<string?>[ConcurrentOps];
     private readonly Task<ValkeyValue>[] _glidePipelined = new Task<ValkeyValue>[PipelinedOps];
     private readonly ValueTask<string?>[] _respirePipelined = new ValueTask<string?>[PipelinedOps];
+    private readonly RespirePending<string?>[] _respireBatched = new RespirePending<string?>[PipelinedOps];
 
-    [GlobalSetup]
-    public async Task Setup()
+    // Every Glide_* benchmark must be listed here; the untargeted setup connects Respire.
+    [GlobalSetup(Targets = [
+        nameof(Glide_Ping), nameof(Glide_Get), nameof(Glide_GetLong),
+        nameof(Glide_Set_Small), nameof(Glide_Set_1KB), nameof(Glide_Set_10KB),
+        nameof(Glide_Get_SteadyState), nameof(Glide_Set_SteadyState),
+        nameof(Glide_Incr), nameof(Glide_Exists), nameof(Glide_HSet), nameof(Glide_HGet),
+        nameof(Glide_LPushLPop), nameof(Glide_SAdd), nameof(Glide_SIsMember),
+        nameof(Glide_Get_Concurrent), nameof(Glide_Get_Pipelined), nameof(Glide_Get_Batch),
+    ])]
+    public async Task SetupGlide()
     {
-        var host = Environment.GetEnvironmentVariable("REDIS_HOST");
-        ushort port;
-
-        if (string.IsNullOrEmpty(host))
-        {
-            _container = new ContainerBuilder(ValkeyImage)
-                .WithPortBinding(6379, true)
-                .WithWaitStrategy(Wait.ForUnixContainer().UntilCommandIsCompleted("valkey-cli", "ping"))
-                .Build();
-            await _container.StartAsync();
-            host = _container.Hostname;
-            port = _container.GetMappedPublicPort(6379);
-        }
-        else
-        {
-            port = ushort.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var p) ? p : (ushort)6379;
-        }
-
-        _respire = await RespireClient.ConnectAsync($"{host}:{port}");
+        var (host, port) = await StartServerAsync();
         _glide = await GlideClient.CreateClient(
             new StandaloneClientConfigurationBuilder()
                 .WithAddress(host, port)
                 .Build());
+
+        await _glide.SetAsync("seeded:string", _smallValue);
+        await _glide.SetAsync("seeded:integer", 123456789L);
+        await _glide.HashSetAsync("seeded:hash", "field", _smallValue);
+        await _glide.SetAddAsync("seeded:set", "member");
+
+        // Positive controls: every decoding path must read the seeded values before timing starts.
+        Verify(await Glide_Get(), "GLIDE GET");
+        Verify(await Glide_HGet(), "GLIDE HGET");
+        Verify(await Glide_Get_Batch(), "GLIDE batched GET");
+
+        for (var i = 0; i < 10; i++)
+        {
+            await _glide.PingAsync();
+        }
+    }
+
+    [GlobalSetup]
+    public async Task SetupRespire()
+    {
+        var (host, port) = await StartServerAsync();
+        _respire = await RespireClient.ConnectAsync(
+            RespireOptions.Parse($"{host}:{port}") with { Protocol = RespireProtocol.Resp3 });
 
         await _respire.SetAsync("seeded:string", _smallValue);
         await _respire.SetAsync("seeded:integer", 123456789L);
         await _respire.Hashes.SetAsync("seeded:hash", "field", _smallValue);
         await _respire.Sets.AddAsync("seeded:set", "member");
 
-        // Positive control: both clients must read the seeded values before anything is measured.
-        Verify(await _respire.GetStringAsync("seeded:string"), "Respire GET");
-        Verify((string?)await _glide.GetAsync("seeded:string"), "GLIDE GET");
-        Verify((string?)await _glide.HashGetAsync("seeded:hash", "field"), "GLIDE HGET");
+        Verify(await Respire_Get(), "Respire GET");
+        Verify(await Respire_HGet(), "Respire HGET");
+        Verify(await Respire_Get_Batch(), "Respire batched GET");
 
         for (var i = 0; i < 10; i++)
         {
             await _respire.PingAsync();
-            await _glide.PingAsync();
         }
+    }
+
+    private async Task<(string Host, ushort Port)> StartServerAsync()
+    {
+        var host = Environment.GetEnvironmentVariable("REDIS_HOST");
+
+        if (!string.IsNullOrEmpty(host))
+        {
+            return (host, ushort.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var p) ? p : (ushort)6379);
+        }
+
+        _container = new ContainerBuilder(ValkeyImage)
+            .WithPortBinding(6379, true)
+            .WithWaitStrategy(Wait.ForUnixContainer().UntilCommandIsCompleted("valkey-cli", "ping"))
+            .Build();
+        await _container.StartAsync();
+        return (_container.Hostname, _container.GetMappedPublicPort(6379));
     }
 
     private void Verify(string? actual, string operation)
@@ -101,8 +136,12 @@ public class GlideCommonOperationsBenchmarks
     [GlobalCleanup]
     public async Task Cleanup()
     {
-        await _respire.DisposeAsync();
-        _glide.Dispose();
+        if (_respire is not null)
+        {
+            await _respire.DisposeAsync();
+        }
+
+        _glide?.Dispose();
 
         if (_container is not null)
         {
@@ -118,19 +157,20 @@ public class GlideCommonOperationsBenchmarks
     [Benchmark, BenchmarkCategory("PING")]
     public ValueTask<TimeSpan> Respire_Ping() => _respire.PingAsync();
 
-    // GET (value read as a string, as a typical caller would)
+    // GET (value read as a string, as a typical caller would). Both clients await inside the
+    // same async ValueTask wrapper so the decode costs each of them the same benchmark frame.
 
     [Benchmark(Baseline = true), BenchmarkCategory("GET")]
-    public async Task<string?> Glide_Get() => await _glide.GetAsync("seeded:string");
+    public async ValueTask<string?> Glide_Get() => await _glide.GetAsync("seeded:string");
 
     [Benchmark, BenchmarkCategory("GET")]
-    public ValueTask<string?> Respire_Get() => _respire.GetStringAsync("seeded:string");
+    public async ValueTask<string?> Respire_Get() => await _respire.GetStringAsync("seeded:string");
 
     [Benchmark(Baseline = true), BenchmarkCategory("GET long")]
-    public async Task<long> Glide_GetLong() => (long)await _glide.GetAsync("seeded:integer");
+    public async ValueTask<long> Glide_GetLong() => (long)await _glide.GetAsync("seeded:integer");
 
     [Benchmark, BenchmarkCategory("GET long")]
-    public ValueTask<long> Respire_GetLong() => _respire.GetAsync<long>("seeded:integer");
+    public async ValueTask<long> Respire_GetLong() => await _respire.GetAsync<long>("seeded:integer");
 
     // SET
 
@@ -229,10 +269,10 @@ public class GlideCommonOperationsBenchmarks
     public ValueTask<bool> Respire_HSet() => _respire.Hashes.SetAsync("bench:hash", "field", _smallValue);
 
     [Benchmark(Baseline = true), BenchmarkCategory("HGET")]
-    public async Task<string?> Glide_HGet() => await _glide.HashGetAsync("seeded:hash", "field");
+    public async ValueTask<string?> Glide_HGet() => await _glide.HashGetAsync("seeded:hash", "field");
 
     [Benchmark, BenchmarkCategory("HGET")]
-    public ValueTask<string?> Respire_HGet() => _respire.Hashes.GetStringAsync("seeded:hash", "field");
+    public async ValueTask<string?> Respire_HGet() => await _respire.Hashes.GetStringAsync("seeded:hash", "field");
 
     // LPUSH + LPOP (paired so the list stays a constant size)
 
@@ -296,10 +336,11 @@ public class GlideCommonOperationsBenchmarks
         }
     }
 
-    // Deeply pipelined GETs: 200 overlapping requests amortize round-trip latency far enough
-    // that per-response client CPU dominates the measurement.
+    // Auto-pipelined GETs: 200 individually issued, overlapping requests that each client
+    // pipelines on its own. Deep overlap amortizes round-trip latency far enough that
+    // per-response client CPU dominates the measurement.
 
-    [Benchmark(Baseline = true, OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 pipelined")]
+    [Benchmark(Baseline = true, OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 auto-pipelined")]
     public async Task Glide_Get_Pipelined()
     {
         for (var i = 0; i < PipelinedOps; i++)
@@ -313,7 +354,7 @@ public class GlideCommonOperationsBenchmarks
         }
     }
 
-    [Benchmark(OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 pipelined")]
+    [Benchmark(OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 auto-pipelined")]
     public async Task Respire_Get_Pipelined()
     {
         for (var i = 0; i < PipelinedOps; i++)
@@ -323,7 +364,53 @@ public class GlideCommonOperationsBenchmarks
 
         for (var i = 0; i < _respirePipelined.Length; i++)
         {
-            await _respirePipelined[i];
+            _ = await _respirePipelined[i];
         }
+    }
+
+    // Explicit batches: 200 GETs queued on each client's non-atomic batch API and sent together.
+    // Each invocation builds a new batch, as a caller would.
+
+    [Benchmark(Baseline = true, OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 batch")]
+    public async Task<string?> Glide_Get_Batch()
+    {
+        var batch = new Batch(isAtomic: false);
+
+        for (var i = 0; i < PipelinedOps; i++)
+        {
+            batch.GetAsync("seeded:string");
+        }
+
+        var results = await _glide.Exec(batch, raiseOnError: true)
+            ?? throw new InvalidOperationException("GLIDE returned no batch results.");
+        string? result = null;
+
+        for (var i = 0; i < results.Length; i++)
+        {
+            result = (string?)(ValkeyValue)results[i]!;
+        }
+
+        return result;
+    }
+
+    [Benchmark(OperationsPerInvoke = PipelinedOps), BenchmarkCategory("GET x200 batch")]
+    public async Task<string?> Respire_Get_Batch()
+    {
+        await using var batch = _respire.CreateBatch();
+
+        for (var i = 0; i < PipelinedOps; i++)
+        {
+            _respireBatched[i] = batch.GetString("seeded:string");
+        }
+
+        await batch.ExecuteAsync();
+        string? result = null;
+
+        for (var i = 0; i < _respireBatched.Length; i++)
+        {
+            result = _respireBatched[i].Result;
+        }
+
+        return result;
     }
 }

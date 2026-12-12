@@ -1,22 +1,22 @@
 #if STACKEXCHANGE_REDIS_V4
 using BenchmarkDotNet.Attributes;
-using DotNet.Testcontainers.Containers;
 using StackExchange.Redis;
 using StackExchange.Redis.Caching;
-using Testcontainers.Redis;
 
 namespace Respire.ComparisonBenchmarks;
 
 /// <summary>Like-for-like string GET cache hits using the 4.0 ValueTask API.</summary>
+/// <remarks>
+/// Each process connects only the measured client. Setup uses a short-lived control connection
+/// from the same library to seed the key and read Redis GET counters, and disposes it before timing.
+/// </remarks>
 [MemoryDiagnoser]
 public class ClientCacheComparisonBenchmarks
 {
-    private IContainer? _redisContainer;
+    private BenchmarkServer _server = null!;
     private RespireClient _respire = null!;
     private ConnectionMultiplexer _stackExchange = null!;
-    private ConnectionMultiplexer _control = null!;
     private IDatabase _cachedDb = null!;
-    private IDatabase _controlDb = null!;
     private readonly string _prefix = $"respire:benchmark:cache-comparison:{Guid.NewGuid():N}:";
     private string _key = null!;
     private readonly string _value = "Hello, client cache!";
@@ -27,46 +27,24 @@ public class ClientCacheComparisonBenchmarks
         get; set;
     }
 
-    [GlobalSetup]
-    public async Task Setup()
+    [GlobalSetup(Target = nameof(StackExchange_Get_ClientCacheHit))]
+    public async Task SetupStackExchange()
     {
-        var host = Environment.GetEnvironmentVariable("REDIS_HOST");
-        var port = int.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var configuredPort)
-            ? configuredPort : 6379;
-
-        if (string.IsNullOrEmpty(host))
-        {
-            _redisContainer = new RedisBuilder("redis:8.10").Build();
-            await _redisContainer.StartAsync();
-            host = "localhost";
-            port = _redisContainer.GetMappedPublicPort(6379);
-        }
-
-        var connectionString = $"{host}:{port}";
+        _server = await BenchmarkServer.StartAsync();
         _key = _prefix + "key";
-        var controlOptions = ConfigurationOptions.Parse(connectionString);
+        var controlOptions = ConfigurationOptions.Parse(_server.Endpoint);
         controlOptions.AllowAdmin = true; // INFO commandstats is a setup-only validation probe.
-        _control = await ConnectionMultiplexer.ConnectAsync(controlOptions);
-        _controlDb = _control.GetDatabase();
+        await using var control = await ConnectionMultiplexer.ConnectAsync(controlOptions);
+        var controlDb = control.GetDatabase();
 
         if (!Missing)
         {
-            await _controlDb.StringSetAsync(_key, _value);
+            await controlDb.StringSetAsync(_key, _value);
         }
 
         // Both caches use bounded storage, RESP3 broadcast tracking and a long local
         // lifetime so this measures steady hits rather than periodic expiration.
-        _respire = await RespireClient.ConnectAsync(RespireOptions.Parse(connectionString) with
-        {
-            ClientSideCache = new()
-            {
-                TrackingMode = RespireClientTrackingMode.Broadcast,
-                KeyPrefixes = [_prefix],
-                LocalExpiration = TimeSpan.FromDays(1),
-            },
-        });
-        var options = ConfigurationOptions.Parse(connectionString);
-        options.Protocol = RedisProtocol.Resp3;
+        var options = _server.CreateStackExchangeOptions();
         options.ClientCache = new CacheOptions
         {
             Prefixes = [_prefix],
@@ -76,40 +54,42 @@ public class ClientCacheComparisonBenchmarks
         };
         _stackExchange = await ConnectionMultiplexer.ConnectAsync(options);
         _cachedDb = _stackExchange.GetDatabase();
+        await BenchmarkServer.RequireResp3Async(_cachedDb);
 
-        // The 4.0 default admission policy stores on the second miss.
-        for (var i = 0; i < 3; i++)
+        await VerifyLocalHitsAsync(
+            StackExchange_Get_ClientCacheHit,
+            async () => (string?)await controlDb.ExecuteAsync("INFO", "commandstats"),
+            async () => await controlDb.StringGetAsync(_key));
+    }
+
+    [GlobalSetup(Target = nameof(Respire_Get_ClientCacheHit))]
+    public async Task SetupRespire()
+    {
+        _server = await BenchmarkServer.StartAsync();
+        _key = _prefix + "key";
+        var options = _server.CreateRespireOptions();
+        await using var control = await RespireClient.ConnectAsync(options);
+
+        if (!Missing)
         {
-            await StackExchange_Get_ClientCacheHit();
-            await Respire_Get_ClientCacheHit();
+            await control.SetAsync(_key, _value);
         }
 
-        // Positive control: the counter must detect an uncached GET. Use an isolated
-        // Redis instance; unrelated GET traffic would intentionally fail this check.
-        var beforeControl = await GetServerGetCount();
-        await _controlDb.StringGetAsync(_key);
-        var beforeHits = await GetServerGetCount();
-
-        if (beforeHits != beforeControl + 1)
+        _respire = await RespireClient.ConnectAsync(options with
         {
-            throw new InvalidOperationException("GET counter control failed; use an isolated Redis instance.");
-        }
-
-        for (var i = 0; i < 8; i++)
-        {
-            var expected = Missing ? null : _value;
-
-            if (await StackExchange_Get_ClientCacheHit() != expected ||
-                await Respire_Get_ClientCacheHit() != expected)
+            ClientSideCache = new()
             {
-                throw new InvalidOperationException("Client-cache benchmark returned an unexpected value.");
-            }
-        }
+                TrackingMode = RespireClientTrackingMode.Broadcast,
+                KeyPrefixes = [_prefix],
+                LocalExpiration = TimeSpan.FromDays(1),
+            },
+        });
+        await BenchmarkServer.RequireResp3Async(_respire);
 
-        if (await GetServerGetCount() != beforeHits)
-        {
-            throw new InvalidOperationException("Client-cache benchmark reads reached Redis after priming.");
-        }
+        await VerifyLocalHitsAsync(
+            Respire_Get_ClientCacheHit,
+            async () => (await control.ExecuteAsync("INFO commandstats")).AsString(),
+            async () => await control.GetStringAsync(_key));
     }
 
     [Benchmark(Baseline = true)]
@@ -119,9 +99,47 @@ public class ClientCacheComparisonBenchmarks
     [Benchmark]
     public ValueTask<string?> Respire_Get_ClientCacheHit() => _respire.GetStringAsync(_key);
 
-    private async Task<long> GetServerGetCount()
+    private async Task VerifyLocalHitsAsync(
+        Func<ValueTask<string?>> cachedGet,
+        Func<Task<string?>> readCommandStats,
+        Func<Task> uncachedGet)
     {
-        var info = (string?)await _controlDb.ExecuteAsync("INFO", "commandstats")
+        // The StackExchange.Redis 4.0 default admission policy stores on the second miss.
+        for (var i = 0; i < 3; i++)
+        {
+            await cachedGet();
+        }
+
+        // Positive control: the counter must detect an uncached GET. Use an isolated
+        // Redis instance; unrelated GET traffic would intentionally fail this check.
+        var beforeControl = await GetServerGetCount(readCommandStats);
+        await uncachedGet();
+        var beforeHits = await GetServerGetCount(readCommandStats);
+
+        if (beforeHits != beforeControl + 1)
+        {
+            throw new InvalidOperationException("GET counter control failed; use an isolated Redis instance.");
+        }
+
+        var expected = Missing ? null : _value;
+
+        for (var i = 0; i < 8; i++)
+        {
+            if (await cachedGet() != expected)
+            {
+                throw new InvalidOperationException("Client-cache benchmark returned an unexpected value.");
+            }
+        }
+
+        if (await GetServerGetCount(readCommandStats) != beforeHits)
+        {
+            throw new InvalidOperationException("Client-cache benchmark reads reached Redis after priming.");
+        }
+    }
+
+    private static async Task<long> GetServerGetCount(Func<Task<string?>> readCommandStats)
+    {
+        var info = await readCommandStats()
             ?? throw new InvalidOperationException("Redis did not return command statistics.");
         var line = info.Split('\n').SingleOrDefault(static line => line.StartsWith("cmdstat_get:", StringComparison.Ordinal));
 
@@ -137,15 +155,19 @@ public class ClientCacheComparisonBenchmarks
     [GlobalCleanup]
     public async Task Cleanup()
     {
-        await _controlDb.KeyDeleteAsync(_key);
-        await _respire.DisposeAsync();
-        await _stackExchange.DisposeAsync();
-        await _control.DisposeAsync();
-
-        if (_redisContainer is not null)
+        if (_stackExchange is not null)
         {
-            await _redisContainer.DisposeAsync();
+            await _cachedDb.KeyDeleteAsync(_key);
+            await _stackExchange.DisposeAsync();
         }
+
+        if (_respire is not null)
+        {
+            await _respire.DeleteAsync(_key);
+            await _respire.DisposeAsync();
+        }
+
+        await _server.DisposeAsync();
     }
 }
 #endif

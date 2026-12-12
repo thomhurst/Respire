@@ -4,15 +4,23 @@
 [Valkey GLIDE](https://github.com/valkey-io/valkey-glide-csharp) C# client
 (`Valkey.Glide` package) across common commands: PING, GET (string and long),
 SET with 13 B, 1 KB and 10 KB values, 100 sequential GETs and SETs, INCR,
-EXISTS, HSET, HGET, LPUSH+LPOP, SADD, SISMEMBER, 50 concurrent GETs and 200
-pipelined GETs. Valkey GLIDE is the baseline in each group, so a Ratio below
-1.00 means Respire is faster.
+EXISTS, HSET, HGET, LPUSH+LPOP, SADD, SISMEMBER, 50 concurrent GETs, 200
+auto-pipelined GETs (individually issued, overlapping calls) and 200 GETs in an
+explicit non-atomic batch (GLIDE `Batch` with `Exec`, Respire
+`RespireClient.CreateBatch()`). Valkey GLIDE is the baseline in each group, so a
+Ratio below 1.00 means Respire is faster.
 
-Both clients use their default configuration. GLIDE uses its native
-`GlideClient` API (one multiplexed connection, RESP3, Rust core over FFI).
-Both decode string replies to `string`. GLIDE's SET returns no result, so its
-SET cases return `Task`. Setup checks that both clients read the seeded values
-before it measures anything.
+Both clients use their default configuration, with RESP3 set explicitly on
+Respire to match GLIDE. GLIDE uses its native `GlideClient` API (one multiplexed
+connection, RESP3, Rust core over FFI). Each BenchmarkDotNet process connects
+only the client it measures, so GLIDE's Rust runtime never runs alongside a
+Respire measurement, and vice versa.
+
+Both decode string replies to `string`. Methods that decode a single reply await
+it inside the same `async ValueTask` wrapper on both clients. GLIDE's SET returns
+no result, so its SET cases return `Task`. Setup checks that the measured client
+reads the seeded values, including through its batch, before it measures
+anything.
 
 ## Run on GitHub Actions
 
