@@ -56,6 +56,15 @@ public class ReceiveBufferTests
             await Assert.That(grown.Array).IsNotSameReferenceAs(original.Array);
             using var handle = grown.Memory[17..].Pin();
             await Assert.That(GetNativeHandle(handle).IsAllocated).IsEqualTo(!pinned);
+            var shrunk = grown.Shrink(4096);
+
+            try
+            {
+                await Assert.That(shrunk.Array.Length).IsEqualTo(4096);
+                using var shrunkHandle = shrunk.Memory[17..].Pin();
+                await Assert.That(GetNativeHandle(shrunkHandle).IsAllocated).IsEqualTo(!pinned);
+            }
+            finally { shrunk.Return(); }
         }
         finally
         {

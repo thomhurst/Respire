@@ -33,6 +33,9 @@ internal readonly struct ReceiveBuffer
 
     public ReceiveBuffer Grow(int minimumLength) => Rent(minimumLength, _pinned);
 
+    /// <summary>Rents smaller replacement storage with the same pinning policy.</summary>
+    public ReceiveBuffer Shrink(int length) => Rent(length, _pinned);
+
     public void Return()
     {
         // Only the receive loop releases storage, after the last read using it has ended.
