@@ -46,7 +46,6 @@
     "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/RespFramingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ResponseRoutingBenchmarks.cs",
@@ -419,6 +418,36 @@
         "src/Respire/RespireClient.CommandHooks.cs",
         "src/Respire/Internal/CommandHookScope.cs",
         "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "resp-framing-public",
+      "fixture": "benchmarks/Respire.Benchmarks/RespFramingBenchmarks.cs",
+      "filter": "*RespFramingPublicBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "SetWithExpiry,ReverseRangeWithScores,SetWithExpiryPipeline,ReverseRangeWithScoresPipeline",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/Commands/CommandStructs.cs",
+        "src/Respire/Commands/CommandWriteSizeHint.cs",
+        "src/Respire/Commands/Verbs.cs",
+        "src/Respire/RespireExpiry.cs",
+        "src/Respire/Facets/SortedSetCommands.cs"
+      ]
+    },
+    {
+      "name": "resp-framing-serialization",
+      "fixture": "benchmarks/Respire.Benchmarks/RespFramingBenchmarks.cs",
+      "filter": "*RespFramingSerializationBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "WriteBulkInteger,WriteGetCommand,WriteSetOptions",
+      "zero-allocation-methods": "WriteBulkInteger,WriteGetCommand,WriteSetOptions",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/Commands/CommandStructs.cs",
+        "src/Respire/Commands/CommandWriteSizeHint.cs",
+        "src/Respire/Commands/Verbs.cs",
+        "src/Respire/RespireExpiry.cs"
       ]
     },
     {
