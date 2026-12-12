@@ -363,8 +363,10 @@
       "paths": [
         "src/Respire.Coordination/RespireFairLock.cs",
         "src/Respire.Coordination/RespireFencedLock.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
         "src/Respire.Coordination/CoordinationWaitAdmission.cs",
-        "src/Respire.Coordination/CoordinationCommandHooks.cs"
+        "src/Respire.Coordination/CoordinationCommandHooks.cs",
+        "src/Respire/RespireLock*.cs"
       ]
     },
     {
@@ -376,6 +378,7 @@
       "redis-server": true,
       "paths": [
         "src/Respire.Coordination/RespireFencedLock.cs",
+        "src/Respire.Coordination/RespireCoordination.cs",
         "src/Respire.Coordination/CoordinationCommandHooks.cs",
         "src/Respire/RespireLock*.cs",
         "src/Respire/RespireClient.NativeLocks.cs",
