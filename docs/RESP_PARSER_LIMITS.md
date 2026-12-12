@@ -91,8 +91,9 @@ the next response. Aggregate growth does not change this or the large-bulk direc
 
 ## Performance validation
 
-Parser changes need a pinned baseline/candidate/baseline comparison on net10.0. Start it by adding the
-`run-aggregate-benchmarks` label; reapply the label to measure a newer head. The workflow validates both
+Parser changes need a pinned baseline/candidate/baseline comparison on net11.0. Start it by adding the
+`run-performance-benchmarks` label, which runs the `aggregate-parsing` and `aggregate-payload` classes
+when parser sources change; reapply the label to measure a newer head. The workflow validates both
 builds before measuring and keeps revisions, reports and logs as artifacts. Correctness stays covered
 on net8.0 and net10.0.
 
