@@ -1,0 +1,194 @@
+.editor {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--resp-rule);
+  border-radius: 8px;
+  background: var(--resp-surface);
+  box-shadow: 0 1px 0 var(--resp-rule), 0 24px 48px -32px rgba(26, 28, 36, 0.35);
+}
+
+.tabBar {
+  display: flex;
+  border-bottom: 1px solid var(--resp-rule);
+  border-radius: 8px 8px 0 0;
+  background: var(--resp-paper);
+}
+
+.tab {
+  padding: 0.55rem 1rem;
+  border-right: 1px solid var(--resp-rule);
+  background: var(--resp-surface);
+  color: var(--resp-ink);
+  font: 500 0.8rem var(--ifm-font-family-monospace);
+  border-radius: 8px 0 0 0;
+}
+
+.body {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 21rem;
+  padding: 1rem 0 1.25rem;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.86rem;
+  line-height: 1.75;
+}
+
+.gutter {
+  display: flex;
+  flex-direction: column;
+  padding: 0 0.9rem 0 1rem;
+  color: var(--resp-ink-soft);
+  opacity: 0.55;
+  text-align: right;
+  user-select: none;
+}
+
+.code {
+  position: relative;
+  min-width: 0;
+  padding-right: 1.25rem;
+}
+
+.line {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.completions { display: grid; }
+
+.completion { grid-area: 1 / 1; }
+
+.completionHidden { visibility: hidden; }
+
+.kw { color: var(--resp-bulk); }
+.type { color: var(--resp-integer); }
+.str { color: var(--resp-simple); }
+
+.completed {
+  border-bottom: 1px dotted var(--resp-ink-soft);
+}
+
+.inlay {
+  display: inline-block;
+  margin-left: 0.6ch;
+  padding: 0 0.45rem;
+  border-radius: 4px;
+  background: var(--resp-sunken);
+  color: var(--resp-ink-soft);
+  font-family: var(--ifm-font-family-base);
+  font-size: 0.8rem;
+  font-style: italic;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.inlayHit {
+  background: color-mix(in srgb, var(--resp-simple) 14%, transparent);
+  color: var(--resp-simple);
+}
+
+.popup {
+  width: min(100%, 27rem);
+  margin-top: 0.35rem;
+  border: 1px solid var(--resp-rule);
+  border-radius: 6px;
+  background: var(--resp-surface);
+  box-shadow: 0 16px 32px -20px rgba(26, 28, 36, 0.4);
+  opacity: 0;
+  transform: translateY(-4px);
+  transition: opacity 0.18s ease-out, transform 0.18s ease-out;
+}
+
+.popupOpen {
+  opacity: 1;
+  transform: none;
+}
+
+.list {
+  margin: 0;
+  padding: 0.3rem;
+  list-style: none;
+}
+
+.list:focus-visible {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.option {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.optionActive {
+  background: color-mix(in srgb, var(--ifm-color-primary) 14%, transparent);
+}
+
+.glyph {
+  width: 0.8rem;
+  height: 0.8rem;
+  border-radius: 2px;
+}
+
+/* Method and property glyphs, in the shapes and hues .NET editors use. */
+.method {
+  background: var(--resp-push);
+  transform: rotate(45deg) scale(0.8);
+}
+
+.property {
+  border: 2px solid var(--resp-integer);
+  border-radius: 50%;
+}
+
+.name {
+  color: var(--resp-ink);
+  white-space: nowrap;
+}
+
+.optionActive .name { font-weight: 600; }
+
+.returns {
+  overflow: hidden;
+  color: var(--resp-ink-soft);
+  font-size: 0.78rem;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  margin: 0;
+  padding: 0.55rem 0.8rem;
+  border-top: 1px solid var(--resp-rule);
+  color: var(--resp-ink-soft);
+  font-family: var(--ifm-font-family-base);
+  font-size: 0.85rem;
+  line-height: 1.45;
+}
+
+.caption {
+  padding: 0.6rem 1rem;
+  border-top: 1px solid var(--resp-rule);
+  color: var(--resp-ink-soft);
+  font-size: 0.8rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .popup { transition: none; }
+}
+
+@media (max-width: 600px) {
+  .body { min-height: 0; font-size: 0.8rem; }
+  .gutter { display: none; }
+  .code { padding-left: 1rem; }
+  .returns { display: none; }
+}

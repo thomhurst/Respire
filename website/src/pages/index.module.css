@@ -16,73 +16,51 @@
 .push { --kind: var(--resp-push); }
 .payload { --kind: var(--resp-ink); }
 
-/* Hero: a quiet field of RESP bytes behind the name */
+/* Hero: the name, one plain sentence, and the editor */
 
 .hero {
-  position: relative;
-  overflow: hidden;
   border-bottom: 1px solid var(--resp-rule);
 }
 
-.field {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-
 .heroInner {
-  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
-  gap: 2.5rem clamp(2rem, 5vw, 5rem);
+  gap: 2.5rem clamp(2rem, 5vw, 4.5rem);
   align-items: center;
-  padding-top: clamp(3rem, 7vw, 6rem);
-  padding-bottom: clamp(3rem, 7vw, 6rem);
-  pointer-events: none;
+  padding-top: clamp(3rem, 7vw, 5.5rem);
+  padding-bottom: clamp(3rem, 7vw, 5.5rem);
 }
-
-.heroInner > * { pointer-events: auto; }
 
 .wordmark {
-  margin: 0 0 1.5rem;
-  font-family: var(--resp-font-display);
-  font-size: clamp(2.6rem, 6vw, 5rem);
-  font-stretch: 112.5%;
+  margin: 0;
+  font-size: clamp(3.4rem, 8vw, 6.25rem);
+  font-weight: 800;
+  letter-spacing: -0.055em;
+  line-height: 0.92;
+}
+
+.tagline {
+  margin: 1.1rem 0 0;
+  color: var(--resp-ink);
+  font-size: clamp(1.35rem, 2.3vw, 1.75rem);
   font-weight: 600;
-  letter-spacing: -0.06em;
-  line-height: 1;
-}
-
-.wordmark > span { display: block; }
-
-.wordmark i,
-.fragment i,
-.ok i {
-  margin-left: 0.12em;
-  color: var(--resp-ink-soft);
-  font-size: 0.28em;
-  font-stretch: 100%;
-  font-style: normal;
-  font-weight: 400;
-  letter-spacing: 0;
-  opacity: 0.6;
-  vertical-align: 0.2em;
-}
-
-.wordmarkLength {
-  margin-bottom: 0.15em;
-  color: var(--resp-bulk);
-  font-size: 0.36em;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
 }
 
 .lede {
   max-width: 30rem;
-  margin: 0;
+  margin: 1rem 0 0;
   color: var(--resp-ink-soft);
-  font-size: 1.2rem;
+  font-size: 1.12rem;
   line-height: 1.6;
+}
+
+.compat {
+  max-width: 30rem;
+  margin: 1.25rem 0 0;
+  color: var(--resp-ink-soft);
+  font-size: 0.88rem;
 }
 
 .heroCopy { min-width: 0; }
@@ -297,29 +275,12 @@
   font-weight: 600;
 }
 
-/* Sections: a giant RESP fragment, then copy beside a live demo */
+/* Sections: copy beside a live demo */
 
 .section {
   padding: clamp(3.5rem, 7vw, 6rem) 0;
   border-bottom: 1px solid var(--resp-rule);
 }
-
-.fragment {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.35em;
-  margin: 0 0 1.25rem -0.03em;
-  font-family: var(--resp-font-display);
-  font-size: clamp(1.9rem, 4vw, 3.2rem);
-  font-stretch: 112.5%;
-  font-weight: 600;
-  letter-spacing: -0.05em;
-  line-height: 1.05;
-}
-
-.fragment > span { min-width: 0; color: var(--kind); overflow-wrap: anywhere; }
-.fragment > .payload { color: var(--resp-ink); }
-.fragment b { font-weight: inherit; }
 
 .sectionGrid {
   display: grid;
@@ -358,27 +319,6 @@
 
 .cacheSection { background: var(--resp-surface); }
 
-.reasons {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0 2rem;
-  margin: 1.5rem 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.reasons li {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.75rem 0;
-  border-top: 1px solid var(--resp-rule);
-  color: var(--resp-ink-soft);
-  font-size: 0.94rem;
-}
-
-.reasons strong { color: var(--resp-ink); font-weight: 600; }
-
 .recipesSection { background: var(--resp-surface); }
 .recipesSection .sectionGrid { grid-template-columns: minmax(0, 4fr) minmax(0, 8fr); }
 .recipesSection .trace { background: var(--ifm-background-color); }
@@ -407,7 +347,80 @@
   font-size: 0.88rem;
 }
 
-/* Catalogue: the docs index as a RESP3 map reply */
+/* Three steps: a real sequence, so it is numbered */
+
+.stepsSection {
+  padding: clamp(3.5rem, 7vw, 6rem) 0;
+  border-bottom: 1px solid var(--resp-rule);
+}
+
+.stepsTitle {
+  margin: 0 0 2.25rem;
+  font-size: clamp(1.5rem, 2.2vw, 1.85rem);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2rem clamp(1.5rem, 3vw, 2.5rem);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.steps > li {
+  min-width: 0;
+  padding-top: 1rem;
+  border-top: 2px solid var(--resp-ink);
+  counter-increment: step;
+}
+
+.steps > li::before {
+  content: counter(step);
+  display: block;
+  margin-bottom: 0.5rem;
+  color: var(--ifm-color-primary);
+  font-size: 2.4rem;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+
+.steps h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1.1rem;
+}
+
+.steps p {
+  margin: 0 0 1rem;
+  color: var(--resp-ink-soft);
+  font-size: 0.97rem;
+}
+
+.steps :global(.theme-code-block) { margin: 0; }
+.steps pre code { font-size: 0.82rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.stepsMore {
+  margin: 2rem 0 0;
+  color: var(--resp-ink-soft);
+}
+
+.stepsMore a {
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+/* Under the hood: the protocol, for the curious */
+
+.underTheHood { background: var(--resp-sunken); }
+.underTheHood .trace { background: var(--resp-surface); }
+
+/* Catalogue: the docs index */
 
 .catalogueSection {
   padding: clamp(4rem, 8vw, 7.5rem) 0;
@@ -426,21 +439,10 @@
   font-size: 1.1rem;
 }
 
-.catalogueGroup h3 span,
-.catalogueGroup > p,
-.catalogue li > span {
-  font-family: var(--ifm-font-family-monospace);
-  font-weight: 500;
-}
-
-.catalogueGroup h3 span { color: var(--resp-bulk); }
-
-.catalogueGroup > p {
-  margin: 0.2rem 0 0.6rem;
+.catalogueGroup h3 {
   padding-bottom: 0.6rem;
+  margin-bottom: 0.4rem;
   border-bottom: 2px solid var(--resp-ink);
-  color: var(--resp-array);
-  font-size: 0.9rem;
 }
 
 .catalogue ul {
@@ -450,16 +452,7 @@
 }
 
 .catalogue li {
-  display: grid;
-  grid-template-columns: 2.6rem minmax(0, 1fr);
-  align-items: baseline;
   border-bottom: 1px solid var(--resp-rule);
-}
-
-.catalogue li > span {
-  color: var(--resp-bulk);
-  font-size: 0.78rem;
-  opacity: 0.75;
 }
 
 .catalogue li a {
@@ -470,7 +463,7 @@
 }
 .catalogue li a:hover { color: var(--ifm-color-primary); }
 
-/* Closing: +OK */
+/* Closing */
 
 .closing {
   padding: clamp(3.5rem, 7vw, 6rem) 0;
@@ -478,27 +471,7 @@
   background: var(--resp-surface);
 }
 
-.closingInner {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: clamp(1.5rem, 5vw, 5rem);
-  align-items: center;
-}
-
-.ok {
-  margin: 0;
-  font-family: var(--resp-font-display);
-  font-size: clamp(3.5rem, 9vw, 7rem);
-  font-stretch: 112.5%;
-  font-weight: 600;
-  letter-spacing: -0.07em;
-  line-height: 1;
-}
-
-.ok b {
-  color: var(--resp-simple);
-  font-weight: inherit;
-}
+.closingInner { display: block; }
 
 .closingCopy { max-width: 34rem; }
 
@@ -513,7 +486,7 @@
   .sectionGrid,
   .recipesSection .sectionGrid { grid-template-columns: minmax(0, 1fr); }
   .catalogue { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .closingInner { grid-template-columns: minmax(0, 1fr); }
+  .steps { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (max-width: 600px) {
@@ -521,8 +494,7 @@
   .home section > :global(.container) { padding-inline: 1rem; }
   .tracePanel { grid-template-columns: minmax(0, 1fr); }
   .traceStep:nth-of-type(2) { border-right: 0; border-bottom: 1px solid var(--resp-rule); }
-  .catalogue,
-  .reasons { grid-template-columns: minmax(0, 1fr); }
+  .catalogue { grid-template-columns: minmax(0, 1fr); }
   .install code { font-size: 0.78rem; }
   .hero .install { width: 100%; }
 }

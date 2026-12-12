@@ -1,15 +1,13 @@
-import {useRef, useState} from 'react';
+import {useState} from 'react';
 import clsx from 'clsx';
 import Link from '@docusaurus/Link';
 import CodeBlock from '@theme/CodeBlock';
 import Layout from '@theme/Layout';
 import Heading from '@theme/Heading';
-import ByteField from '@site/src/components/home/ByteField';
-import Encoder from '@site/src/components/home/Encoder';
 import BlockingDemo from '@site/src/components/home/BlockingDemo';
 import CacheRace from '@site/src/components/home/CacheRace';
 import PipelineDemo from '@site/src/components/home/PipelineDemo';
-import WireTicker from '@site/src/components/home/WireTicker';
+import CompletionHero from '@site/src/components/home/CompletionHero';
 import benchmarks from '@site/src/data/benchmark-headlines.json';
 import styles from './index.module.css';
 
@@ -193,54 +191,33 @@ function InstallCommand({className}) {
   );
 }
 
-// A giant RESP fragment used as a section's display line. Each line is
-// [prefix, payload]; the CRLF terminator is drawn small after it.
-function Fragment({lines, className}) {
-  return (
-    <p className={clsx(styles.fragment, className)} aria-hidden="true">
-      {lines.map(([prefix, payload], index) => (
-        <span key={index} className={styles[kindOf[prefix]]}>
-          <b>{prefix}</b>{payload}<i>\r\n</i>
-        </span>
-      ))}
-    </p>
-  );
-}
-
 function Hero() {
-  const field = useRef(null);
-
   return (
     <header className={styles.hero}>
-      <ByteField ref={field} className={styles.field} />
       <div className={clsx('container', styles.heroInner)}>
         <div className={styles.heroCopy}>
-          <Heading as="h1" className={styles.wordmark} aria-label="Respire">
-            <span className={styles.wordmarkLength} aria-hidden="true">$7<i>\r\n</i></span>
-            <span aria-hidden="true">Respire<i>\r\n</i></span>
-          </Heading>
-          <div className={styles.heroSide}>
-            <p className={styles.lede}>
-              A Redis client for .NET. Your calls go out as RESP, the replies come back as <code>string?</code>,{' '}
-              <code>long</code>, and your own types.
-            </p>
-            <div className={styles.actions}>
-              <Link className={styles.primaryButton} to="/docs/quick-start">Get started</Link>
-              <InstallCommand />
-            </div>
+          <Heading as="h1" className={styles.wordmark}>Respire</Heading>
+          <p className={styles.tagline}>Redis for .NET, minus the ceremony.</p>
+          <p className={styles.lede}>
+            Plain C# types in, plain C# types out. Caching, locks, queues and rate limits are a single call on the
+            client you already have.
+          </p>
+          <div className={styles.actions}>
+            <Link className={styles.primaryButton} to="/docs/quick-start">Get started</Link>
+            <InstallCommand />
           </div>
+          <p className={styles.compat}>Works with Redis, Valkey, KeyDB and other compatible servers, on .NET 10 and 11.</p>
         </div>
-        <Encoder onEncode={(text) => field.current?.pulse(text)} />
+        <CompletionHero />
       </div>
     </header>
   );
 }
 
-function Section({fragment, title, children, aside, className}) {
+function Section({title, children, aside, className}) {
   return (
     <section className={clsx(styles.section, className)}>
       <div className="container">
-        <Fragment lines={fragment} />
         <div className={styles.sectionGrid}>
           <div className={styles.sectionCopy}>
             <Heading as="h2">{title}</Heading>
@@ -261,38 +238,38 @@ await redis.SetAsync("user:1", new User("Ada", 36),
 
 User? user = await redis.GetAsync<User>("user:1");`;
 
-const reasons = [
-  ['Real return types', <><code>string?</code>, <code>long</code>, <code>bool</code>, or your own <code>T?</code>. No value wrapper to unwrap.</>],
-  ['Reads from memory', `Server-assisted client caching. A cached string GET takes ${benchmarks.cacheGet.hit} and allocates nothing.`],
-  ['Pipelined by default', 'Concurrent calls share socket writes. There is no batching switch.'],
-  ['Blocking commands that work', <><code>BLPOP</code> and blocking stream reads get their own connections.</>],
-  ['Coordination built in', 'Locks, rate limiters, semaphores, leader election, queues, and stream workers.'],
-  ['Tests without Docker', 'An in-memory server with a fake clock runs your real client code.'],
-];
-
-function QuickStart() {
+function Steps() {
   return (
-    <Section
-      fragment={[['+', 'OK']]}
-      title="Connect, set, get. That is the setup."
-      aside={
-        <>
-          <CodeBlock language="csharp" title="Program.cs">{quickStart}</CodeBlock>
-          <ul className={styles.reasons}>
-            {reasons.map(([title, text]) => (
-              <li key={title}>
-                <strong>{title}</strong>
-                <span>{text}</span>
-              </li>
-            ))}
-          </ul>
-        </>
-      }>
-      <p>
-        One package, one connection string. There is no multiplexer to configure and no value wrapper to unwrap.
-      </p>
-      <Link to="/docs/getting-started">Build a small app in five minutes</Link>
-    </Section>
+    <section className={styles.stepsSection}>
+      <div className="container">
+        <Heading as="h2" className={styles.stepsTitle}>Up and running in three steps</Heading>
+        <ol className={styles.steps}>
+          <li>
+            <Heading as="h3">Add the package</Heading>
+            <p>One package covers the client, locks, pub/sub, streams, Cluster and Sentinel.</p>
+            <InstallCommand />
+          </li>
+          <li>
+            <Heading as="h3">Connect once</Heading>
+            <p>Create one client when your app starts and share it. It reconnects by itself.</p>
+            <CodeBlock language="csharp">{`await using var redis =
+    await RespireClient.ConnectAsync("redis://localhost");`}</CodeBlock>
+          </li>
+          <li>
+            <Heading as="h3">Read and write your types</Heading>
+            <p>Values are serialized as JSON by default. Expiry is a parameter.</p>
+            <CodeBlock language="csharp">{`await redis.SetAsync("user:1", new User("Ada", 36),
+    expiry: TimeSpan.FromMinutes(5));
+
+User? user = await redis.GetAsync<User>("user:1");`}</CodeBlock>
+          </li>
+        </ol>
+        <p className={styles.stepsMore}>
+          Using ASP.NET Core? <Link to="/docs/integrations/dependency-injection">Register it with AddRespire</Link>, or{' '}
+          <Link to="/docs/getting-started">build a small app in five minutes</Link>.
+        </p>
+      </div>
+    </section>
   );
 }
 
@@ -409,7 +386,6 @@ function Recipes() {
   return (
     <Section
       className={styles.recipesSection}
-      fragment={[['*', String(recipes.length)]]}
       title="The hard parts, one call each"
       aside={
         <div className={styles.trace}>
@@ -494,27 +470,18 @@ const catalogue = [
   },
 ];
 
-const utf8 = new TextEncoder();
-const lengthOf = (text) => utf8.encode(text).length;
-
-// The docs index, written out as the RESP3 map reply it would be.
 function Catalogue() {
   return (
     <section className={styles.catalogueSection}>
       <div className="container">
-        <Fragment lines={[['%', String(catalogue.length)]]} />
         <Heading as="h2" className={styles.catalogueTitle}>What the docs cover</Heading>
         <div className={styles.catalogue}>
           {catalogue.map((group) => (
             <div key={group.title} className={styles.catalogueGroup}>
-              <Heading as="h3">
-                <span className={styles.bulk}>${lengthOf(group.title)}</span> {group.title}
-              </Heading>
-              <p className={styles.array}>*{group.links.length}</p>
+              <Heading as="h3">{group.title}</Heading>
               <ul>
                 {group.links.map(([label, to]) => (
                   <li key={to}>
-                    <span aria-hidden="true">${lengthOf(label)}</span>
                     <Link to={to}>{label}</Link>
                   </li>
                 ))}
@@ -531,7 +498,6 @@ function Closing() {
   return (
     <section className={styles.closing}>
       <div className={clsx('container', styles.closingInner)}>
-        <p className={styles.ok} aria-hidden="true"><b>+</b>OK<i>\r\n</i></p>
         <div className={styles.closingCopy}>
           <Heading as="h2">Try Respire in your next .NET application.</Heading>
           <InstallCommand className={styles.installDark} />
@@ -551,46 +517,22 @@ export default function Home() {
     <Layout title="Redis client for .NET" description="Respire is a fast, typed, async-first Redis client for .NET with server-assisted client-side caching.">
       <main className={styles.home}>
         <Hero />
-        <WireTicker />
-        <QuickStart />
-        <Recipes />
-        <Section
-          fragment={[['$', '3'], ['', 'Ada']]}
-          title="Replies come back as C# types"
-          aside={<WireTrace />}>
-          <p>
-            Pick a command to see the frame Respire writes, the frame Redis sends back, and the value your code
-            receives. Errors become exceptions. Pushes become cache evictions.
-          </p>
-          <Link to="/docs/fundamentals/values-and-serialization">Values and serialization</Link>
-        </Section>
-        <Section
-          fragment={[['*', '2'], ['*', '2'], ['*', '2']]}
-          title="Concurrent callers share one socket write"
-          aside={<PipelineDemo />}>
-          <p>
-            Each <code>await</code> looks like its own round trip. Requests that arrive together are written to the
-            socket together, and replies are matched back in order. There is no batching switch to remember.
-          </p>
-          <Link to="/docs/performance">How the wire layer works</Link>
-        </Section>
         <Section
           className={styles.cacheSection}
-          fragment={[['>', '2'], ['', 'invalidate']]}
-          title="Hot reads never leave the process"
+          title="Repeat reads never leave your app"
           aside={
             <>
               <CacheRace />
               <p className={styles.scaleNote}>
-                Measured with BenchmarkDotNet on {benchmarks.runtime}: {benchmarks.cacheGet.server} for a Respire GET
-                from a local server, {benchmarks.cacheGet.hit} and 0 B allocated for a cache hit.{' '}
+                Measured with BenchmarkDotNet on {benchmarks.runtime}: {benchmarks.cacheGet.server} for a GET from a
+                local Redis server, {benchmarks.cacheGet.hit} and nothing allocated for a cache hit.{' '}
                 <Link to="/docs/benchmarks">See the benchmarks</Link>.
               </p>
             </>
           }>
           <p>
-            Turn on client-side caching and eligible reads stay in bounded process memory. Redis sends a{' '}
-            <code>&gt;</code> push frame when a key you read changes, and Respire evicts the stale copy for you.
+            Turn on client-side caching and the values you read stay in your app's memory. When a key changes, Redis
+            tells Respire, and the old copy is dropped. You don't write any invalidation code.
           </p>
           <CodeBlock language="csharp">{`var options = new RespireOptions
 {
@@ -599,18 +541,40 @@ export default function Home() {
 };`}</CodeBlock>
           <Link to="/docs/fundamentals/client-side-caching">Read about client-side caching</Link>
         </Section>
+        <Steps />
+        <Recipes />
         <Section
-          fragment={[['$', '5'], ['', 'BLPOP']]}
-          title="Blocking reads wait on their own connections"
+          title="Calls made together are sent together"
+          aside={<PipelineDemo />}>
+          <p>
+            Each <code>await</code> looks like its own round trip. Calls that happen at the same time are sent to
+            Redis together, and the replies are matched back to the right caller. There is no batching switch to
+            remember.
+          </p>
+          <Link to="/docs/performance">How Respire stays fast</Link>
+        </Section>
+        <Section
+          title="A worker waiting for a job never blocks the rest"
           aside={<BlockingDemo />}>
           <p>
-            <code>BLPOP</code> and blocking stream reads hold a connection until data arrives. Respire sends them over
-            a dedicated pool, so a worker waiting 30 seconds for a job never delays the GETs behind it.
+            Blocking reads such as <code>LeftPopAsync</code> with <code>waitFor</code> hold a connection until data
+            arrives. Respire gives them their own connections, so a worker waiting 30 seconds for a job never delays
+            the reads behind it.
           </p>
           <CodeBlock language="csharp">{`string? job = await redis.Lists.LeftPopAsync(
     "jobs",
     waitFor: TimeSpan.FromSeconds(30));`}</CodeBlock>
           <Link to="/docs/guides/blocking-queues">Build a work queue</Link>
+        </Section>
+        <Section
+          className={styles.underTheHood}
+          title="Under the hood"
+          aside={<WireTrace />}>
+          <p>
+            You never need to see it, but Redis talks a small text protocol called RESP. If you're curious, pick a
+            command to see what Respire sends, what Redis replies, and the value your code gets back.
+          </p>
+          <Link to="/docs/fundamentals/values-and-serialization">Values and serialization</Link>
         </Section>
         <Catalogue />
         <Closing />
