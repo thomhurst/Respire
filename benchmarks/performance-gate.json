@@ -769,11 +769,31 @@
       ]
     },
     {
-      "name": "unit-retry",
+      "name": "unit-retry-batch",
       "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
-      "filter": "*UnitRetryBenchmarks*",
-      "expected-case-count": 18,
-      "expected-methods": "Batch,Transaction",
+      "filter": "*UnitRetryBenchmarks.Batch*",
+      "expected-case-count": 9,
+      "expected-methods": "Batch",
+      "redis-server": true,
+      "retry-topologies": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-dimensions": "owner,policy,method",
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/RespireBatch*.cs",
+        "src/Respire/RespireTransaction*.cs",
+        "src/Respire/Batching/*.cs"
+      ]
+    },
+    {
+      "name": "unit-retry-transaction",
+      "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
+      "filter": "*UnitRetryBenchmarks.Transaction*",
+      "expected-case-count": 9,
+      "expected-methods": "Transaction",
       "redis-server": true,
       "retry-topologies": true,
       "retained-memory": true,
