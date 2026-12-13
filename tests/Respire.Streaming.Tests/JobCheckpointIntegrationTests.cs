@@ -14,6 +14,51 @@ namespace Respire.Streaming.Tests;
 public class JobCheckpointIntegrationTests(RedisTestContainer redis)
 {
     [Test]
+    [Arguments("2000", "1", true)]
+    [Arguments("2000\0", "1", false)]
+    [Arguments("2000\0\0", "1", false)]
+    [Arguments("2000", "1\0", false)]
+    public async Task ResumableJobValidatesMetadataBeforeCallingHandler(string runtime, string attempts, bool valid)
+    {
+        await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.StreamKey, ("_respire.job.id", "job"),
+            ("_respire.job.payload", "payload"), ("_respire.job.checkpoint", Guid.NewGuid().ToString("N")),
+            ("_respire.job.runtime", runtime), ("_respire.job.attempts", attempts));
+
+        var called = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var provider = Worker(client, new((_, _) =>
+        {
+            called.TrySetResult();
+            return ValueTask.FromResult(RespireStreamWorkerResult.Ack);
+        }), "runtime");
+        var worker = (BackgroundService)provider.GetRequiredService<IHostedService>();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await worker.StartAsync(deadline.Token);
+
+        try
+        {
+            var execution = worker.ExecuteTask!;
+            await Task.WhenAny(called.Task, execution).WaitAsync(deadline.Token);
+            await Assert.That(called.Task.IsCompleted).IsEqualTo(valid);
+
+            if (attempts != "1")
+            {
+                await Assert.That(async () => await execution).Throws<FormatException>();
+            }
+            else if (!valid)
+            {
+                await Assert.That(async () => await execution).Throws<InvalidOperationException>()
+                    .WithMessage("Resumable jobs require a valid positive _respire.job.runtime in milliseconds.");
+            }
+        }
+        finally
+        {
+            await worker.StopAsync(deadline.Token);
+        }
+    }
+
+    [Test]
     public async Task TransactionalEnqueuePreservesRuntimeAndDeduplicatesCheckpointIdentity()
     {
         await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);

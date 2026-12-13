@@ -599,6 +599,11 @@ internal sealed partial class RespireStreamWorker<THandler, TMessage>(
 
             if (previous is not null)
             {
+                if (previous.Contains('\0'))
+                {
+                    throw new FormatException("Invalid _respire.job.attempts value.");
+                }
+
                 totalAttempts = checked(totalAttempts + long.Parse(previous, System.Globalization.CultureInfo.InvariantCulture));
             }
 
@@ -638,7 +643,10 @@ internal sealed partial class RespireStreamWorker<THandler, TMessage>(
 
         if (runtime is not null)
         {
-            if (!long.TryParse(delivery.Entry.GetString("_respire.job.runtime"),
+            var runtimeText = delivery.Entry.GetString("_respire.job.runtime");
+
+            if (runtimeText is null || runtimeText.Contains('\0')
+                || !long.TryParse(runtimeText,
                     System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var runtimeMilliseconds)
                 || runtimeMilliseconds <= 0 || runtimeMilliseconds > uint.MaxValue - 1)
             {
