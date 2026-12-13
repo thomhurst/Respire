@@ -87,6 +87,49 @@ public partial class JobQueueIntegrationTests
     }
 
     [Test]
+    [Arguments("1-0", "-1")]
+    [Arguments("1-0", "9223372036854775808")]
+    [Arguments("1-0", "+1")]
+    [Arguments("$", "1")]
+    [Arguments("-", "1")]
+    [Arguments("+", "1")]
+    [Arguments("1", "1")]
+    [Arguments("1-", "1")]
+    [Arguments("x-0", "1")]
+    [Arguments("1-2-3", "1")]
+    [Arguments("1-0\0", "1")]
+    [Arguments("18446744073709551616-0", "1")]
+    [Arguments("1-18446744073709551616", "1")]
+    public async Task QueueEventsRejectInvalidNumericMetadata(string entryId, string attempt)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", entryId),
+            ("kind", "completed"), ("attempt", attempt));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        await Assert.That(async () => await reader.MoveNextAsync()).Throws<FormatException>();
+    }
+
+    [Test]
+    [Arguments("0-0", 0L)]
+    [Arguments("18446744073709551615-18446744073709551615", long.MaxValue)]
+    public async Task QueueEventsPreserveNumericMetadata(string entryId, long attempt)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", entryId),
+            ("kind", "completed"), ("attempt", attempt));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        await Assert.That(await reader.MoveNextAsync()).IsTrue();
+        await Assert.That(reader.Current.EntryId.ToString()).IsEqualTo(entryId);
+        await Assert.That(reader.Current.Attempt).IsEqualTo(attempt);
+    }
+
+    [Test]
     public async Task QueueStateRejectsTrailingNulsAndPreservesValidCounts()
     {
         await using var client = await ConnectAsync();
