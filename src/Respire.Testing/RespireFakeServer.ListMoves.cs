@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 
 namespace Respire.Testing;
 
@@ -46,9 +45,9 @@ public sealed partial class RespireFakeServer
             return Syntax(Token(args[0]));
         }
 
-        if (blocking && !TryListMoveTimeout(args[5], out _))
+        if (blocking && ParseMoveTimeout(args[5], out _) is { } error)
         {
-            return FakeReply.Error("ERR timeout is not a float or out of range");
+            return FakeReply.Error(error);
         }
 
         var count = 1L;
@@ -113,18 +112,20 @@ public sealed partial class RespireFakeServer
         return FakeReply.Array(values.Select(FakeReply.Bulk).ToArray());
     }
 
-    private static bool TryListMoveTimeout(ReadOnlySpan<byte> argument, out double seconds)
+    private static string? ParseMoveTimeout(ReadOnlySpan<byte> argument, out double seconds)
     {
-        const NumberStyles Styles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
-        return double.TryParse(argument, Styles, CultureInfo.InvariantCulture, out seconds)
-            && !argument.Contains((byte)0)
-            && double.IsFinite(seconds) && seconds >= 0 && seconds < long.MaxValue / 1000d;
+        if (!RedisScore.TryParse(argument, out seconds) || !double.IsFinite(seconds) || seconds >= long.MaxValue / 1000d)
+        {
+            return "ERR timeout is not a float or out of range";
+        }
+
+        return seconds < 0 ? "ERR timeout is negative" : null;
     }
 
     private LinkedListNode<ListMoveWaiter> RegisterListMoveLocked(Connection connection, byte[][] arguments, long started)
     {
         // A null move reply proves the handler accepted every argument, including timeout.
-        _ = TryListMoveTimeout(arguments[Token(arguments[0]) == "BZMOVE" ? 4 : 5], out var seconds);
+        _ = ParseMoveTimeout(arguments[Token(arguments[0]) == "BZMOVE" ? 4 : 5], out var seconds);
         var key = arguments[1];
 
         if (!_listMoveWaiters.TryGetValue(key, out var waiters))
