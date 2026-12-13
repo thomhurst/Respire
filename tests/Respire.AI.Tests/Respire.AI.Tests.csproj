@@ -9,6 +9,7 @@
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="Testcontainers.Redis" />
     <ProjectReference Include="../../src/Respire.AI/Respire.AI.csproj" />
+    <ProjectReference Include="../../src/Respire.Testing/Respire.Testing.csproj" />
     <Compile Include="../Respire.IntegrationTests/StandaloneRedisTestContainer.cs" Link="StandaloneRedisTestContainer.cs" />
     <Compile Include="../Respire.IntegrationTests/ModernRedisTestContainer.cs" Link="ModernRedisTestContainer.cs" />
     <Compile Include="../ContainerStartRetry.cs" Link="ContainerStartRetry.cs" />

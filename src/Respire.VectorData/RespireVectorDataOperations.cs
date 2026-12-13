@@ -30,6 +30,7 @@ internal static class RespireVectorDataOperations
         }
 
         if (document.Fields.TryGetValue("vector_score", out var value)
+            && value is not null && !value.Contains('\0')
             && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var score))
         {
             if (double.IsFinite(score))

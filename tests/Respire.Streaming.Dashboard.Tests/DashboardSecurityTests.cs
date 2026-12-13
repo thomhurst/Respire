@@ -166,6 +166,56 @@ public class DashboardSecurityTests(RedisTestContainer redis)
         await Assert.That(invalidId.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
     }
 
+    [Test, Arguments(false), Arguments(true)]
+    public async Task RetryRejectsNulTerminatedComponentsBeforeMovingTheEntry(bool multipart)
+    {
+        await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);
+        await client.Streams.CreateGroupAsync("{dash}:source", "g", RespireStreamId.Beginning);
+        using var added = await client.ExecuteAsync("XADD", ["{dash}:dead", "1-2", "_respire.source_id", "1-0",
+            "_respire.group", "g", "_respire.attempt", "1", "_respire.reason", "failed", "_respire.exception_type", "", "payload", "order"]);
+        await using var app = await CreateApplication(client);
+        using var http = app.GetTestClient();
+        http.DefaultRequestHeaders.Add("X-Test-Role", "operator");
+        using var page = await http.GetAsync("/workers/");
+        string html = await page.Content.ReadAsStringAsync();
+        string token = Regex.Match(html, "name=\"__RequestVerificationToken\" value=\"([^\"]+)\"").Groups[1].Value;
+        http.DefaultRequestHeaders.Add("Cookie", page.Headers.GetValues("Set-Cookie").First().Split(';')[0]);
+
+        foreach (string id in new[] { "1\0-2", "1-2\0" })
+        {
+            using var invalid = await RetryAsync(id);
+            await Assert.That(invalid.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+            if (multipart)
+            {
+                await Assert.That(await invalid.Content.ReadAsStringAsync()).Contains("The entry ID is invalid.");
+            }
+
+            await Assert.That(await client.Streams.CountAsync("{dash}:dead")).IsEqualTo(1);
+            await Assert.That(await client.Streams.CountAsync("{dash}:source")).IsEqualTo(0);
+        }
+
+        using var valid = await RetryAsync("1-2");
+        await Assert.That(valid.StatusCode).IsEqualTo(HttpStatusCode.SeeOther);
+        await Assert.That(await client.Streams.CountAsync("{dash}:dead")).IsEqualTo(0);
+        await Assert.That(await client.Streams.CountAsync("{dash}:source")).IsEqualTo(1);
+
+        async Task<HttpResponseMessage> RetryAsync(string id)
+        {
+            // Multipart preserves the raw NUL even when the URL-encoded form reader rejects %00.
+            using HttpContent form = multipart ? new MultipartFormDataContent
+            {
+                { new StringContent(id), "id" },
+                { new StringContent(WebUtility.HtmlDecode(token)), "__RequestVerificationToken" },
+            } : new FormUrlEncodedContent(new Dictionary<string, string>
+            {
+                ["id"] = id,
+                ["__RequestVerificationToken"] = WebUtility.HtmlDecode(token),
+            });
+            return await http.PostAsync("/workers/0/retry", form);
+        }
+    }
+
     [Test]
     public async Task MissingPolicyIsRejectedAtMapping()
     {

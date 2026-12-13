@@ -337,7 +337,7 @@ public static class RespireDashboardExtensions
 
     private static bool IsEntryId(string? value)
     {
-        if (value is null || value.Length > 41)
+        if (value is null || value.Length > 41 || value.Contains('\0'))
         {
             return false;
         }
