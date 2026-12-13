@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 
 namespace Respire.Streaming;
 
@@ -37,7 +37,7 @@ public sealed partial class RespireJobQueue<T>
     {
         using var result = await _client.Scripts.ExecuteAsync(JobQueueControls.State, [ControlKey], [],
             cancellationToken).ConfigureAwait(false);
-        return new(result[0].AsString() == "1", long.Parse(result[1].AsString(), CultureInfo.InvariantCulture));
+        return new(result[0].AsString() == "1", RedisNumber.ParseInt64(result[1].AsString()));
     }
 }
 
