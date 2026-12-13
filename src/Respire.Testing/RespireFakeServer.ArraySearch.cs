@@ -57,16 +57,9 @@ public sealed partial class RespireFakeServer
                 continue;
             }
 
-            if (parsed == 0)
+            if (Math.Abs(parsed) <= 1e-28m && IsArrayNumberBelowDecimalRange(text))
             {
-                // TryParse can round a nonzero significand to zero. Ignore digits in the exponent.
-                int exponent = text.AsSpan().IndexOfAny('e', 'E');
-                ReadOnlySpan<char> significand = exponent < 0 ? text : text.AsSpan(0, exponent);
-
-                if (significand.ContainsAnyInRange('1', '9'))
-                {
-                    return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
-                }
+                return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
             }
 
             if (operation is "AND" or "OR" or "XOR")
@@ -107,6 +100,38 @@ public sealed partial class RespireFakeServer
         }
 
         return number is { } numeric ? FakeReply.Text(numeric.ToString("G29", CultureInfo.InvariantCulture)) : FakeReply.Null;
+    }
+
+    // TryParse rounds tiny values to zero or ±1e-28. Check the original leading digit's place.
+    private static bool IsArrayNumberBelowDecimalRange(ReadOnlySpan<char> text)
+    {
+        int marker = text.IndexOfAny('e', 'E');
+        ReadOnlySpan<char> significand = marker < 0 ? text : text[..marker];
+        int first = significand.IndexOfAnyInRange('1', '9');
+
+        if (first < 0)
+        {
+            return false;
+        }
+
+        int exponent = 0;
+
+        if (marker >= 0 && !int.TryParse(text[(marker + 1)..], NumberStyles.AllowLeadingSign,
+                CultureInfo.InvariantCulture, out exponent))
+        {
+            // A valid exponent beyond Int32 cannot be offset by the digits in a string.
+            return text[marker + 1] == '-';
+        }
+
+        int point = significand.IndexOf('.');
+
+        if (point < 0)
+        {
+            point = significand.Length;
+        }
+
+        int place = point - first - (first < point ? 1 : 0);
+        return (long)exponent + place < -28;
     }
 
     private sealed record ArrayPredicate(string Kind, byte[] Pattern, Regex? Expression);
