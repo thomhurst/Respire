@@ -10,8 +10,8 @@ public sealed class RespireJobEvent
     {
         Id = entry.Id;
         JobId = entry.GetString("job_id")!;
-        EntryId = new(entry.GetString("entry_id")!);
-        Attempt = RedisNumber.ParseInt64(entry.GetString("attempt")!);
+        EntryId = ParseEntryId(entry.GetString("entry_id"));
+        Attempt = ParseAttempt(entry.GetString("attempt"));
         Kind = entry.GetString("kind")!;
 
         string? percent = entry.GetString("percent");
@@ -22,6 +22,30 @@ public sealed class RespireJobEvent
         Reason = entry.GetString("reason");
         FlowKey = entry.GetString("flow_key");
         BatchKey = entry.GetString("batch_key");
+    }
+
+    private static RespireStreamId ParseEntryId(string? text)
+    {
+        int separator = text.AsSpan().IndexOf('-');
+
+        if (text is null || separator < 1
+            || !RedisNumber.TryParseUInt64(text.AsSpan(0, separator), out _)
+            || !RedisNumber.TryParseUInt64(text.AsSpan(separator + 1), out _))
+        {
+            throw new FormatException("The job event requires a numeric entry_id in milliseconds-sequence form.");
+        }
+
+        return new RespireStreamId(text);
+    }
+
+    private static long ParseAttempt(string? text)
+    {
+        if (!RedisNumber.TryParseUInt64(text, out ulong attempt) || attempt > long.MaxValue)
+        {
+            throw new FormatException("The job event requires a nonnegative Int64 attempt.");
+        }
+
+        return (long)attempt;
     }
 
     /// <summary>The event stream ID to persist after processing this event.</summary>
