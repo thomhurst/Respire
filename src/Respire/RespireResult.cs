@@ -1,7 +1,6 @@
 using System.Buffers.Text;
 using System.Collections;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Respire.Internal;
@@ -169,7 +168,7 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
 
         var text = value.AsString();
 
-        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsed))
+        if (ReplyDouble.TryParse(text, out double parsed))
         {
             return parsed;
         }

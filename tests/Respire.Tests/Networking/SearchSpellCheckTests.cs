@@ -108,6 +108,7 @@ public class SearchSpellCheckTests
     [Arguments("*1\r\n*3\r\n+TERM\r\n+x\r\n*1\r\n*2\r\n+-1\r\n+y\r\n")]
     [Arguments("*1\r\n*3\r\n+TERM\r\n+x\r\n*1\r\n*2\r\n+inf\r\n+y\r\n")]
     [Arguments("*1\r\n*3\r\n+TERM\r\n+x\r\n*1\r\n*2\r\n+0\r\n:1\r\n")]
+    [Arguments("*1\r\n*3\r\n+TERM\r\n+x\r\n*1\r\n*2\r\n$5\r\n1.25\0\r\n+y\r\n")]
     public async Task MalformedSpellcheckRepliesAreRejected(string reply)
     {
         await using var server = Server(_ => reply);

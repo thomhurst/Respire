@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire.Search;
@@ -269,7 +269,7 @@ public sealed partial class RespireSearchClient
         {
             score = value.AsDouble();
         }
-        else if (!double.TryParse(RespireSearchReply.ReadString(value, SpellCheckCommand), NumberStyles.Float, CultureInfo.InvariantCulture, out score))
+        else if (!ReplyDouble.TryParse(RespireSearchReply.ReadString(value, SpellCheckCommand), out score))
         {
             throw RespireSearchReply.Unexpected(SpellCheckCommand, "a numeric score was expected");
         }

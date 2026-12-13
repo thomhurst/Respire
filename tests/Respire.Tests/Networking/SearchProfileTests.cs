@@ -329,6 +329,7 @@ public class SearchProfileTests
         object?[] invalidProfiles =
         [
             null, "profile", new object[] { "Time" }, Object("Time", "nope"), Object("Time", null),
+            Object("Time", "1.25\0"),
             Object("Time", "nan"), Object("Time", "inf"), Object("Type", "A", "Type", "B"),
             Object("", 1L), Object(2L, 1L), Object("Shards", "bad"), Object("Shards", new object[] { "bad" }),
             Object("Iterators profile", null), Object("Iterators profile", Object("Child iterators", 1L)),

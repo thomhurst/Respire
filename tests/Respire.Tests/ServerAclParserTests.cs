@@ -85,6 +85,19 @@ public class ServerAclParserTests
     }
 
     [Test]
+    [Arguments("0\0")]
+    [Arguments("1.25\0")]
+    public async Task LogRejectsNulTerminatedAge(string age)
+    {
+        using var reply = RespValue.Array(RespValue.Array(
+            Text("count"), RespValue.Integer(1), Text("reason"), Text("auth"), Text("context"), Text("toplevel"),
+            Text("object"), Text("AUTH"), Text("username"), Text("user"),
+            Text("age-seconds"), Text(age), Text("client-info"), Text("id=1")));
+
+        await Assert.That(() => AclParser.Log(in reply)).ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
     public async Task MalformedStructuresAndScalarRepliesAreRejected()
     {
         await Assert.That(() => AclParser.User(RespValue.Array(Text("flags")))).ThrowsExactly<RespireProtocolException>();

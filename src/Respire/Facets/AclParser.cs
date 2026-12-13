@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire;
@@ -172,7 +172,7 @@ internal static partial class AclParser
         {
             age = value.AsDouble();
         }
-        else if (!double.TryParse(Text(in value), NumberStyles.Float, CultureInfo.InvariantCulture, out age))
+        else if (!ReplyDouble.TryParse(Text(in value), out age))
         {
             throw new RespireProtocolException("ACL log age must be a finite nonnegative number.");
         }
