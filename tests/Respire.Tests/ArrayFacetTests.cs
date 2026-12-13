@@ -385,7 +385,50 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
-    public async Task InvalidRegexRepetitionsFailBeforeKeyLookup(int protocol)
+    public async Task RegexRangesAndRepeatedBoundsMatchRedis(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, "aa", "x", "b", "a");
+
+        async Task Check(string pattern, params ulong[] expected)
+        {
+            await Assert.That(await client.Arrays.GrepAsync("k", RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                .IsEquivalentTo(expected, CollectionOrdering.Matching);
+        }
+
+        await Check("[a-b-]", 0, 2, 3);
+        await Check("[-a-b]", 0, 2, 3);
+        await Check("[a-bx-z]", 0, 1, 2, 3);
+        await Check("a+{2}", 0);
+        await Check("a?{2}", 0, 1, 2, 3);
+        await Check("a{2}{2}");
+        await Check("^[a-b]+{2}$", 0);
+        await Check("^(a|b){1}{2}$", 0);
+        await Check("^a{,1}{2}$", 0, 3);
+        await Check("a{2}?", 0);
+        await Check("[a]*?", 0, 1, 2, 3);
+        await Check("[a]??", 0, 1, 2, 3);
+        await Check("a+?*", 0, 1, 2, 3);
+        await Check("a+?{2}", 0);
+
+        await client.Arrays.SetAsync("k", 4, "+", ",", "-", "]", "ab");
+        await Check("a+?b", 8);
+        await Check("[a-z]+?b", 8);
+        await Check("[]a-b]", 0, 2, 3, 7, 8);
+        await Check("[+--]", 4, 5, 6);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task InvalidRegexRangesAndRepetitionsFailBeforeKeyLookup(int protocol)
     {
         await using var server = new RespireFakeServer();
 #pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
@@ -411,6 +454,12 @@ public class ArrayFacetTests
             await Reject(pattern, "Maximum repetition in {} larger than 255");
         }
 
+        await Reject("[a-b-c]", "Invalid character range");
+        await Reject("[^a-b-c]", "Invalid character range");
+        await Reject("a{2}*", "Invalid use of repetition operators");
+        await Reject("[a]**", "Invalid use of repetition operators");
+        await Reject("a**", "Invalid use of repetition operators");
+        await Reject("a+{256}", "Maximum repetition in {} larger than 255");
         await Reject("a{b}", "Invalid contents of {}");
         await Reject("a{}", "Invalid contents of {}");
         await Reject("a{2,1}", "Invalid contents of {}");
