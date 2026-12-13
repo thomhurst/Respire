@@ -8,6 +8,47 @@ namespace Respire.Tests.Networking;
 public class ServerCommandTests
 {
     [Test]
+    public async Task ServerCommands_RejectTrailingNulsInNumericText()
+    {
+        await using var server = new FakeRespServer(
+            Array(Bulk("peak.allocated"), Bulk("12\0"), Bulk("fragmentation"), Bulk("1.25\0")),
+            Bulk("id=42\0 db=3\nid=7 db=2\0\0\n"),
+            Array(Array(Integer(7), Bulk("12\0"), Bulk("15"), Array(Bulk("PING")))),
+            Array(Array(Bulk("command"), Bulk("12.5\0"), Integer(2), Integer(3))),
+            Array(Bulk("master"), Bulk("55\0"), Array(Array(Bulk("localhost"), Bulk("6380"), Bulk("50\0")))),
+            Bulk("12\0"),
+            Array(Bulk("12\0"), Bulk("15.5")),
+            Array(Bulk("12.5"), Bulk("15.5\0")));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var memory = await client.Server.MemoryStatsAsync();
+        await Assert.That(memory.Values["peak.allocated"].AsInt64).IsNull();
+        await Assert.That(memory.Values["peak.allocated"].AsDouble).IsNull();
+        await Assert.That(memory.Values["fragmentation"].AsDouble).IsNull();
+
+        var clients = await client.Server.ClientsAsync();
+        await Assert.That(clients[0].Id).IsEqualTo(0);
+        await Assert.That(clients[0].Database).IsEqualTo(3);
+        await Assert.That(clients[1].Id).IsEqualTo(7);
+        await Assert.That(clients[1].Database).IsEqualTo(0);
+
+        var slowLog = await client.Server.SlowLogAsync();
+        await Assert.That(slowLog[0].Timestamp).IsEqualTo(DateTimeOffset.UnixEpoch);
+        await Assert.That(slowLog[0].Duration).IsEqualTo(TimeSpan.FromTicks(150));
+
+        var latency = await client.Server.LatestLatencyAsync();
+        await Assert.That(latency[0].Latest).IsEqualTo(DateTimeOffset.UnixEpoch);
+
+        var role = await client.Server.RoleAsync();
+        await Assert.That(role.ReplicationOffset).IsEqualTo(0);
+        await Assert.That(role.Replicas).IsEquivalentTo([new RespireReplicaInfo("localhost", 6380, 0)]);
+
+        await Assert.That(await client.Server.LastSaveAsync()).IsEqualTo(DateTimeOffset.UnixEpoch);
+        await Assert.That(await client.Server.TimeAsync()).IsEqualTo(DateTimeOffset.UnixEpoch.AddTicks(150));
+        await Assert.That(await client.Server.TimeAsync()).IsEqualTo(DateTimeOffset.UnixEpoch.AddSeconds(12));
+    }
+
+    [Test]
     public async Task ServerIntrospectionCommands_WriteExpectedFramesAndParseReplies()
     {
         const long slowLogTimestamp = 1_700_000_000;
