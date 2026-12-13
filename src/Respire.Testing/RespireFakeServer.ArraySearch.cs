@@ -224,35 +224,66 @@ public sealed partial class RespireFakeServer
     private sealed class ArrayGlobLimitException : Exception;
     private const int ArrayGlobWorkLimit = 1_000_000;
 
-    private static string? NormalizeArrayRegexRepetitions(ref string pattern)
+    private static string? NormalizeArrayRegex(ref string pattern)
     {
-        StringBuilder? normalized = null;
-        int copied = 0;
+        if (pattern.AsSpan().IndexOfAny('[', '{') < 0)
+        {
+            return null;
+        }
+
+        var normalized = new StringBuilder(pattern.Length);
+        Stack<int> groups = new();
+        int atomStart = -1;
+        bool repeated = false;
 
         for (int i = 0; i < pattern.Length; i++)
         {
-            if (pattern[i] == '[')
+            char token = pattern[i];
+
+            if (token is '*' or '+' or '?')
             {
-                // Escapes are already excluded. A leading ']' is a literal class member.
-                i++;
-
-                if (i < pattern.Length && pattern[i] == '^')
+                if (repeated || atomStart < 0)
                 {
-                    i++;
+                    return "Invalid use of repetition operators";
                 }
 
-                i = pattern.IndexOf(']', Math.Min(i + 1, pattern.Length));
-
-                if (i < 0)
-                {
-                    break; // Regex will reject the unterminated class.
-                }
-
+                normalized.Append(token);
+                repeated = true;
                 continue;
             }
 
-            if (pattern[i] != '{')
+            if (token != '{')
             {
+                repeated = false;
+                atomStart = normalized.Length;
+
+                if (token == '[')
+                {
+                    if (ReadClass(pattern, i, out int close) is string error)
+                    {
+                        return error;
+                    }
+
+                    normalized.Append(pattern, i, close - i + 1);
+                    i = close;
+                    continue;
+                }
+
+                if (token == '(')
+                {
+                    groups.Push(atomStart);
+                    atomStart = -1;
+                }
+                else if (token == ')' && groups.TryPop(out int opening))
+                {
+                    atomStart = opening;
+                }
+                else if (token == '|')
+                {
+                    atomStart = -1;
+                }
+
+                normalized.Append(token);
                 continue;
             }
 
@@ -293,31 +324,71 @@ public sealed partial class RespireFakeServer
                 return "Maximum repetition in {} larger than 255";
             }
 
-            if (pattern[start] == ',' || end != i)
+            if (atomStart < 0)
             {
-                normalized ??= new StringBuilder(pattern.Length);
-                normalized.Append(pattern, copied, start - copied);
-
-                if (pattern[start] == ',')
-                {
-                    normalized.Append('0');
-                }
-                else if (start == end)
-                {
-                    normalized.Append('1');
-                }
-
-                normalized.Append(pattern, start, end - start);
-                copied = i;
+                return "Invalid use of repetition operators";
             }
+
+            // Redis applies a second bound to the entire repetition. .NET needs a group.
+            if (repeated)
+            {
+                normalized.Insert(atomStart, "(?:").Append(')');
+            }
+
+            normalized.Append('{');
+
+            if (pattern[start] == ',')
+            {
+                normalized.Append('0');
+            }
+            else if (start == end)
+            {
+                normalized.Append('1');
+            }
+
+            normalized.Append(pattern, start, end - start).Append('}');
+            repeated = true;
         }
 
-        if (normalized is not null)
-        {
-            pattern = normalized.Append(pattern, copied, pattern.Length - copied).ToString();
-        }
-
+        pattern = normalized.ToString();
         return null;
+
+        static string? ReadClass(string text, int opening, out int close)
+        {
+            int member = opening + 1;
+
+            if (member < text.Length && text[member] == '^')
+            {
+                member++;
+            }
+
+            // Escapes are excluded. A leading ']' is a literal class member.
+            close = text.IndexOf(']', Math.Min(member + 1, text.Length));
+
+            if (close < 0)
+            {
+                return "Missing ']'";
+            }
+
+            while (member + 2 < close)
+            {
+                if (text[member + 1] != '-')
+                {
+                    member++;
+                    continue;
+                }
+
+                // A range consumes both endpoints. Only a final '-' can follow it directly.
+                member += 3;
+
+                if (member + 1 < close && text[member] == '-')
+                {
+                    return "Invalid character range";
+                }
+            }
+
+            return null;
+        }
 
         static int ReadBound(string text, ref int index)
         {
@@ -431,7 +502,7 @@ public sealed partial class RespireFakeServer
 
                 try
                 {
-                    if (NormalizeArrayRegexRepetitions(ref text) is string error)
+                    if (NormalizeArrayRegex(ref text) is string error)
                     {
                         return FakeReply.Error("ERR invalid regular expression: " + error);
                     }
