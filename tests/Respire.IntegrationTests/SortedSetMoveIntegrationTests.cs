@@ -26,8 +26,10 @@ public class SortedSetMoveIntegrationTests(Redis812Container fixture)
 
             var lowest = await Move(view, mode, count: 2, descending: false);
             lowest.Should().Equal(new RespireSortedSetEntry("a", 1), new RespireSortedSetEntry("b", 2));
+#pragma warning disable RESP011 // Check the entire two-member destination for extra members and incorrect scores.
             (await view.SortedSets.RangeWithScoresAsync("{s}:dst")).Should().Equal(
                 new RespireSortedSetEntry("a", 1), new RespireSortedSetEntry("b", 2));
+#pragma warning restore RESP011
 
             var highest = await Move(view, mode, count: 5, descending: true);
             highest.Should().Equal(new RespireSortedSetEntry("c", 3));

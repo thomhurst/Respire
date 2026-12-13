@@ -314,8 +314,12 @@ public class CacheMutationDispatchIntegrationTests(RedisTestContainer fixture)
 
             foreach (var readOnly in new[] { true, false })
             {
+#pragma warning disable RESP013 // Each script mode needs a fresh SHA to trigger NOSCRIPT on its first execution.
                 var script = RespireScript.Create("return redis.call('GET', KEYS[1]) -- " + suffix + readOnly,
                     readOnly, cacheReadOnly: true);
+
+#pragma warning restore RESP013
+
                 // Exercise both the NOSCRIPT fallback and the subsequent EVALSHA dispatch.
                 for (var execution = 0; execution < 2; execution++)
                 {
