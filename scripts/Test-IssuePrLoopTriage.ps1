@@ -6,7 +6,7 @@ $errors = $null
 $driver = [Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot 'Start-IssuePrLoop.ps1'), [ref]$null, [ref]$errors)
 if ($errors.Count) { throw ($errors -join "`n") }
-foreach ($functionName in 'Get-TriageItem', 'Write-TriageResult') {
+foreach ($functionName in 'Get-TriageItem', 'Select-FreeAuditItems', 'Write-TriageResult') {
     $definition = $driver.Find({
         param($node)
         $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName
@@ -23,6 +23,7 @@ function Invoke-Locks([string[]]$Arguments) {
             $writes.Add("${name}=${seconds}")
             $expires[$name] = $now + $seconds
         }
+        'held' { return @{ ExitCode=0; Output=$script:busy } }
         'deferred' {
             $active = foreach ($key in $name -split ',') {
                 if ($expires[$key] -gt $now) { "$key=recorded" }
@@ -79,6 +80,11 @@ $TriageBatch = 1
 $script:lastIssues = foreach ($number in 18, 19) {
     [pscustomobject]@{ number = $number }
 }
+$script:busy = "issue-18`nissue-19"
+if (Get-TriageItem) { throw 'A busy batch must not dispatch' }
+$script:busy = 'issue-18'
+if ((Get-TriageItem).Items.Number -ne 19) { throw 'Fill the batch from free candidates' }
+$script:busy = ''
 $first = Get-TriageItem
 if ($first.Items.Number -ne 18) { throw 'Expected issue 18 in the first batch.' }
 Write-TriageResult $first.Items 'triaged: all items skipped; audited: none'

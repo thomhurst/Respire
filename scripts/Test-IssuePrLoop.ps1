@@ -98,3 +98,63 @@ if (((Get-ReasonReferences 'blocked by #12; run #45983690868' 7) -join ',') -ne 
 }
 
 Write-Host 'Issue/PR loop dispatch tests passed.'
+
+function Assert-Equal($Actual, $Expected, [string]$Message) {
+    if (($Actual | ConvertTo-Json -Compress -Depth 10) -ne ($Expected | ConvertTo-Json -Compress -Depth 10)) {
+        throw "$Message. Expected '$Expected', got '$Actual'."
+    }
+}
+
+
+function Invoke-Locks($Arguments) { @{ ExitCode = 0; Output = $script:busy } }
+$TriageBatch = 1
+$pool = @(@{Kind='pr'; Number=1}, @{Kind='issue'; Number=2})
+$script:busy = "pr-1`nissue-2"
+Assert-Equal @(Select-FreeAuditItems $pool).Count 0 'No worker for a busy batch'
+$script:busy = 'pr-1'
+Assert-Equal (Select-FreeAuditItems $pool).Number 2 'Replace busy items before limiting the batch'
+
+$repoSlug = 'test/repo'
+# A live driver owns the file only for the duration of its scan. Simulate
+# interruption before the success marker and then a second driver's arrival.
+$fixture = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N')))
+try {
+    $unitsFile = Join-Path $fixture 'units.jsonl'
+    $reportSlug = $repoSlug
+    $since = [datetime]::MinValue
+    $run = @{ Usage = @{ input_tokens = 30 } }
+    $script:lastPrs = @()
+    $issue = New-Candidate 'issue' 123 6 'abc' $false
+    Write-UnitRecord 'a' $issue 'opened #50 closing #45' '' 0 24
+    Write-UnitRecord 'b' $issue 'waiting #123: run 12345678' '' 0 11
+    $rows = @(Get-LoopRecords $unitsFile)
+    Assert-Equal $rows[0].number 123 'Keep the assignment separate from delivery'
+    Assert-Equal $rows[0].deliveryPr 50 'Identify the delivered PR'
+    Assert-Equal $rows[0].closingIssue 45 'Identify the actual child'
+    Assert-Equal $rows[0].usage.input_tokens 30 'Preserve provider usage'
+    Assert-Equal $rows[1].deliveryPr $null 'An issue waiting on a workflow is not a PR'
+    $scriptDir = New-Item -ItemType Directory -Path (Join-Path $fixture 'scripts')
+    Copy-Item (Join-Path $PSScriptRoot 'Invoke-IsolatedPowerShell.ps1') $scriptDir
+    $sweep = Join-Path $scriptDir 'sweep.ps1'
+    $log = Join-Path $fixture 'sweep.log'
+    $notice = 'Preserving worktree issue-1 : /fixture (new source or unknown output: test.txt)'
+    Set-Content $sweep @("Write-Host '$notice'", 'Write-Host "sweep: removed 0 registered worktrees"')
+    $failed = New-Item -ItemType Directory -Path (Join-Path $fixture 'failed')
+    $broken = Join-Path $scriptDir 'broken.ps1'
+    Set-Content $broken 'exit 1'
+    Invoke-LoopMaintenance $failed $broken (Join-Path $failed 'first.log') 'test/repo' 3>$null
+    Invoke-LoopMaintenance $failed $sweep (Join-Path $failed 'second.log') 'test/repo'
+    Assert-Equal @(Get-Content (Join-Path $failed 'maintenance.jsonl')).Count 1 'A completed failure also consumes one maintenance interval'
+    $active = [IO.File]::Open((Join-Path $fixture 'issue-pr-loop.maintenance'), 'OpenOrCreate', 'ReadWrite', 'None')
+    try {
+        Invoke-LoopMaintenance $fixture $sweep $log 'test/repo'
+        Assert-Equal (Test-Path $log) $false 'A concurrent driver must yield to ongoing maintenance'
+    } finally { $active.Dispose() }
+    $job = Start-ThreadJob -ScriptBlock ${function:Invoke-LoopMaintenance} -ArgumentList $fixture.FullName,$sweep,$log,'test/repo'
+    Receive-Job $job -Wait -AutoRemoveJob
+    Assert-Equal (Test-Path $log) $true 'A dropped handle permits immediate recovery'
+    if (-not (Test-Path (Join-Path $fixture 'issue-pr-loop.recovery'))) { throw "Incomplete sweep: $(Get-Content $log)" }
+    Assert-Equal (Get-Content (Join-Path $fixture 'issue-pr-loop.recovery')) $notice 'Publish preserved work for the next survey'
+    Invoke-LoopMaintenance $fixture $sweep $log 'test/repo'
+    Assert-Equal @(Get-Content (Join-Path $fixture 'maintenance.jsonl')).Count 1 'Share a completed scan across drivers'
+} finally { Remove-Item -LiteralPath $fixture -Recurse -Force }

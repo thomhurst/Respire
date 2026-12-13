@@ -62,7 +62,7 @@
 #     published detached snapshots with -StaleDays <n>
 # -WhatIf only reads lock status: it acquires nothing and deletes nothing.
 #
-# Run it once per loop iteration (cheap: ~3 gh calls in bulk, plus one association
+# Run it periodically from the shared background sweep (cheap: ~3 gh calls in bulk, plus one association
 # call per unmatched leftover — a set that shrinks to near-zero after the first run).
 #
 # Usage:  pwsh scripts/Remove-MergedWorktrees.ps1 [-Repo owner/name] [-WhatIf] [-StaleDays n] [-EvidenceRetentionDays n]
