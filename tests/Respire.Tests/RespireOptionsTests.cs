@@ -751,6 +751,17 @@ public class RespireOptionsTests
     }
 
     [Test]
+    [Arguments("3072\0")]
+    [Arguments("3072\0|Tls13")]
+    public async Task StackExchangeConnectionString_RejectsNullCharactersInTlsProtocols(string protocols)
+    {
+        var error = await Assert.That(() => RespireOptions.Parse($"localhost,ssl=true,sslProtocols={protocols}"))
+            .Throws<RespireConfigurationException>();
+
+        await Assert.That(error!.Message).Contains("sslProtocols");
+    }
+
+    [Test]
     [Arguments("999")]
     [Arguments("Tls12|999")]
     [Arguments("Unknown")]
