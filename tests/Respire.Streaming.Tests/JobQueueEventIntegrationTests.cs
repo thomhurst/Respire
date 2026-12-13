@@ -13,6 +13,29 @@ namespace Respire.Streaming.Tests;
 public partial class JobQueueIntegrationTests
 {
     [Test]
+    [Arguments("progress", 101)]
+    [Arguments("completed", 42)]
+    public async Task QueueEventsIgnoreInvalidPercentAndContinue(string kind, int percent)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"),
+            ("kind", kind), ("attempt", "1"), ("percent", percent));
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "next"), ("entry_id", "2-0"),
+            ("kind", "progress"), ("attempt", "1"), ("percent", 42));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        await Assert.That(await reader.MoveNextAsync()).IsTrue();
+        await Assert.That(reader.Current.Kind).IsEqualTo(kind);
+        await Assert.That(reader.Current.Percent).IsNull();
+
+        await Assert.That(await reader.MoveNextAsync()).IsTrue();
+        await Assert.That(reader.Current.JobId).IsEqualTo("next");
+        await Assert.That(reader.Current.Percent).IsEqualTo(42);
+    }
+
+    [Test]
     [Arguments("\0")]
     [Arguments("\0\0")]
     public async Task QueueEventsRejectTrailingNuls(string suffix)

@@ -14,6 +14,31 @@ namespace Respire.Streaming.Tests;
 public class JobCheckpointIntegrationTests(RedisTestContainer redis)
 {
     [Test]
+    [Arguments(101L, null)]
+    [Arguments(4294967297L, null)]
+    [Arguments(-1L, null)]
+    [Arguments(0L, 0)]
+    [Arguments(100L, 100)]
+    public async Task CheckpointReaderValidatesPercentBeforeNarrowing(long stored, int? expected)
+    {
+        await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);
+        var queue = Queue(client);
+        string identity = Guid.NewGuid().ToString("N");
+        string key = queue.StreamKey + ":checkpoint:" + identity;
+        RespireStreamId entry = await client.Streams.AddAsync(queue.StreamKey, ("_respire.job.checkpoint", identity));
+        var seed = RespireScript.Create("""
+            return redis.call('SET', KEYS[1], cmsgpack.pack({'cursor', 'state', tonumber(ARGV[1])}))
+            """);
+        using var result = await client.Scripts.ExecuteAsync(seed, [key], [stored]);
+
+        RespireJobCheckpoint? checkpoint = await RespireJobCheckpoints.ReadAsync(client, queue.StreamKey, entry);
+        await Assert.That(checkpoint).IsNotNull();
+        await Assert.That(checkpoint!.Cursor).IsEqualTo("cursor");
+        await Assert.That(Encoding.UTF8.GetString(checkpoint.State.Span)).IsEqualTo("state");
+        await Assert.That(checkpoint.Percent).IsEqualTo(expected);
+    }
+
+    [Test]
     [Arguments("2000", "1", true)]
     [Arguments("2000\0", "1", false)]
     [Arguments("2000\0\0", "1", false)]
