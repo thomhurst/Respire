@@ -24,13 +24,21 @@ public class ArrayFacetTests
         var arrays = client.Arrays;
         await arrays.SetAsync("letters", 0, new RespireValue[] { "a", "b", "A", "1", "0", new byte[] { 0x80 }, new byte[] { 0xff } });
 
-        ValueTask<ulong[]> Glob(byte start, byte end) => arrays.GrepAsync("letters", RespireArrayBound.First, RespireArrayBound.Last,
-            new RespireArrayPredicate(RespireArrayPredicateKind.Glob, new byte[] { (byte)'[', start, (byte)'-', end, (byte)']' }));
+        ValueTask<ulong[]> Glob(byte start, byte end, bool ignoreCase = false) =>
+            arrays.GrepAsync("letters", RespireArrayBound.First, RespireArrayBound.Last,
+            [new RespireArrayPredicate(RespireArrayPredicateKind.Glob, new byte[] { (byte)'[', start, (byte)'-', end, (byte)']' })],
+            new RespireArrayGrepOptions { IgnoreCase = ignoreCase });
 
         await Assert.That(await Glob((byte)'a', 0xff)).IsEquivalentTo(new ulong[] { 0, 2, 3, 4, 6 });
         await Assert.That(await Glob(0xff, (byte)'a')).IsEquivalentTo(new ulong[] { 0, 2, 3, 4, 6 });
         await Assert.That(await Glob(0x80, 0xff)).IsEquivalentTo(new ulong[] { 5, 6 });
         await Assert.That(await Glob((byte)'a', (byte)'z')).IsEquivalentTo(new ulong[] { 0, 1 });
+
+        await Assert.That(await Glob(0x80, (byte)'a', ignoreCase: true)).IsEmpty();
+        await Assert.That(await Glob((byte)'a', 0x80, ignoreCase: true)).IsEmpty();
+        await Assert.That(await Glob(0x80, 0xfe, ignoreCase: true)).IsEquivalentTo(new ulong[] { 5 });
+        await Assert.That(await Glob(0x80, 0xff, ignoreCase: true)).IsEmpty();
+        await Assert.That(await Glob(0xff, (byte)'a', ignoreCase: true)).IsEquivalentTo(new ulong[] { 0, 2, 3, 4, 6 });
     }
 
     [Test]

@@ -710,6 +710,9 @@ public sealed partial class RespireFakeServer
 
     private static byte ArrayFold(byte value) => value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + 32) : value;
 
+    // glibc tolower maps signed bytes back to 0..255 except 0xFF, which stays EOF (-1).
+    private static int FoldRangeByte(byte value) => value == byte.MaxValue ? -1 : ArrayFold(value);
+
     private static bool ArrayEqual(ReadOnlySpan<byte> value, ReadOnlySpan<byte> pattern, bool ignoreCase)
     {
         if (value.Length != pattern.Length)
@@ -847,8 +850,10 @@ public sealed partial class RespireFakeServer
 
                     var last = remaining[1];
                     var (lower, upper) = Signed(first) <= Signed(last) ? (first, last) : (last, first);
-                    matched |= Signed(actual) >= Signed(ignoreCase ? ArrayFold(lower) : lower)
-                        && Signed(actual) <= Signed(ignoreCase ? ArrayFold(upper) : upper);
+                    int candidate = ignoreCase ? FoldRangeByte(value) : Signed(value);
+                    matched |= ignoreCase
+                        ? candidate >= FoldRangeByte(lower) && candidate <= FoldRangeByte(upper)
+                        : candidate >= Signed(lower) && candidate <= Signed(upper);
                     remaining = remaining[2..];
                 }
                 else
