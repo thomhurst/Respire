@@ -116,7 +116,7 @@ public class ArrayFacetTests
             .IsEqualTo("79228162514264337593543950335");
 
         await arrays.SetAsync("c", 0, new RespireValue[] { "0x1p-93", "-0x0p999999999", "0x1p+" });
-        await Assert.That((await arrays.AggregateAsync("c", 0, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
+        await Assert.That((await arrays.AggregateAsync("c", 0, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1e-28");
         await Assert.That((await arrays.AggregateAsync("c", 1, 2, RespireArrayOperation.Or)).Integer).IsEqualTo(0L);
 
         foreach (var value in new[] { "0x1p96", "-0x1p-94", "0xffffffffffffffffffffffff.1", "0x1p999999999" })
@@ -169,11 +169,61 @@ public class ArrayFacetTests
         await arrays.SetAsync("a", 0, new RespireValue[] { underflow, "-0.00E-40", "1e-28", "-10e-29", "10e-29" });
 
         await Assert.That((await arrays.AggregateAsync("a", 1, 1, RespireArrayOperation.Sum)).NumericText).IsEqualTo("0");
-        await Assert.That((await arrays.AggregateAsync("a", 2, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
-        await Assert.That((await arrays.AggregateAsync("a", 3, 3, RespireArrayOperation.Sum)).NumericText).IsEqualTo("-1E-28");
-        await Assert.That((await arrays.AggregateAsync("a", 4, 4, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
+        await Assert.That((await arrays.AggregateAsync("a", 2, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1e-28");
+        await Assert.That((await arrays.AggregateAsync("a", 3, 3, RespireArrayOperation.Sum)).NumericText).IsEqualTo("-1e-28");
+        await Assert.That((await arrays.AggregateAsync("a", 4, 4, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1e-28");
         await Assert.That(async () => await arrays.AggregateAsync("a", 0, 0, RespireArrayOperation.Sum))
             .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task BitwiseAggregatesSkipInfiniteValues(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("k", 0, "inf", "7", "Infinity", "-inf", "-Infinity", "+inf", "+Infinity", "1e40");
+
+        foreach (var operation in new[] { RespireArrayOperation.And, RespireArrayOperation.Or, RespireArrayOperation.Xor })
+        {
+            await Assert.That((await arrays.AggregateAsync("k", 0, 6, operation)).Integer).IsEqualTo(7L);
+            await Assert.That((await arrays.AggregateAsync("k", 2, 6, operation)).IsNull).IsTrue();
+            await Assert.That(async () => await arrays.AggregateAsync("k", 7, 7, operation))
+                .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task NumericAggregatesFormatPowersOfTen(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("k", 0, "0.00001", "100000000000000000", "0.0001", "1e-28", "-1e-05", "-1e17", "100000000000000001");
+
+        foreach (var operation in new[] { RespireArrayOperation.Sum, RespireArrayOperation.Min, RespireArrayOperation.Max })
+        {
+            string[] expected = ["1e-05", "1e+17", "0.0001", "1e-28", "-1e-05", "-1e+17", "100000000000000001"];
+
+            for (int i = 0; i < expected.Length; i++)
+            {
+                await Assert.That((await arrays.AggregateAsync("k", (ulong)i, (ulong)i, operation)).NumericText).IsEqualTo(expected[i]);
+            }
+        }
     }
 
     [Test]
@@ -380,6 +430,16 @@ public class ArrayFacetTests
         await Check("^a{ }$", 0);
         await Check("[{]", 3);
         await Check("[]{}]", 3);
+
+        await client.Arrays.SetAsync("k", 0, "a", "b", "aa", "", "");
+        await Check("*a", 0, 2);
+        await Check("+a", 0, 2);
+        await Check("?a", 0, 2);
+        await Check("{2}a", 0, 2);
+        await Check("a|*b", 0, 1, 2);
+        await Check("(*a)", 0, 2);
+        await Check("[|*]a");
+        await Check("a|*{2}b", 0, 1, 2);
     }
 
     [Test]
@@ -449,7 +509,7 @@ public class ArrayFacetTests
             }
         }
 
-        foreach (string pattern in new[] { "a{256}", "a{1,256}", "a{,256}", "a{256,}", "a{999999999999}" })
+        foreach (string pattern in new[] { "{256}a", "a{256}", "a{1,256}", "a{,256}", "a{256,}", "a{999999999999}" })
         {
             await Reject(pattern, "Maximum repetition in {} larger than 255");
         }
