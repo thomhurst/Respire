@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Globalization;
-using System.Text;
 
 namespace Respire.Testing;
 
@@ -114,9 +113,12 @@ public sealed partial class RespireFakeServer
         return FakeReply.Array(values.Select(FakeReply.Bulk).ToArray());
     }
 
-    private static bool TryListMoveTimeout(byte[] argument, out double seconds)
-        => double.TryParse(Encoding.ASCII.GetString(argument), NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)
+    private static bool TryListMoveTimeout(ReadOnlySpan<byte> argument, out double seconds)
+    {
+        return double.TryParse(argument, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)
+            && !argument.Contains((byte)0)
             && double.IsFinite(seconds) && seconds >= 0 && seconds < long.MaxValue / 1000d;
+    }
 
     private LinkedListNode<ListMoveWaiter> RegisterListMoveLocked(Connection connection, byte[][] arguments, long started)
     {

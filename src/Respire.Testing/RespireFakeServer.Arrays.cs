@@ -19,10 +19,11 @@ public sealed partial class RespireFakeServer
         internal ulong Length => Items.Count == 0 ? 0 : Items.Last().Key + 1;
     }
 
-    private static ulong ArrayIndex(byte[] value, bool allowMaximum = false)
+    private static ulong ArrayIndex(ReadOnlySpan<byte> value, bool allowMaximum = false)
     {
-        if (!ulong.TryParse(System.Text.Encoding.ASCII.GetString(value), NumberStyles.None,
-            CultureInfo.InvariantCulture, out var index) || !allowMaximum && index == ulong.MaxValue)
+        if (value.Contains((byte)0)
+            || !ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
+            || !allowMaximum && index == ulong.MaxValue)
         {
             throw new FormatException("Invalid array index.");
         }
