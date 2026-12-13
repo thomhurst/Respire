@@ -305,6 +305,17 @@ public class ArrayFacetTests
         await Check("^[a-b]+{2}$", 0);
         await Check("^(a|b){1}{2}$", 0);
         await Check("^a{,1}{2}$", 0, 3);
+        await Check("a{2}?", 0);
+        await Check("[a]*?", 0, 1, 2, 3);
+        await Check("[a]??", 0, 1, 2, 3);
+        await Check("a+?*", 0, 1, 2, 3);
+        await Check("a+?{2}", 0);
+
+        await client.Arrays.SetAsync("k", 4, "+", ",", "-", "]", "ab");
+        await Check("a+?b", 8);
+        await Check("[a-z]+?b", 8);
+        await Check("[]a-b]", 0, 2, 3, 7, 8);
+        await Check("[+--]", 4, 5, 6);
     }
 
     [Test]
@@ -339,6 +350,8 @@ public class ArrayFacetTests
         await Reject("[a-b-c]", "Invalid character range");
         await Reject("[^a-b-c]", "Invalid character range");
         await Reject("a{2}*", "Invalid use of repetition operators");
+        await Reject("[a]**", "Invalid use of repetition operators");
+        await Reject("a**", "Invalid use of repetition operators");
         await Reject("a+{256}", "Maximum repetition in {} larger than 255");
         await Reject("a{b}", "Invalid contents of {}");
         await Reject("a{}", "Invalid contents of {}");

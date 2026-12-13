@@ -226,7 +226,7 @@ public sealed partial class RespireFakeServer
 
     private static string? NormalizeArrayRegex(ref string pattern)
     {
-        if (pattern.AsSpan().IndexOfAny('[', '{') < 0)
+        if (pattern.AsSpan().IndexOfAny("[{*+?") < 0)
         {
             return null;
         }
@@ -235,12 +235,32 @@ public sealed partial class RespireFakeServer
         Stack<int> groups = new();
         int atomStart = -1;
         bool repeated = false;
+        bool lazy = false;
 
         for (int i = 0; i < pattern.Length; i++)
         {
             char token = pattern[i];
 
-            if (token is '*' or '+' or '?')
+            if (repeated && !lazy && token == '?')
+            {
+                normalized.Append(token);
+                lazy = true;
+                continue;
+            }
+
+            // Redis allows another bound after any repetition and any quantifier after a lazy one.
+            // .NET needs a group. Open enclosing groups start before atomStart, so their offsets stay valid.
+            bool simple = token is '*' or '+' or '?';
+
+            if (repeated && (token == '{' || (lazy && simple)))
+            {
+                normalized.Insert(atomStart, "(?:").Append(')');
+                repeated = false;
+            }
+
+            lazy = false;
+
+            if (simple)
             {
                 if (repeated || atomStart < 0)
                 {
@@ -327,12 +347,6 @@ public sealed partial class RespireFakeServer
             if (atomStart < 0)
             {
                 return "Invalid use of repetition operators";
-            }
-
-            // Redis applies a second bound to the entire repetition. .NET needs a group.
-            if (repeated)
-            {
-                normalized.Insert(atomStart, "(?:").Append(')');
             }
 
             normalized.Append('{');
