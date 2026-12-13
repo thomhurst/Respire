@@ -71,6 +71,19 @@ public partial class JobQueueIntegrationTests
     }
 
     [Test]
+    public async Task QueueEventsReportMissingKindBeforeMissingAttempt()
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        var error = await Assert.That(async () => await reader.MoveNextAsync()).Throws<FormatException>();
+        await Assert.That(error.Message).Contains("kind");
+    }
+
+    [Test]
     public async Task QueueEventsPreserveZeroAttemptsAndProgressBounds()
     {
         await using var client = await ConnectAsync();
