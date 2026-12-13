@@ -27,6 +27,7 @@ public class ValidationTests
     }
 
     [Test, Arguments(null), Arguments(""), Arguments("invalid"), Arguments("Infinity")]
+    [Arguments("0.125\0"), Arguments("0.125\0\0")]
     public void InvalidSearchScoresHaveStoreDiagnostics(string? score)
     {
         var document = new RespireSearchDocument("movies:key", new Dictionary<string, string?> { ["vector_score"] = score });

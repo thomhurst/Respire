@@ -180,6 +180,7 @@ public class FilterValidationTests
     }
 
     [Test, Arguments("number", "NaN"), Arguments("boolean", "2"), Arguments("text", "s6f")]
+    [Arguments("number", "1\0")]
     public async Task InvalidFilterStorageFailsBeforeIo(string field, string text)
     {
         await using var client = RespireClient.Create("redis://127.0.0.1:1");

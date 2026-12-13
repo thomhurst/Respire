@@ -144,6 +144,7 @@ internal sealed class RespireSemanticCachingChatClient : DelegatingChatClient
         }
 
         if (!document.Fields.TryGetValue("vector_score", out var scoreText)
+            || scoreText is null || scoreText.Contains('\0')
             || !double.TryParse(scoreText, NumberStyles.Float, CultureInfo.InvariantCulture, out var distance)
             || !double.IsFinite(distance))
         {

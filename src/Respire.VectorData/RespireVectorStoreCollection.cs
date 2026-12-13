@@ -620,7 +620,8 @@ public sealed partial class RespireVectorStoreCollection<TRecord> : VectorStoreC
                 }
             }
             else if (filter.Kind == RespireVectorDataFilterKind.Boolean ? text is not "0" and not "1"
-                : !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) || !double.IsFinite(value))
+                : text.Contains('\0') || !double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+                    || !double.IsFinite(value))
             {
                 throw new ArgumentException($"Filter field '{filter.StorageName}' requires a finite invariant number or Boolean 0/1.", nameof(fields));
             }

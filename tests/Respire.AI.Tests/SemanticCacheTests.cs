@@ -7,6 +7,7 @@ using FluentAssertions;
 using Microsoft.Extensions.AI;
 using Respire.IntegrationTests;
 using Respire.Search;
+using Respire.Testing;
 using TUnit.Core;
 
 namespace Respire.AI.Tests;
@@ -30,6 +31,31 @@ public class SemanticCacheTests(ModernRedisTestContainer fixture)
         scenario.Provider.Calls.Should().Be(2);
         scenario.Embeddings.Calls.Should().Be(3);
         scenario.Embeddings.LastInput.Should().Be("far");
+    }
+
+    [Test]
+    public async Task MalformedDistanceFailsBeforeReadingCachedResponse()
+    {
+        await using var server = new RespireFakeServer();
+        var redis = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = RespireProtocol.Resp2
+        });
+        await using var scenario = new Scenario(redis, new() { Dimensions = 2, DistanceThreshold = 0.2, FailOpen = false });
+        string index = scenario.Prefix + "index";
+        var any = RespireFakeArgument.Any;
+        server.Expect("FT.CREATE", [index, "ON", "HASH", "PREFIX", "1", scenario.Prefix, "SCHEMA",
+            "scope", "TAG", "CASESENSITIVE", "vector", "VECTOR", "FLAT", "6", "TYPE", "FLOAT32", "DIM", "2", "DISTANCE_METRIC", "COSINE"],
+            response: RespireFakeResponse.Simple("OK"));
+        server.Expect("FT.SEARCH", [index, any, "RETURN", "1", "vector_score", "SORTBY", "vector_score", "ASC",
+            "LIMIT", "0", "1", "PARAMS", "2", any, any, "DIALECT", "2"],
+            response: RespireFakeResponse.Array(RespireFakeResponse.Integer(1), RespireFakeResponse.Bulk(scenario.Prefix + "key"),
+                RespireFakeResponse.Array(RespireFakeResponse.Bulk("vector_score"), RespireFakeResponse.Bulk("0.125\0"))));
+        server.Expect("FT.DROPINDEX", [index, "DD"], response: RespireFakeResponse.Simple("OK"));
+
+        var ask = () => scenario.Ask("near");
+        await ask.Should().ThrowAsync<InvalidOperationException>().WithMessage("Semantic search returned an invalid cosine distance.");
+        server.CommandHistory.Should().NotContain(command => command.Command == "HGET");
     }
 
     [Test, Arguments(2, 1.0, true), Arguments(3, 1.0, true), Arguments(2, 0.999, false), Arguments(3, 0.999, false)]
