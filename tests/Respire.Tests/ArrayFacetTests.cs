@@ -79,6 +79,9 @@ public class ArrayFacetTests
 
         await Assert.That(await Search("letters", "[a-z]")).IsEquivalentTo(new ulong[] { 0, 1, 3 });
         await Assert.That(await Search("letters", "-[a-z]")).IsEquivalentTo(new ulong[] { 3 });
+
+        await client.Arrays.SetAsync("symbols", 0, new RespireValue[] { "!", "+", "-", "[", "/" });
+        await Assert.That(await Search("symbols", "[!--[]")).IsEquivalentTo(new ulong[] { 0, 1, 2, 3 });
     }
 
     [Test]

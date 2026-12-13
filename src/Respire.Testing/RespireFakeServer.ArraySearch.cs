@@ -392,12 +392,14 @@ public sealed partial class RespireFakeServer
     {
         // Escapes have already been rejected. A leading ']' or '-' is a class member.
         bool inClass = false;
+        bool canStartRange = false;
 
         for (int i = 0; i < pattern.Length; i++)
         {
             if (!inClass && pattern[i] == '[')
             {
                 inClass = true;
+                canStartRange = true;
                 i++;
 
                 if (i < pattern.Length && pattern[i] == '^')
@@ -409,9 +411,25 @@ public sealed partial class RespireFakeServer
             {
                 inClass = false;
             }
-            else if (inClass && pattern[i] == '-' && i + 1 < pattern.Length && pattern[i + 1] == '[')
+            else if (inClass)
             {
-                return true;
+                if (pattern[i] == '-' && i + 1 < pattern.Length)
+                {
+                    if (pattern[i + 1] == '[')
+                    {
+                        return true;
+                    }
+
+                    // Consume the endpoint even when it is itself a hyphen, as in [!--[].
+                    if (canStartRange && pattern[i + 1] != ']')
+                    {
+                        i++;
+                        canStartRange = false;
+                        continue;
+                    }
+                }
+
+                canStartRange = true;
             }
         }
 
