@@ -222,6 +222,12 @@ public sealed class RespireCondition
     {
         if (Guard == GuardKind.Number)
         {
+            // .NET numeric parsers tolerate trailing NULs, including after an exponent.
+            if (!reply.IsEmpty && reply[^1] == 0)
+            {
+                return false;
+            }
+
             if (TryParseInfinity(reply, out var infinity))
             {
                 return Satisfies(IsInteger ? Math.Sign(infinity) : infinity.CompareTo(Number));

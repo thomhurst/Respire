@@ -13,6 +13,74 @@ namespace Respire.Streaming.Tests;
 public partial class JobQueueIntegrationTests
 {
     [Test]
+    [Arguments("\0")]
+    [Arguments("\0\0")]
+    public async Task QueueEventsRejectTrailingNuls(string suffix)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"),
+            ("kind", "progress"), ("attempt", "1"), ("percent", "42" + suffix));
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"),
+            ("kind", "progress"), ("attempt", "1" + suffix), ("percent", "42"));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        await Assert.That(await reader.MoveNextAsync()).IsTrue();
+        await Assert.That(reader.Current.Attempt).IsEqualTo(1L);
+        await Assert.That(reader.Current.Percent).IsNull();
+        await Assert.That(async () => await reader.MoveNextAsync()).Throws<FormatException>();
+    }
+
+    [Test]
+    public async Task QueueEventsPreserveZeroAttemptsAndProgressBounds()
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+
+        int[] bounds = [0, 100];
+
+        foreach (int percent in bounds)
+        {
+            await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"),
+                ("kind", "progress"), ("attempt", "0"), ("percent", percent));
+        }
+
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("job_id", "j"), ("entry_id", "1-0"),
+            ("kind", "completed"), ("attempt", "1"));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+
+        foreach (int percent in bounds)
+        {
+            await Assert.That(await reader.MoveNextAsync()).IsTrue();
+            await Assert.That(reader.Current.Attempt).IsEqualTo(0L);
+            await Assert.That(reader.Current.Percent).IsEqualTo(percent);
+        }
+
+        await Assert.That(await reader.MoveNextAsync()).IsTrue();
+        await Assert.That(reader.Current.Percent).IsNull();
+    }
+
+    [Test]
+    public async Task QueueStateRejectsTrailingNulsAndPreservesValidCounts()
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await Assert.That((await queue.GetStateAsync()).RateLimitHits).IsEqualTo(0L);
+
+        await client.Hashes.SetAsync(queue.ControlKey, "hits", "9223372036854775807");
+        await Assert.That((await queue.GetStateAsync()).RateLimitHits).IsEqualTo(long.MaxValue);
+
+        foreach (string hits in new[] { "7\0", "7\0\0" })
+        {
+            await client.Hashes.SetAsync(queue.ControlKey, "hits", hits);
+            await Assert.That(async () => await queue.GetStateAsync()).Throws<FormatException>();
+        }
+    }
+
+    [Test]
     public async Task DeserializationFailurePublishesTerminalFailureWithoutInvokingHandler()
     {
         await using var client = await ConnectAsync();

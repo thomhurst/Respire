@@ -1,4 +1,5 @@
 using System.Globalization;
+using Respire.Internal;
 
 namespace Respire.Streaming;
 
@@ -10,10 +11,14 @@ public sealed class RespireJobEvent
         Id = entry.Id;
         JobId = entry.GetString("job_id")!;
         EntryId = new(entry.GetString("entry_id")!);
-        Attempt = long.Parse(entry.GetString("attempt")!, CultureInfo.InvariantCulture);
+        Attempt = RedisNumber.ParseInt64(entry.GetString("attempt")!);
         Kind = entry.GetString("kind")!;
-        Percent = int.TryParse(entry.GetString("percent"), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+
+        string? percent = entry.GetString("percent");
+        Percent = percent is not null && !percent.EndsWith('\0')
+            && int.TryParse(percent, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
             ? value : null;
+
         Reason = entry.GetString("reason");
         FlowKey = entry.GetString("flow_key");
         BatchKey = entry.GetString("batch_key");

@@ -10,6 +10,19 @@ namespace Respire.Tests;
 public class GuardConditionTests
 {
     [Test]
+    [Arguments("1\0")]
+    [Arguments("1\0\0")]
+    [Arguments("1e0\0")]
+    [Arguments("1e0\0\0")]
+    public async Task NumberConditionsRejectTrailingNuls(string stored)
+    {
+        byte[] reply = Encoding.ASCII.GetBytes(stored);
+
+        await Assert.That(RespireCondition.NumberIs("key", RespireComparison.Equal, 1L).Matches(reply)).IsFalse();
+        await Assert.That(RespireCondition.NumberIs("key", RespireComparison.Equal, 1.0).Matches(reply)).IsFalse();
+    }
+
+    [Test]
     [Arguments("5", RespireComparison.LessThan, 10L, true)]
     [Arguments("5", RespireComparison.LessThan, 5L, false)]
     [Arguments("5", RespireComparison.LessThanOrEqual, 5L, true)]
