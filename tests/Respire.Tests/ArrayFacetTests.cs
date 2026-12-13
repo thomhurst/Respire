@@ -171,6 +171,45 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task RegexDistinguishesLiteralPunctuationFromPosixClasses(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, ".", ":", "=", "x", "a");
+
+        (string Pattern, ulong[] Expected)[] cases =
+        [
+            ("[.]", [0]),
+            ("[:]", [1]),
+            ("[=]", [2]),
+            ("[.a]", [0, 4]),
+            ("[a.]", [0, 4]),
+            ("[x][.]", [])
+        ];
+
+        foreach (var (pattern, expected) in cases)
+        {
+            await Assert.That(await client.Arrays.GrepAsync("k", RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                .IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+
+        foreach (var pattern in new[] { "[[:digit:]]", "[a[.x.]]", "[^[=x=]]", "[][:digit:]]" })
+        {
+            await Assert.That(async () => await client.Arrays.GrepAsync("missing", RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                .Throws<RespireServerException>().WithMessage("ERR Respire.Testing supports only ASCII ARGREP RE without escapes or POSIX classes");
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task AggregateSkipsBinaryNumbersButMatchesExactBytes(int protocol)
     {
         await using var server = new RespireFakeServer();
