@@ -12,6 +12,29 @@ namespace Respire.Streaming.Dashboard.Tests;
 public class DashboardIntegrationTests(RedisTestContainer redis)
 {
     [Test]
+    [Arguments("7\0")]
+    [Arguments("7x")]
+    [Arguments("9223372036854775808")]
+    public async Task InvalidRateLimitHitsOnlyAffectTheirQueue(string hits)
+    {
+        await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);
+        var options = new RespireDashboardOptions();
+        options.Streams.Add(new() { Name = "first", Stream = "{first}:jobs", Group = "workers", IsJobQueue = true });
+        options.Streams.Add(new() { Name = "second", Stream = "{second}:jobs", Group = "workers", IsJobQueue = true });
+        await client.Hashes.SetAsync("{first}:jobs:control", "hits", hits);
+        await client.Hashes.SetAsync("{second}:jobs:control", "hits", "9223372036854775807");
+
+        var snapshot = await new DashboardState(client, options).ReadAsync(default);
+        await Assert.That(snapshot.Streams[0].RateLimitHits).IsNull();
+        await Assert.That(snapshot.Streams[0].Error!).Contains("Rate limit");
+        await Assert.That(snapshot.Streams[1].RateLimitHits).IsEqualTo(long.MaxValue);
+
+        await client.Keys.DeleteAsync("{first}:jobs:control");
+        snapshot = await new DashboardState(client, options).ReadAsync(default);
+        await Assert.That(snapshot.Streams[0].RateLimitHits).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task JobQueueSnapshotAndPageExposeControlsWithoutLeakingUnavailableState()
     {
         await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using Respire.Internal;
 using StackExchange.Redis;
 using RedisSortedSetEntry = StackExchange.Redis.SortedSetEntry;
 
@@ -280,7 +281,7 @@ internal abstract partial class CompatDatabaseAsync
             return Send(RespireCommands.SortedSet.ZSCAN, arguments, flags, static result =>
             {
                 var reply = ((RedisResult[])result)!;
-                var nextCursor = unchecked((long)ulong.Parse((string)reply[0]!, CultureInfo.InvariantCulture));
+                var nextCursor = unchecked((long)ReplyInteger.Parse<ulong>((string)reply[0]!));
                 return new CompatSortedSetScan.Page(nextCursor, Entries(reply[1]));
             });
         });

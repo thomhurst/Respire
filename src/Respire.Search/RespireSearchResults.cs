@@ -1,5 +1,5 @@
-using System.Globalization;
 using Respire;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire.Search;
@@ -806,7 +806,7 @@ internal static class RespireSearchReply
     {
         RespireDataType.Integer => value.AsInteger(),
         RespireDataType.Double => checked((long)value.AsDouble()),
-        _ => long.Parse(value.AsString(), NumberStyles.Integer, CultureInfo.InvariantCulture),
+        _ => ReplyInteger.Parse<long>(value.AsString()),
     };
 
     internal static InvalidOperationException Unexpected(string command, string detail)

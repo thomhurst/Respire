@@ -17,6 +17,41 @@ public class SearchClientTests
     private static readonly byte[] EmptyResp3Search = "%2\r\n$13\r\ntotal_results\r\n:0\r\n$7\r\nresults\r\n*0\r\n"u8.ToArray();
 
     [Test]
+    [Arguments("$2\r\n7\0", false)]
+    [Arguments("$3\r\n7\0\0", false)]
+    [Arguments("$1\r\n7", true)]
+    [Arguments(":7", true)]
+    [Arguments(",7", true)]
+    public async Task IndexAndSearchCountsRequireCompleteNumbers(string count, bool valid)
+    {
+        await using var server = new FakeRespServer(1, FakeRespServer.PongReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "HELLO 3" => Hello,
+                "FT.INFO idx" => Encoding.ASCII.GetBytes($"*4\r\n+index_name\r\n+idx\r\n+num_docs\r\n{count}\r\n"),
+                _ => Encoding.ASCII.GetBytes($"%2\r\n+total_results\r\n{count}\r\n+results\r\n*0\r\n"),
+            },
+        };
+#pragma warning disable RESP010 // This Search wire-format scenario owns its client and scripted RESP replies.
+        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp3));
+#pragma warning restore RESP010
+        var search = new RespireSearchClient(client);
+        var query = new RespireSearchQuery(RespireSearchExpression.FromRaw("*"));
+
+        if (valid)
+        {
+            await Assert.That((await search.GetIndexInfoAsync("idx")).DocumentCount).IsEqualTo(7);
+            await Assert.That((await search.SearchAsync("idx", query)).Total).IsEqualTo(7);
+        }
+        else
+        {
+            await Assert.That(async () => await search.GetIndexInfoAsync("idx")).Throws<FormatException>();
+            await Assert.That(async () => await search.SearchAsync("idx", query)).Throws<FormatException>();
+        }
+    }
+
+    [Test]
     public async Task ChangingDocumentIdOnRecordCopyResetsDocumentKey()
     {
         var document = new RespireSearchDocument("old", new Dictionary<string, string?>());
