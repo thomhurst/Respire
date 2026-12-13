@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -45,6 +46,23 @@ public sealed partial class RespireFakeServer
             if (text.Length == 0 || text[^1] == '\0' || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
             {
                 continue;
+            }
+
+            var unsigned = text[0] is '+' or '-' ? text.AsSpan(1) : text.AsSpan();
+
+            if (unsigned.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!RedisScore.TryParseHexParts(unsigned[2..], out var mantissa, out var exponent))
+                {
+                    continue;
+                }
+
+                if (ArrayHexDecimalText(mantissa, exponent, text[0] == '-') is not { } decimalText)
+                {
+                    return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
+                }
+
+                text = decimalText;
             }
 
             if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
@@ -132,6 +150,36 @@ public sealed partial class RespireFakeServer
 
         int place = point - first - (first < point ? 1 : 0);
         return (long)exponent + place < -28;
+    }
+
+    private static string? ArrayHexDecimalText(BigInteger mantissa, int exponent, bool negative)
+    {
+        if (mantissa.IsZero)
+        {
+            return "0";
+        }
+
+        // Reject extreme exponents before shifting. Only the boundary bins need exact comparisons.
+        if (mantissa.GetBitLength() + exponent is < -93 or > 96)
+        {
+            return null;
+        }
+
+        // Decimal has at most 28 fractional digits. Keep the next digit and a sticky digit
+        // for any remaining fraction so decimal.TryParse rounds once, including ties.
+        var scale = BigInteger.Pow(10, 29);
+        var numerator = (mantissa * scale) << Math.Max(exponent, 0);
+        var denominator = BigInteger.One << Math.Max(-exponent, 0);
+        var digits = BigInteger.DivRem(numerator, denominator, out var remainder);
+        var maximum = (BigInteger)decimal.MaxValue * scale;
+
+        if (digits < 10 || digits > maximum || (digits == maximum && !remainder.IsZero))
+        {
+            return null;
+        }
+
+        digits = digits * 10 + (remainder.IsZero ? 0 : 1);
+        return (negative ? -digits : digits).ToString(CultureInfo.InvariantCulture) + "e-30";
     }
 
     private sealed record ArrayPredicate(string Kind, byte[] Pattern, Regex? Expression);

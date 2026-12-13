@@ -62,12 +62,12 @@ internal static class RedisScore
         return true;
     }
 
-    private static bool TryHexScore(ReadOnlySpan<char> text, bool negative, out double value)
+    internal static bool TryParseHexParts(ReadOnlySpan<char> text, out BigInteger mantissa, out int exponent)
     {
-        value = 0;
+        mantissa = 0;
         var exponentIndex = text.IndexOfAny('p', 'P');
         var mantissaText = exponentIndex < 0 ? text : text[..exponentIndex];
-        var exponent = 0;
+        exponent = 0;
 
         if (exponentIndex >= 0)
         {
@@ -137,7 +137,19 @@ internal static class RedisScore
             return false;
         }
 
-        var mantissa = BigInteger.Parse(digits.ToString(), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        mantissa = BigInteger.Parse(digits.ToString(), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
+        exponent -= 4 * fractionDigits;
+        return true;
+    }
+
+    private static bool TryHexScore(ReadOnlySpan<char> text, bool negative, out double value)
+    {
+        value = 0;
+
+        if (!TryParseHexParts(text, out var mantissa, out var exponent))
+        {
+            return false;
+        }
 
         if (mantissa.IsZero)
         {
@@ -145,7 +157,6 @@ internal static class RedisScore
             return true;
         }
 
-        exponent -= 4 * fractionDigits;
         var bits = mantissa.GetBitLength();
 
         if (bits + exponent > 1024 || bits + exponent < -1074)
