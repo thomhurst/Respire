@@ -349,6 +349,58 @@ public class ReliableQueueIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task SecondDecodeFailureKeepsEntireBatchLeasedUntilExpiry(int protocol)
+    {
+        await using RespireClient client = await ConnectAsync(protocol);
+        RespireReliableQueue<string> queue = Queue(client);
+        var expected = new Dictionary<RespireStreamId, string>();
+
+        foreach (string payload in new[] { "first", "second", "third" })
+        {
+            expected.Add(await queue.SendAsync(payload), payload);
+        }
+
+        var visibility = TimeSpan.FromMinutes(1);
+        var failure = new FormatException("Second message");
+        int calls = 0;
+        var failingQueue = new RespireReliableQueue<string>(client, "queue", Encoding.UTF8.GetBytes,
+            bytes => ++calls == 2 ? throw failure : Encoding.UTF8.GetString(bytes));
+
+        FormatException? error = await Assert.That(async () => await failingQueue.ReceiveAsync(visibility, max: 3))
+            .Throws<FormatException>();
+        await Assert.That(error).IsSameReferenceAs(failure);
+        await Assert.That((await queue.ReceiveAsync(visibility, max: 3)).Length).IsEqualTo(0);
+
+        long now = await ServerMilliseconds(client);
+
+        foreach (RespireStreamId id in expected.Keys)
+        {
+            await Assert.That(await Due(client, queue, id)).IsGreaterThan(now);
+        }
+
+        foreach (RespireStreamId id in expected.Keys)
+        {
+            await MakeDue(client, queue, id);
+        }
+
+        RespireQueueMessage<string>[] recovered = await queue.ReceiveAsync(visibility, max: 3);
+        await Assert.That(recovered.Length).IsEqualTo(3);
+
+        foreach (RespireQueueMessage<string> message in recovered)
+        {
+            await Assert.That(expected.Remove(message.Id, out string? payload)).IsTrue();
+            await Assert.That(message.Payload).IsEqualTo(payload);
+            await Assert.That(message.DeliveryCount).IsEqualTo(2);
+            await Assert.That(await queue.AckAsync(message)).IsTrue();
+        }
+
+        await Assert.That(await client.Streams.CountAsync(queue.StreamKey)).IsEqualTo(0);
+        await Assert.That((await queue.ReceiveAsync(visibility, max: 3)).Length).IsEqualTo(0);
+    }
+
+    [Test]
     [Arguments(2, ":due")]
     [Arguments(3, ":due")]
     [Arguments(2, ":receipts")]
