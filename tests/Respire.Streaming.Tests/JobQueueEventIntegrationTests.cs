@@ -80,7 +80,7 @@ public partial class JobQueueIntegrationTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
         var error = await Assert.That(async () => await reader.MoveNextAsync()).Throws<FormatException>();
-        await Assert.That(error.Message).Contains("kind");
+        await Assert.That(error!.Message).Contains("kind");
     }
 
     [Test]
