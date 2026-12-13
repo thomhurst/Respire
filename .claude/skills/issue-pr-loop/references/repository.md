@@ -102,7 +102,12 @@ Run under the PR lock.
 - Draft CI: `ci.yml`, `modular-pipeline.yml`, `docs.yml`, `agent-guard.yml` and the path-filtered regression workflows skip every PR job on drafts before a runner starts, and run when the PR is marked ready. `converted_to_draft` cancels their in-flight runs through workflow concurrency. `test-full-net10.yml` also skips drafts and runs on readiness when its label is present. Label-triggered benchmark and server-compatibility workflows still run on drafts, because adding their label is an explicit request. `package-validation.yml` also runs on drafts: it packs every shipping package so package validation errors such as `CP0006` appear before the PR is marked ready. Treat its failure on a draft like any other CI failure.
 - Auto-merge: the `Main` ruleset requires one status check, `CI Passed`, from the `ci-passed` job in `ci.yml`. It needs every other `ci.yml` job, and on pull requests it waits for the newest non-skipped run of every other pull request workflow on the head (`scripts/workflows/PrWorkflowGate.py`; Claude Code Review, label-triggered benchmarks and server-compatibility runs excluded) and fails if any failed. Its name is an expression, so the run skipped on a draft reports the expression text and cannot satisfy the requirement; a fixed-name skipped job would report as a passing `CI Passed`. `scripts/workflows/CiPassedPolicy.py` enforces the needs list, the name, and the draft guards. `disarm-auto-merge.yml` turns auto-merge off on every push to a same-repository PR that has it armed, and `CI Passed` waits for it. On a PR from a fork its token is read-only: GitHub turns auto-merge off when the pusher has no write access, so run `gh pr merge <N> --disable-auto` before you push to a fork's branch yourself.
 
-Automated review rounds (rework budget): `gh api --paginate "repos/{owner}/{repo}/issues/<N>/comments" --jq '.[] | select(.body | contains("<!-- claude-code-review -->")) | .id' | wc -l`.
+Automated review rounds (rework budget): every Claude Code Review comment plus every review and PR conversation comment from Codex (`chatgpt-codex-connector[bot]`):
+
+```bash
+{ gh api --paginate "repos/{owner}/{repo}/issues/<N>/comments" --jq '.[] | select((.body | contains("<!-- claude-code-review -->")) or .user.login == "chatgpt-codex-connector[bot]") | .id'
+  gh api --paginate "repos/{owner}/{repo}/pulls/<N>/reviews" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") | .id'; } | wc -l
+```
 
 ### Fixing a ready PR
 
