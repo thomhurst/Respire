@@ -21,6 +21,66 @@ public sealed partial class RespireClient
             static (s, observation) => s.Client.GetOrSetProtectedAsync(
                 s.Key, s.Factory, s.Expiry, s.Options, s.Token, observation));
 
+    /// <summary>Read a protected entry from the primary without acquiring a lease or starting a factory.</summary>
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    public ValueTask<RespireProtectedCacheResult<T>> GetProtectedAsync<T>(RespireKey key, CancellationToken cancellationToken = default)
+    {
+        return DispatchResponseSource<RespireProtectedCacheResult<T>>.Run((Client: this, Key: key, Token: cancellationToken),
+            static (s, observation) =>
+            {
+                var state = (s.Client, Key: s.Client.ResolveKey(s.Key).Snapshot(), s.Token, Observation: observation);
+                return s.Client._core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "GETPROTECTED", s.Token, state,
+                        static x => x.Client.ReadProtectedAsync<T>(x.Key, x.Token, x.Observation))
+                    : s.Client.ReadProtectedAsync<T>(state.Key, s.Token, observation);
+            });
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private async ValueTask<RespireProtectedCacheResult<T>> ReadProtectedAsync<T>(RespireKey key,
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var entry = await RunCacheAsideScriptAsync(ProtectedCacheRead, key, CreateCacheAsideLockKey(key), [],
+            cancellationToken, observation).ConfigureAwait(false);
+        return entry[0].IsNull ? default : new(entry[0].As<T>(), entry[1].AsInteger() <= 0);
+    }
+
+    /// <summary>Atomically replace a protected entry and its expiry, superseding any pending factory.</summary>
+    /// <remarks>Use a non-null value and the same options as GetOrSetAsync. A past deadline deletes the entry.</remarks>
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    public ValueTask SetProtectedAsync<T>(RespireKey key, T value, RespireCacheAsideOptions options,
+        RespireExpiry expiry, CancellationToken cancellationToken = default)
+    {
+        return DispatchResponseSource.Run((Client: this, Key: key, Value: value, Options: options, Expiry: expiry, Token: cancellationToken),
+            static (s, observation) =>
+            {
+                ArgumentNullException.ThrowIfNull(s.Value, nameof(value));
+                ArgumentNullException.ThrowIfNull(s.Options, nameof(options));
+                s.Options.Validate();
+                ValidateCacheAsideExpiry(s.Expiry);
+                var state = (s.Client, Key: s.Client.ResolveKey(s.Key).Snapshot(), s.Value, s.Options, s.Expiry, s.Token, Observation: observation);
+                return s.Client._core.Options.CommandHook is { } hook
+                    ? CommandHookScope.RunAsync(hook, "SETPROTECTED", s.Token, state,
+                        static x => x.Client.ReplaceProtectedAsync(x.Key, x.Value, x.Options, x.Expiry, x.Token, x.Observation))
+                    : s.Client.ReplaceProtectedAsync(state.Key, s.Value, s.Options, s.Expiry, s.Token, observation);
+            });
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private async ValueTask ReplaceProtectedAsync<T>(RespireKey key, T value, RespireCacheAsideOptions options,
+        RespireExpiry expiry, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        byte[] bytes = SerializeProtectedValue(value, nameof(value));
+        using var result = await PublishProtectedAsync(key, CreateCacheAsideLockKey(key), "", Guid.NewGuid().ToString("N"),
+            ReplaceMode, bytes, 1, expiry, options, cancellationToken, observation).ConfigureAwait(false);
+    }
+
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     private ValueTask<T?> GetOrSetProtectedAsync<T>(RespireKey key, Func<CancellationToken, ValueTask<T?>> factory,
@@ -211,31 +271,50 @@ public sealed partial class RespireClient
         try
         {
             var started = Stopwatch.GetTimestamp();
-            var created = await factory(lease.Token).ConfigureAwait(false);
+            T? created;
+
+            try
+            {
+                created = await factory(lease.Token).ConfigureAwait(false);
+            }
+            catch (Exception error) when (error is not OperationCanceledException && options.ServeStaleOnError &&
+                options.StaleWhileRevalidate > TimeSpan.Zero)
+            {
+                // A slow factory can outlive the stale window or race a delete or replacement.
+                lease.Token.ThrowIfCancellationRequested();
+                using var current = await RunCacheAsideScriptAsync(ProtectedCacheRead, key, lockKey, [],
+                    lease.Token, observation).ConfigureAwait(false);
+                lease.Token.ThrowIfCancellationRequested();
+
+                if (!current[0].IsNull && current[1].AsInteger() <= 0 && current[3].AsString() == version)
+                {
+                    return current[0].As<T>();
+                }
+
+                throw;
+            }
+
             lease.Token.ThrowIfCancellationRequested();
             var duration = Math.Max(1, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             ObjectDisposedException.ThrowIf(_core.Disposed, this);
 
             if (created is null)
             {
+                if (options.RemoveOnNull)
+                {
+                    int mode = options.DistributedSingleFlight ? DeleteWithLeaseMode : DeleteMode;
+                    using var removed = await RunCacheAsideScriptAsync(ProtectedCachePublish, key, lockKey,
+                        [version, token, mode], lease.Token, observation).ConfigureAwait(false);
+                    published = removed.AsInteger() == 1;
+                }
+
                 return default;
             }
 
-            var serialized = Serialize(created);
-            RespireValue.ThrowIfNull(serialized, nameof(factory));
-            var bytes = new byte[serialized.GetWireLength()];
-            serialized.WriteWirePayload(bytes);
-            var absolute = expiry.TryGetAbsoluteUnixMilliseconds(out var milliseconds);
-
-            if (!absolute)
-            {
-                expiry.TryGetRelativeMilliseconds(out milliseconds);
-            }
-
-            using var result = await RunCacheAsideScriptAsync(ProtectedCachePublish, key, lockKey,
-                [version, token, options.DistributedSingleFlight ? 1 : 0, bytes, duration,
-                    milliseconds, absolute ? 1 : 0, (long)options.StaleWhileRevalidate.TotalMilliseconds],
-                lease.Token, observation).ConfigureAwait(false);
+            byte[] bytes = SerializeProtectedValue(created, nameof(factory));
+            using var result = await PublishProtectedAsync(key, lockKey, version, token,
+                options.DistributedSingleFlight ? PublishWithLeaseMode : PublishMode, bytes, duration,
+                expiry, options, lease.Token, observation).ConfigureAwait(false);
             published = result.AsInteger() == 1;
 
             if (published)
@@ -268,6 +347,41 @@ public sealed partial class RespireClient
                 await ReleaseProtectedCacheAsync(key, lockKey, token, observation).ConfigureAwait(false);
             }
         }
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private byte[] SerializeProtectedValue<T>(T value, string parameter)
+    {
+        var serialized = Serialize(value);
+        RespireValue.ThrowIfNull(serialized, parameter);
+        var bytes = new byte[serialized.GetWireLength()];
+        serialized.WriteWirePayload(bytes);
+        return bytes;
+    }
+
+    // ARGV[3] in ProtectedCachePublish.
+    internal const int PublishMode = 0;
+    internal const int PublishWithLeaseMode = 1;
+    internal const int ReplaceMode = 2;
+    internal const int DeleteWithLeaseMode = 3;
+    internal const int DeleteMode = 4;
+
+    private ValueTask<RespireResult> PublishProtectedAsync(RespireKey key, RespireKey lockKey, string version,
+        string token, int mode, byte[] bytes, double duration, RespireExpiry expiry, RespireCacheAsideOptions options,
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
+        var absolute = expiry.TryGetAbsoluteUnixMilliseconds(out var milliseconds);
+
+        if (!absolute)
+        {
+            expiry.TryGetRelativeMilliseconds(out milliseconds);
+        }
+
+        return RunCacheAsideScriptAsync(ProtectedCachePublish, key, lockKey,
+            [version, token, mode, bytes, duration,
+                    milliseconds, absolute ? 1 : 0, (long)options.StaleWhileRevalidate.TotalMilliseconds],
+            cancellationToken, observation);
     }
 
     private async ValueTask<RespireResult> AcquireProtectedCacheAsync(RespireKey key, RespireKey lockKey, string token, bool singleFlight,
@@ -340,7 +454,7 @@ public sealed partial class RespireClient
         RespireKey lockKey, ReadOnlySpan<RespireValue> args, CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation)
     {
-        // Keys are already physical. Do not apply a prefix twice. Borrow the logical GETORSET owner and hook.
+        // Keys are already physical. Borrow the public operation’s observation and hook.
         ObjectDisposedException.ThrowIf(_core.Disposed, this);
         RespireKey[] keys = [key, lockKey];
         var tail = BuildPhysicalCacheAsideScriptTail(keys, args);
@@ -442,7 +556,7 @@ public sealed partial class RespireClient
     }
 
     // Audited as non-mutating, but use EVAL so a replica read policy cannot route coordination reads away from the primary.
-    private static readonly RespireScript ProtectedCacheRead = RespireScript.Create("""
+    internal static readonly RespireScript ProtectedCacheRead = RespireScript.Create("""
         local entry = redis.call('HMGET', KEYS[1], 'value', 'duration', 'version', 'stale', 'retained')
         if not entry[1] then return {false, 0, 0, entry[3] or ''} end
         local ttl = redis.call('PTTL', KEYS[1]) - tonumber(entry[5] or '0')
@@ -450,7 +564,7 @@ public sealed partial class RespireClient
         return {entry[1], ttl - tonumber(entry[4]), entry[2], entry[3]}
         """, readOnly: false, cacheReadOnly: true);
 
-    private static readonly RespireScript ProtectedCacheAcquire = RespireScript.CreateWithEffectsReplication("""
+    internal static readonly RespireScript ProtectedCacheAcquire = RespireScript.CreateWithEffectsReplication("""
         if (redis.call('HGET', KEYS[1], 'version') or '') ~= ARGV[1] then return 0 end
         if ARGV[4] == '1' and not redis.call('SET', KEYS[2], ARGV[2], 'NX', 'PX', ARGV[3]) then return 0 end
         if redis.call('HEXISTS', KEYS[1], 'value') == 0 then
@@ -467,9 +581,15 @@ public sealed partial class RespireClient
         return 1
         """);
 
-    private static readonly RespireScript ProtectedCachePublish = RespireScript.CreateWithEffectsReplication("""
-        if ARGV[3] == '1' and redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
-        if (redis.call('HGET', KEYS[1], 'version') or '') ~= ARGV[1] then return 0 end
+    internal static readonly RespireScript ProtectedCachePublish = RespireScript.CreateWithEffectsReplication("""
+        local mode = ARGV[3]
+        if (mode == '1' or mode == '3') and redis.call('GET', KEYS[2]) ~= ARGV[2] then return 0 end
+        if mode ~= '2' and (redis.call('HGET', KEYS[1], 'version') or '') ~= ARGV[1] then return 0 end
+        if mode == '3' or mode == '4' then
+          redis.call('DEL', KEYS[1])
+          if mode == '3' then redis.call('DEL', KEYS[2]) end
+          return 1
+        end
         local ttl = tonumber(ARGV[6])
         if ARGV[7] == '1' then
           local now = redis.call('TIME')
@@ -486,11 +606,11 @@ public sealed partial class RespireClient
         else
           redis.call('DEL', KEYS[1])
         end
-        if ARGV[3] == '1' then redis.call('DEL', KEYS[2]) end
+        if mode == '1' or mode == '2' then redis.call('DEL', KEYS[2]) end
         return 1
         """);
 
-    private static readonly RespireScript ProtectedCacheRelease = RespireScript.Create("""
+    internal static readonly RespireScript ProtectedCacheRelease = RespireScript.Create("""
         if redis.pcall('HGET', KEYS[1], 'version') == ARGV[1] .. ':pending' and redis.call('HEXISTS', KEYS[1], 'value') == 0 then
           redis.call('DEL', KEYS[1])
         end

@@ -39,7 +39,11 @@ public sealed partial class RespireClient
     private static void ValidateCacheAside<T>(Func<CancellationToken, ValueTask<T?>> factory, RespireExpiry expiry)
     {
         ArgumentNullException.ThrowIfNull(factory);
+        ValidateCacheAsideExpiry(expiry);
+    }
 
+    private static void ValidateCacheAsideExpiry(RespireExpiry expiry)
+    {
         if (!(expiry.TryGetRelativeMilliseconds(out var milliseconds)
                 || expiry.TryGetAbsoluteUnixMilliseconds(out milliseconds)) || milliseconds <= 0)
         {

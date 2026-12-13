@@ -351,6 +351,15 @@ var product = await client.GetOrSetAsync<Product>(
     LoadProductAsync,
     expiry: TimeSpan.FromMinutes(5));
 
+// After an authoritative update, replace the cache even if a factory is still running.
+await client.SetProtectedAsync("product-cache-v2:42", new Product(42, "Tea"),
+    protection, TimeSpan.FromMinutes(5));
+var entry = await client.GetProtectedAsync<Product>("product-cache-v2:42");
+if (entry.Found && !entry.IsStale)
+{
+    Console.WriteLine(entry.Value?.Name);
+}
+
 static ValueTask<Product?> LoadProductAsync(CancellationToken cancellationToken)
 {
     cancellationToken.ThrowIfCancellationRequested();
@@ -366,6 +375,14 @@ overload without options on those keys. Start with a new namespace when migratin
 entries. Delete the hash to invalidate it. All callers must agree on type, factory meaning, expiry,
 and options. Custom `IRespireClient` implementations and decorators must implement this overload
 too.
+
+On `RespireClient`, `GetProtectedAsync<T>` reads the primary without filling or waiting.
+`Found` is false for missing keys, pending fills and payloads past their stale window.
+Otherwise `IsStale` distinguishes retained values from fresh ones. `SetProtectedAsync` replaces
+the value, generation and expiry together and clears the lease. An earlier factory can still
+finish, but cannot publish over the replacement. Direct writes use 1 ms for early-refresh
+calculations. Use `DeleteAsync` to invalidate. `RespireFakeServer` supports these operations
+and protected `GetOrSetAsync` without script registration.
 
 - **Single-flight** (enabled by default) elects a factory with `SET NX PX` and a unique token.
   Other callers retry every `RetryDelay` (default 25 ms), returning the published value. A missing
@@ -410,7 +427,15 @@ caller cancellation remains `OperationCanceledException`. Token checks prevent t
 publishing or deleting a successor's lease. Failover and lease expiry can still allow overlapping
 factories: this is cache population, not exactly-once execution of side effects. Canceling a waiting
 caller does not cancel another caller's factory. Null results and failures are not cached; a later
-caller may try again. Stale values are not a fallback for factory or Redis failures.
+caller may try again. Two options change refresh behavior. Both default to false.
+
+- Set `RemoveOnNull` when a null result means the source no longer has the item. Only the
+  generation being refreshed can be removed. A concurrent replacement survives.
+- Set `ServeStaleOnError` with `StaleWhileRevalidate` to return the old value if the factory
+  throws and the same generation is still in its stale window. The client checks again at the
+  primary. This does not extend freshness or stale retention. Cancellation, lease timeouts
+  and errors reading or publishing the cache still propagate.
+
 If publication loses a generation race, the caller receives a fresh winner when available, otherwise
 an independent copy of its computed value. That losing result is not written back to Redis.
 
