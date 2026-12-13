@@ -99,7 +99,7 @@ public sealed partial class RespireFakeServer
 
             if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
             {
-                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && !double.IsNaN(value))
                 {
                     return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
                 }
@@ -119,8 +119,6 @@ public sealed partial class RespireFakeServer
 
             if (operation is "AND" or "OR" or "XOR")
             {
-                parsed = decimal.Truncate(parsed);
-
                 if (parsed < long.MinValue || parsed > long.MaxValue)
                 {
                     continue;
@@ -844,10 +842,13 @@ public sealed partial class RespireFakeServer
 
                 if (remaining.Length >= 2 && remaining[0] == '-')
                 {
-                    // Redis orders the original bytes. Folding can leave an empty range.
-                    byte lower = Math.Min(first, remaining[1]);
-                    byte upper = Math.Max(first, remaining[1]);
-                    matched |= actual >= (ignoreCase ? ArrayFold(lower) : lower) && actual <= (ignoreCase ? ArrayFold(upper) : upper);
+                    // Redis orders signed bytes before case folding, which can leave an empty range.
+                    static sbyte Signed(byte b) => unchecked((sbyte)b);
+
+                    var last = remaining[1];
+                    var (lower, upper) = Signed(first) <= Signed(last) ? (first, last) : (last, first);
+                    matched |= Signed(actual) >= Signed(ignoreCase ? ArrayFold(lower) : lower)
+                        && Signed(actual) <= Signed(ignoreCase ? ArrayFold(upper) : upper);
                     remaining = remaining[2..];
                 }
                 else

@@ -12,6 +12,85 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task GlobComparesRangeBytesAsSignedValues(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("letters", 0, new RespireValue[] { "a", "b", "A", "1", "0", new byte[] { 0x80 }, new byte[] { 0xff } });
+
+        ValueTask<ulong[]> Glob(byte start, byte end) => arrays.GrepAsync("letters", RespireArrayBound.First, RespireArrayBound.Last,
+            new RespireArrayPredicate(RespireArrayPredicateKind.Glob, new byte[] { (byte)'[', start, (byte)'-', end, (byte)']' }));
+
+        await Assert.That(await Glob((byte)'a', 0xff)).IsEquivalentTo(new ulong[] { 0, 2, 3, 4, 6 });
+        await Assert.That(await Glob(0xff, (byte)'a')).IsEquivalentTo(new ulong[] { 0, 2, 3, 4, 6 });
+        await Assert.That(await Glob(0x80, 0xff)).IsEquivalentTo(new ulong[] { 5, 6 });
+        await Assert.That(await Glob((byte)'a', (byte)'z')).IsEquivalentTo(new ulong[] { 0, 1 });
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task BitwiseAggregatesCheckBoundsBeforeTruncation(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("a", 0, new RespireValue[] { "9223372036854775807.9", "1", "-9223372036854775808.9",
+            "9223372036854775807", "-9223372036854775808", "3.9", "-3.9" });
+
+        foreach (var operation in new[] { RespireArrayOperation.And, RespireArrayOperation.Or, RespireArrayOperation.Xor })
+        {
+            await Assert.That((await arrays.AggregateAsync("a", 0, 1, operation)).Integer).IsEqualTo(1L);
+            await Assert.That((await arrays.AggregateAsync("a", 1, 2, operation)).Integer).IsEqualTo(1L);
+            await Assert.That((await arrays.AggregateAsync("a", 3, 3, operation)).Integer).IsEqualTo(long.MaxValue);
+            await Assert.That((await arrays.AggregateAsync("a", 4, 4, operation)).Integer).IsEqualTo(long.MinValue);
+            await Assert.That((await arrays.AggregateAsync("a", 5, 5, operation)).Integer).IsEqualTo(3L);
+            await Assert.That((await arrays.AggregateAsync("a", 6, 6, operation)).Integer).IsEqualTo(-3L);
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task AggregatesSkipNaNAndRejectUnsupportedFiniteNumbers(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("a", 0, new RespireValue[] { "NaN", "7", "1e40" });
+
+        foreach (var operation in new[] { RespireArrayOperation.Sum, RespireArrayOperation.Min, RespireArrayOperation.Max,
+            RespireArrayOperation.And, RespireArrayOperation.Or, RespireArrayOperation.Xor })
+        {
+            var expected = operation is RespireArrayOperation.Sum or RespireArrayOperation.Min or RespireArrayOperation.Max
+                ? new RespireArrayAggregateResult("7", null)
+                : new RespireArrayAggregateResult(null, 7);
+            await Assert.That(await arrays.AggregateAsync("a", 0, 1, operation)).IsEqualTo(expected);
+            await Assert.That(await arrays.AggregateAsync("a", 0, 0, operation)).IsEqualTo(default(RespireArrayAggregateResult));
+            await Assert.That(async () => await arrays.AggregateAsync("a", 2, 2, operation))
+                .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task RegexAllowsGroupPrefixOnlyInsideCharacterClasses(int protocol)
     {
         await using var server = new RespireFakeServer();
