@@ -57,10 +57,10 @@ const items = [
     name: 'Coordination',
     kind: 'property',
     type: 'RespireCoordination',
-    before: 'var limiter = redis.',
+    before: 'await using var limiter = redis.',
     after: 'Coordination.RateLimiters.SlidingWindow("limits:api", 100, TimeSpan.FromMinutes(1), 6);',
     hint: 'a standard .NET RateLimiter',
-    detail: 'Rate limits, semaphores and leader election, shared by every server.',
+    detail: 'Requires C# 14+ and the Respire.Coordination NuGet package. Import the Respire.Coordination namespace.',
   },
   {
     name: 'SubscribeAsync',
