@@ -2054,7 +2054,8 @@ public sealed record RespireOptions
                     topologyRefresh = TimeSpan.FromSeconds(refreshSeconds);
                     break;
                 case "maintnotifications":
-                    if (!Enum.TryParse(value, true, out RespireMaintenanceNotificationMode parsedMaintenance)
+                    if (value.Contains(',')
+                        || !Enum.TryParse(value, true, out RespireMaintenanceNotificationMode parsedMaintenance)
                         || !Enum.IsDefined(parsedMaintenance))
                     {
                         throw new RespireConfigurationException($"Option '{name}' requires Disabled, Auto, or Enabled.");
