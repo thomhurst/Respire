@@ -235,6 +235,38 @@ public class ReliableTopicIntegrationTests(RedisTestContainer redis)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task CancellationBetweenYieldsKeepsTheRemainingMessageLeasedUntilRedelivery(int protocol)
+    {
+        await using var client = await Connect(protocol);
+        var topic = Topic(client);
+        var subscription = await topic.SubscribeAsync("batch");
+        var first = await topic.PublishAsync("one");
+        var second = await topic.PublishAsync("two");
+
+        using var stop = new CancellationTokenSource();
+        var messages = subscription.ConsumeAsync(Visibility, batchSize: 2, cancellationToken: stop.Token);
+
+        await using (var enumerator = messages.GetAsyncEnumerator())
+        {
+            await Assert.That(await enumerator.MoveNextAsync()).IsTrue();
+            await Assert.That(enumerator.Current.Id).IsEqualTo(first);
+            await Assert.That(await subscription.AckAsync(enumerator.Current)).IsTrue();
+
+            await stop.CancelAsync();
+            await Assert.That(async () => await enumerator.MoveNextAsync()).Throws<OperationCanceledException>();
+        }
+
+        await Assert.That((await subscription.ReceiveAsync(Visibility, max: 2)).Length).IsEqualTo(0);
+        await MakeDue(client, subscription, second);
+        var retry = (await subscription.ReceiveAsync(Visibility, max: 2)).Single();
+        await Assert.That(retry.Id).IsEqualTo(second);
+        await Assert.That(retry.DeliveryCount).IsEqualTo(2);
+        await Assert.That(await subscription.AckAsync(retry)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task SharedBinaryCodecsCompressAndEncryptTopicAndQueuePayloads(int protocol)
     {
         await using var client = await Connect(protocol);
