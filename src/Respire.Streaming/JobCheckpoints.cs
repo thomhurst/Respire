@@ -101,8 +101,8 @@ internal static class JobCheckpoints
             return null;
         }
 
-        var percent = (int)result[2].AsInteger();
-        return new(result[0].AsString(), result[1].AsBytes(), percent < 0 ? null : percent);
+        long percent = result[2].AsInteger();
+        return new(result[0].AsString(), result[1].AsBytes(), percent is >= 0 and <= 100 ? (int)percent : null);
     }
 
     private static readonly ConcurrentDictionary<RespireScript, RespireScript> Completions = new();

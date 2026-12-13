@@ -14,9 +14,10 @@ public sealed class RespireJobEvent
         Attempt = RedisNumber.ParseInt64(entry.GetString("attempt")!);
         Kind = entry.GetString("kind")!;
 
-        string? percent = entry.GetString("percent");
+        string? percent = Kind == "progress" ? entry.GetString("percent") : null;
         Percent = percent is not null && !percent.EndsWith('\0')
             && int.TryParse(percent, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            && value <= 100
             ? value : null;
 
         Reason = entry.GetString("reason");
@@ -54,7 +55,7 @@ public sealed class RespireJobEvent
         get;
     }
 
-    /// <summary>Progress from 0 through 100, or null for terminal events.</summary>
+    /// <summary>Progress from 0 through 100, or null for missing or invalid progress and all other event kinds.</summary>
     public int? Percent
     {
         get;
