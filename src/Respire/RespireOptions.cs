@@ -1540,7 +1540,9 @@ public sealed record RespireOptions
         var mode = new ConnectionStringMode();
         var allowAdmin = false;
 
-        foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        var query = uri.GetComponents(UriComponents.Query, UriFormat.UriEscaped);
+
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
             var eq = pair.IndexOf('=');
             var name = eq < 0 ? pair : pair[..eq];

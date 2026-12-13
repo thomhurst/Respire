@@ -7,6 +7,31 @@ namespace Respire.Tests;
 public class ConnectionStringParsingTests
 {
     [Test]
+    public async Task UriRejectsExtraQueryDelimiterAsync()
+    {
+        var error = await Assert.That(() => RespireOptions.Parse("redis://localhost/2??db=7"))
+            .ThrowsExactly<RespireConfigurationException>();
+
+        await Assert.That(error!.Message).Contains("'?db'");
+    }
+
+    [Test]
+    [Arguments("redis://localhost/2", 2)]
+    [Arguments("redis://localhost/2?db=7", 7)]
+    public async Task UriUsesPathDatabaseUnlessQueryOverridesItAsync(string uri, int expectedDatabase)
+    {
+        await Assert.That(RespireOptions.Parse(uri).Database).IsEqualTo(expectedDatabase);
+    }
+
+    [Test]
+    public async Task UriPreservesQuestionMarkInClientNameAsync()
+    {
+        var options = RespireOptions.Parse("redis://localhost/2?clientName=api?worker");
+
+        await Assert.That(options.ClientName).IsEqualTo("api?worker");
+    }
+
+    [Test]
     [Arguments("localhost:6379\0")]
     [Arguments("[::1]:6379\0")]
     public async Task EndpointRejectsTrailingNullInPortAsync(string endpoint)
