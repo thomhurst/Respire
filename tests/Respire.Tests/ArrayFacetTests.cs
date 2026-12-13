@@ -12,6 +12,47 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task RegexAllowsGroupPrefixOnlyInsideCharacterClasses(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, "(", "?", "x", "a");
+
+        (string Pattern, ulong[] Expected)[] cases =
+        [
+            ("[(?]", [0, 1]),
+            ("[?(]", [0, 1]),
+            ("[^(?]", [2, 3]),
+            ("[](?]", [0, 1]),
+            ("[^](?]", [2, 3])
+        ];
+
+        foreach (var (pattern, expected) in cases)
+        {
+            await Assert.That(await client.Arrays.GrepAsync("k", RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                .IsEquivalentTo(expected, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+
+        foreach (var key in new[] { "k", "missing" })
+        {
+            foreach (var pattern in new[] { "(?=x)", "[(?](?=x)" })
+            {
+                await Assert.That(async () => await client.Arrays.GrepAsync(key, RespireArrayBound.First, RespireArrayBound.Last,
+                    new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                    .Throws<RespireServerException>();
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task GlobMatchesEmptyValuesOnlyWithEmptyPatterns(int protocol)
     {
         await using var server = new RespireFakeServer();

@@ -422,7 +422,7 @@ public sealed partial class RespireFakeServer
                 var text = Encoding.Latin1.GetString(pattern);
 
                 if (pattern.Length > 2048 || pattern.Any(value => value is 0 or > 127)
-                    || text.Contains("(?", StringComparison.Ordinal) || text.Contains("[:", StringComparison.Ordinal)
+                    || HasUnsupportedArrayRegexGroup(text) || text.Contains("[:", StringComparison.Ordinal)
                     || text.Contains("[.", StringComparison.Ordinal) || text.Contains("[=", StringComparison.Ordinal)
                     || text.Contains('\\'))
                 {
@@ -500,6 +500,33 @@ public sealed partial class RespireFakeServer
         }
 
         return FakeReply.Array(result.ToArray());
+    }
+
+    private static bool HasUnsupportedArrayRegexGroup(string pattern)
+    {
+        // Escapes are rejected separately. A leading ']' after '[' or '[^' is a class member.
+        var firstMember = -1;
+
+        for (var i = 0; i < pattern.Length - 1; i++)
+        {
+            if (firstMember >= 0)
+            {
+                if (pattern[i] == ']' && i > firstMember)
+                {
+                    firstMember = -1;
+                }
+            }
+            else if (pattern[i] == '[')
+            {
+                firstMember = pattern[i + 1] == '^' ? i + 2 : i + 1;
+            }
+            else if (pattern[i] == '(' && pattern[i + 1] == '?')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool HasArrayRegexClassSubtraction(string pattern)
