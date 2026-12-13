@@ -363,6 +363,7 @@ public class FencedLockWireTests
     [Arguments("invalid")]
     [Arguments("0")]
     [Arguments("-1")]
+    [Arguments("1\0")]
     [Arguments("9223372036854775808")]
     public async Task MalformedAcquisitionReplyReleasesTheUnreturnedLease(string token)
     {

@@ -382,7 +382,7 @@ internal static class SentinelReply
     private static long Number(IReadOnlyDictionary<string, string> fields, string name, string? legacy = null)
     {
         var text = fields.TryGetValue(name, out var value) ? value : Required(fields, legacy ?? name);
-        return long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) && number >= 0
+        return ReplyInteger.TryParse(text, out long number, NumberStyles.Integer) && number >= 0
             ? number : throw Invalid();
     }
 

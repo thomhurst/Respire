@@ -96,6 +96,8 @@ public class SentinelClientTests
         var observed = await client.IsPrimaryDownByAddressAsync(new("127.0.0.1", 6379));
         await Assert.That(state.Name).IsEqualTo("main");
         await Assert.That(state.Endpoint).IsEqualTo(new RespireEndpoint("127.0.0.1", 6379));
+        await Assert.That(state.ConfigurationEpoch).IsEqualTo(0);
+        await Assert.That(state.Quorum).IsEqualTo(2);
         await Assert.That(all[0].Attributes["quorum"]).IsEqualTo("2");
         await Assert.That(observed.IsDown).IsFalse();
         await Assert.That(server.ReceivedCommands.Contains("SENTINEL " + replicas + " main")).IsTrue();
@@ -272,6 +274,22 @@ public class SentinelClientTests
         var replica = SentinelReply.Replicas(reply)[0];
         await Assert.That(replica.Primary).IsNull();
         await Assert.That(replica.Flags).IsEqualTo("slave,disconnected");
+    }
+
+    [Test]
+    [Arguments("6379\0", "1", "2")]
+    [Arguments("6379", "1\0", "2")]
+    [Arguments("6379", "1", "2\0")]
+    public async Task PrimaryRejectsTrailingNul(string port, string epoch, string quorum)
+    {
+        using var reply = new RespireResult(RespValue.Array(
+            RespValue.BulkString("name"), RespValue.BulkString("main"),
+            RespValue.BulkString("ip"), RespValue.BulkString("localhost"),
+            RespValue.BulkString("port"), RespValue.BulkString(port),
+            RespValue.BulkString("flags"), RespValue.BulkString("master"),
+            RespValue.BulkString("config-epoch"), RespValue.BulkString(epoch),
+            RespValue.BulkString("quorum"), RespValue.BulkString(quorum)));
+        await Assert.That(() => SentinelReply.Primary(reply)).ThrowsExactly<RespireProtocolException>();
     }
 
     [Test]

@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using Respire.Internal;
 
 namespace Respire.Coordination;
@@ -218,7 +217,7 @@ public sealed class RespireCoordination
         var channel = result[3].AsString();
 
         if (generation.Length == 0 || channel.Length == 0
-            || !long.TryParse(remainingText, NumberStyles.None, CultureInfo.InvariantCulture, out var remaining)
+            || !ReplyInteger.TryParse(remainingText, out long remaining)
             || remaining < 0)
         {
             throw new RespireProtocolException("Redis returned invalid countdown-latch state.");
@@ -968,7 +967,7 @@ public sealed class RespireCoordination
         {
             // Lua numbers cannot represent every Int64. The script returns GET's decimal
             // bulk string after INCR, rather than converting INCR's Lua number back to RESP.
-            if (!long.TryParse(response.AsString(), NumberStyles.None, CultureInfo.InvariantCulture, out var fence) || fence <= 0)
+            if (!ReplyInteger.TryParse(response.AsString(), out long fence) || fence <= 0)
             {
                 throw new RespireProtocolException("Fencing acquisition did not return a positive Int64 token.");
             }

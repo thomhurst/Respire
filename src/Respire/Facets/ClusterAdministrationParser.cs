@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire;
@@ -10,8 +10,7 @@ internal static class ClusterAdministrationParser
         var text = ClusterInspectionParser.Text(in value);
         var separator = text.IndexOf(' ');
 
-        if (separator < 0 || !ulong.TryParse(text.AsSpan(separator + 1), NumberStyles.None,
-            CultureInfo.InvariantCulture, out var epoch))
+        if (separator < 0 || !ReplyInteger.TryParse(text.AsSpan(separator + 1), out ulong epoch))
         {
             throw new RespireProtocolException("CLUSTER BUMPEPOCH must return a status and unsigned epoch.");
         }

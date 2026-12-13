@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire;
@@ -104,7 +104,7 @@ internal static class ServerNodeParser
         {
             seconds = value.AsInteger();
         }
-        else if (!long.TryParse(ServerDiagnosticsParser.Text(in value), NumberStyles.None, CultureInfo.InvariantCulture, out seconds))
+        else if (!ReplyInteger.TryParse(ServerDiagnosticsParser.Text(in value), out seconds))
         {
             throw new RespireProtocolException("BACKUP STATUS timestamps must be nonnegative Unix seconds.");
         }

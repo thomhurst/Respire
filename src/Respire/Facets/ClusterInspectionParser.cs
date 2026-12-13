@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire;
@@ -262,7 +262,7 @@ internal static class ClusterInspectionParser
             return null;
         }
 
-        if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch))
+        if (!ReplyInteger.TryParse(value, out ulong epoch))
         {
             throw new RespireProtocolException($"{FieldContext(name)} must be an unsigned 64-bit integer.");
         }
@@ -271,11 +271,11 @@ internal static class ClusterInspectionParser
     }
 
     private static long TextCount(string value, string? field = null)
-        => long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var count) && count >= 0
+        => ReplyInteger.TryParse(value, out long count) && count >= 0
             ? count : throw new RespireProtocolException($"{FieldContext(field)} must be a nonnegative integer.");
 
     private static ulong ConfigurationEpoch(string value)
-        => ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var epoch)
+        => ReplyInteger.TryParse(value, out ulong epoch)
             ? epoch : throw new RespireProtocolException("Cluster configuration epoch must be an unsigned 64-bit integer.");
 
     internal static RespireClusterNode[] Nodes(in RespValue value)

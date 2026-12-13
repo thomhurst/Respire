@@ -63,6 +63,18 @@ public class ServerNodeParserTests
     }
 
     [Test]
+    [Arguments("0\0", "0")]
+    [Arguments("1\0", "0")]
+    [Arguments("1", "0\0")]
+    [Arguments("1", "2\0")]
+    public async Task BackupStatusRejectsNulInTimestamps(string start, string end)
+    {
+        using var reply = RespValue.Array(Text("state"), Text("done"), Text("error"), Text(""),
+            Text("start_time"), Text(start), Text("end_time"), Text(end));
+        await Assert.That(() => ServerNodeParser.BackupStatus(in reply)).ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
     [Arguments("odd")]
     [Arguments("missing")]
     [Arguments("duplicate")]

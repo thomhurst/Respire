@@ -10,6 +10,33 @@ namespace Respire.Coordination.Tests;
 public class FairLockWireTests
 {
     [Test]
+    public async Task TrailingNulInFencingTokenRejectsAcquisition()
+    {
+        var prefix = $"EVALSHA {RespireFairLock.Acquire.Sha1} ";
+        await using var server = new FakeRespServer(2, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "HELLO 3" => "%1\r\n$5\r\nproto\r\n:3\r\n"u8.ToArray(),
+                "GET lease" or "HGET queue head" => "_\r\n"u8.ToArray(),
+                var value when value.StartsWith(prefix, StringComparison.Ordinal) =>
+                    "*3\r\n:1\r\n$2\r\n1\0\r\n:0\r\n"u8.ToArray(),
+                _ => FakeRespServer.OkReply,
+            },
+        };
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp3,
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Connections = 1,
+            ClientSideCache = new(),
+        });
+        var fair = new RespireCoordination(client).CreateFairLock("lease", "counter", "queue");
+        await Assert.That(async () => await fair.AcquireAsync(TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(10)))
+            .ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
     [Arguments(10001L)]
     [Arguments(20001L)]
     public async Task MissingWaiterReportsServerClockEvidenceAndDoesNotRejoin(long serverTime)

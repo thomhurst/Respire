@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Respire.Infrastructure;
@@ -560,8 +559,8 @@ internal sealed partial class ClusterRouter
             var first = dash < 0 ? range : range[..dash];
             var last = dash < 0 ? first : range[(dash + 1)..];
 
-            if (!int.TryParse(first, NumberStyles.None, CultureInfo.InvariantCulture, out var start)
-                || !int.TryParse(last, NumberStyles.None, CultureInfo.InvariantCulture, out var end)
+            if (!ReplyInteger.TryParse(first, out int start)
+                || !ReplyInteger.TryParse(last, out int end)
                 || start is < 0 or >= ClusterHash.SlotCount
                 || end < start || end >= ClusterHash.SlotCount)
             {
