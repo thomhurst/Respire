@@ -30,6 +30,13 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2, "1e-40")]
     [Arguments(3, "-1e-999")]
+    [Arguments(2, "1e-9999999999")]
+    [Arguments(2, "9e-29")]
+    [Arguments(2, "-9e-29")]
+    [Arguments(3, "9e-29")]
+    [Arguments(3, "-9e-29")]
+    [Arguments(2, "0.00000000000000000000000000009")]
+    [Arguments(3, "-.99999999999999999999999999999E-28")]
     public async Task AggregateRejectsNonzeroUnderflow(int protocol, string underflow)
     {
         await using var server = new RespireFakeServer();
@@ -40,10 +47,12 @@ public class ArrayFacetTests
         });
 #pragma warning restore RESP010
         var arrays = client.Arrays;
-        await arrays.SetAsync("a", 0, new RespireValue[] { underflow, "-0.00E-40", "1e-28" });
+        await arrays.SetAsync("a", 0, new RespireValue[] { underflow, "-0.00E-40", "1e-28", "-10e-29", "10e-29" });
 
         await Assert.That((await arrays.AggregateAsync("a", 1, 1, RespireArrayOperation.Sum)).NumericText).IsEqualTo("0");
         await Assert.That((await arrays.AggregateAsync("a", 2, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
+        await Assert.That((await arrays.AggregateAsync("a", 3, 3, RespireArrayOperation.Sum)).NumericText).IsEqualTo("-1E-28");
+        await Assert.That((await arrays.AggregateAsync("a", 4, 4, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
         await Assert.That(async () => await arrays.AggregateAsync("a", 0, 0, RespireArrayOperation.Sum))
             .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
     }
