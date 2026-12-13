@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Protocol;
@@ -109,7 +108,7 @@ internal static class CollectionScan
 
         if (parts.Length != 2
             || parts[1].Type != RespireDataType.Array
-            || !ulong.TryParse(parts[0].AsString(), NumberStyles.None, CultureInfo.InvariantCulture, out cursor))
+            || !RedisNumber.TryParseUInt64(parts[0].AsString(), out cursor))
         {
             throw new RespireProtocolException($"{operation} must return an unsigned cursor and an item array.");
         }

@@ -1,6 +1,5 @@
 using System.Buffers.Text;
 using System.Diagnostics.CodeAnalysis;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Internal;
@@ -115,10 +114,8 @@ public readonly struct RespireStreamId : IEquatable<RespireStreamId>, IComparabl
         var sequenceText = separator < 0 ? ReadOnlySpan<char>.Empty : value.AsSpan(separator + 1);
         var parsedSequence = 0UL;
 
-        if (!ulong.TryParse(
-                millisecondsText, NumberStyles.None, CultureInfo.InvariantCulture, out var milliseconds)
-            || (!sequenceText.IsEmpty
-                && !ulong.TryParse(sequenceText, NumberStyles.None, CultureInfo.InvariantCulture, out parsedSequence))
+        if (!RedisNumber.TryParseUInt64(millisecondsText, out var milliseconds)
+            || (!sequenceText.IsEmpty && !RedisNumber.TryParseUInt64(sequenceText, out parsedSequence))
             || separator >= 0 && sequenceText.IsEmpty)
         {
             throw new FormatException($"'{value}' is not a comparable Redis stream id.");

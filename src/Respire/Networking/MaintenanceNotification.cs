@@ -252,7 +252,7 @@ internal sealed record MaintenanceNotification(string Kind, long SequenceId, lon
 
         var text = value.AsString();
 
-        if (string.IsNullOrWhiteSpace(text))
+        if (string.IsNullOrWhiteSpace(text) || text.Contains('\0'))
         {
             return false;
         }

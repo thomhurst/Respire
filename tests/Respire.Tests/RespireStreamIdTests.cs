@@ -54,9 +54,12 @@ public class RespireStreamIdTests
     }
 
     [Test]
-    public async Task InvalidSyntax_CannotBeCompared()
+    [Arguments("not-an-id")]
+    [Arguments("1\0-0")]
+    [Arguments("1-0\0")]
+    public async Task InvalidSyntax_CannotBeCompared(string value)
     {
-        var invalid = new RespireStreamId("not-an-id");
+        var invalid = new RespireStreamId(value);
 
         await Assert.That(() => invalid.CompareTo(RespireStreamId.Beginning))
             .ThrowsExactly<FormatException>();

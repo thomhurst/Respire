@@ -212,8 +212,8 @@ internal sealed partial class KeyCommands
 
         var values = reply.AsArray();
 
-        if (!ulong.TryParse(ClusterInspectionParser.Text(in values[0]), NumberStyles.None,
-                CultureInfo.InvariantCulture, out var next) || values[1].Type != RespireDataType.Array)
+        if (!RedisNumber.TryParseUInt64(ClusterInspectionParser.Text(in values[0]), out var next)
+            || values[1].Type != RespireDataType.Array)
         {
             throw new RespireProtocolException("SCAN returned an invalid cursor or key array.");
         }
