@@ -12,7 +12,7 @@ internal static class RedirectEndpoint
         address = address.Trim();
         var colon = address.LastIndexOf(':');
 
-        if (colon < 0 || !int.TryParse(address[(colon + 1)..], NumberStyles.None,
+        if (colon < 0 || address.Contains('\0') || !int.TryParse(address[(colon + 1)..], NumberStyles.None,
                 CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535)
         {
             return false;

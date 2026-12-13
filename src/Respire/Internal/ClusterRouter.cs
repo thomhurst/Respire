@@ -1726,7 +1726,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         message = message[(firstSpace + 1)..];
         var secondSpace = message.IndexOf(' ');
 
-        if (secondSpace < 0 || !int.TryParse(message[..secondSpace], out slot)
+        if (secondSpace < 0 || message[..secondSpace].Contains('\0') || !int.TryParse(message[..secondSpace], out slot)
             || (uint)slot >= ClusterHash.SlotCount)
         {
             return false;

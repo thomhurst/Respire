@@ -4,6 +4,7 @@ using System.Net.Sockets;
 using System.Text;
 using Respire.Networking;
 using Respire.Internal;
+using Respire.Protocol;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -520,9 +521,44 @@ public class SentinelTests
     }
 
     [Test]
+    [Arguments("6379")]
+    [Arguments("6379\0")]
+    public async Task DiscoveryRequiresCompletePrimaryPort(string port)
+    {
+        var reply = $"*2\r\n$9\r\nlocalhost\r\n${port.Length}\r\n{port}\r\n";
+        await using var seed = new FakeRespServer(Encoding.ASCII.GetBytes(reply));
+        var endpoint = new RespireEndpoint("127.0.0.1", seed.Port);
+        var options = new RespireOptions { Protocol = RespireProtocol.Resp2, Endpoints = [endpoint], SentinelPrimaryName = "mymaster" };
+        var pending = SentinelResolver.ResolveAndConnectPrimaryAsync(options,
+            static (primaryOptions, _, _) => ValueTask.FromResult(primaryOptions.PrimaryEndpoint), default, new SentinelDiscoveryState([endpoint]));
+
+        if (port == "6379")
+        {
+            await Assert.That(await pending).IsEqualTo(new RespireEndpoint("localhost", 6379));
+            return;
+        }
+
+        var error = await Assert.That(async () => await pending).ThrowsExactly<RespireConnectionException>();
+        await Assert.That(error!.InnerException is RespireProtocolException).IsTrue();
+    }
+
+    [Test]
+    [Arguments("2", true)]
+    [Arguments("2\0", false)]
+    public async Task PrimaryConfigurationRequiresCompleteEpoch(string epoch, bool valid)
+    {
+        using var reply = RespValue.Array(
+            RespValue.BulkString("ip"), RespValue.BulkString("localhost"),
+            RespValue.BulkString("port"), RespValue.BulkString("6379"),
+            RespValue.BulkString("config-epoch"), RespValue.BulkString(epoch));
+
+        await Assert.That(SentinelResolver.TryParsePrimaryConfiguration(in reply, out _, out _, out _)).IsEqualTo(valid);
+    }
+
+    [Test]
     public async Task DiscoveryIgnoresMalformedAndDuplicatePeerRecords()
     {
-        var records = "*5\r\n" + Record("", "26379") + Record("bad host", "26379")
+        var records = "*6\r\n" + Record("invalid.example", "26379\0") + Record("", "26379") + Record("bad host", "26379")
             + Record("peer.example", "65536") + Record("peer.example", "26379") + Record("PEER.example", "26379");
         await using var seed = new FakeRespServer(PrimaryReply(6379), Encoding.ASCII.GetBytes(records));
         var endpoint = new RespireEndpoint("127.0.0.1", seed.Port);
