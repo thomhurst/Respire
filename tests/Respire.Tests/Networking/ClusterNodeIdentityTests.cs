@@ -1704,7 +1704,10 @@ public class ClusterNodeIdentityTests
     }
 
     [Test]
-    public async Task SmigratedSlotListsBoundEnumeratedRanges()
+    [Arguments("0-16383,0-16383")]
+    [Arguments("0\0-1")]
+    [Arguments("0-1\0")]
+    public async Task SmigratedRejectsInvalidRangesAndAllowsSmallOverlaps(string invalid)
     {
         var options = Options(6379);
         await using var primary = RespireConnectionMultiplexer.Create("127.0.0.1", 6379,
@@ -1718,10 +1721,8 @@ public class ClusterNodeIdentityTests
         router.SetSlotOwner(1, source);
         router.SetSlotOwner(16383, source);
 
-        // Repeated full ranges exceed the slot count in enumeration and are rejected outright.
-        var repeated = string.Join(',', Enumerable.Repeat("0-16383", 2));
         router.ApplySmigratedNotification(ClusterRouter.CaptureSmigratedNotification(source, new object(),
-            new("SMIGRATED", 1, Migrations: [new(sourceEndpoint, targetEndpoint, repeated)])));
+            new("SMIGRATED", 1, Migrations: [new(sourceEndpoint, targetEndpoint, invalid)])));
         await Assert.That(ReferenceEquals(router.GetKnownSlotOwner(0), source)).IsTrue();
 
         // Small overlaps stay within the bound and move each slot once.

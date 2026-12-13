@@ -1329,7 +1329,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (string.Equals(server, "valkey", StringComparison.OrdinalIgnoreCase)
             && string.Equals(mode, "cluster", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(majorText, NumberStyles.None, CultureInfo.InvariantCulture, out var major) && major >= 9)
+            && ReplyInteger.TryParse(majorText, out int major) && major >= 9)
         {
             return;
         }

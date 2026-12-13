@@ -219,6 +219,8 @@ public class MessageMetricsTests
     [Arguments("$", 2000L, -1d)]
     [Arguments("-1-0", 2000L, -1d)]
     [Arguments("1000-", 2000L, -1d)]
+    [Arguments("1000\0-0", 2000L, -1d)]
+    [Arguments("1000-0\0", 2000L, -1d)]
     [Arguments("+1000-0", 2000L, -1d)]
     public async Task StreamLagUsesTimestampAtExplicitProcessingStart(string id, long now, double expected)
     {

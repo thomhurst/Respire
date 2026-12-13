@@ -50,6 +50,7 @@ public class ClusterDatabaseTests
     [Arguments("not-a-version", "valkey", "cluster")]
     [Arguments("+9", "valkey", "cluster")]
     [Arguments("9preview", "valkey", "cluster")]
+    [Arguments("9\0.0", "valkey", "cluster")]
     public async Task UnsupportedServersFailBeforeSelectOrUserCommands(string version, string name, string mode)
     {
         await using var server = new FakeRespServer(Info(version, name, mode));

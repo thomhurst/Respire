@@ -71,6 +71,39 @@ public class ServerClusterInspectionParserTests
     }
 
     [Test]
+    public async Task InfoRejectsTrailingNulInNodeCount()
+    {
+        using var info = Text("cluster_state:ok\r\ncluster_known_nodes:1\0\r\n");
+        await Assert.That(() => ClusterInspectionParser.Info(in info)).ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
+    public async Task BumpEpochRejectsTrailingNul()
+    {
+        using var bump = Text("BUMPED 2\0");
+        await Assert.That(() => ClusterAdministrationParser.Epoch(in bump)).ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
+    [Arguments("1\0 2 3")]
+    [Arguments("1 2\0 3")]
+    [Arguments("1 2 3\0")]
+    public async Task NodesRejectTrailingNul(string numbers)
+    {
+        using var reply = Text($"id address master - {numbers} connected");
+        await Assert.That(() => ClusterInspectionParser.Nodes(in reply)).ThrowsExactly<RespireProtocolException>();
+    }
+
+    [Test]
+    public async Task NodesAndBumpEpochPreserveMaximumEpoch()
+    {
+        using var nodes = Text("id address master - 1 2 18446744073709551615 connected");
+        using var bump = Text("BUMPED 18446744073709551615");
+        await Assert.That(ClusterInspectionParser.Nodes(in nodes).Single().ConfigurationEpoch).IsEqualTo(ulong.MaxValue);
+        await Assert.That(ClusterAdministrationParser.Epoch(in bump).Epoch).IsEqualTo(ulong.MaxValue);
+    }
+
+    [Test]
     public async Task InfoRetainsUnknownFieldsAndOptionalCounters()
     {
         var info = ClusterInspectionParser.Info(Text("cluster_state:ok\r\ncluster_slots_assigned:16384\r\nfuture:value:with:colons\r\n"));
@@ -112,6 +145,7 @@ public class ServerClusterInspectionParserTests
     [Arguments("18446744073709551616")]
     [Arguments("1.0")]
     [Arguments("invalid")]
+    [Arguments("2\0")]
     public async Task InfoEpochsRejectInvalidText(string epoch)
     {
         foreach (var field in new[] { "cluster_current_epoch", "cluster_my_epoch" })

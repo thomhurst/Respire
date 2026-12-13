@@ -1,5 +1,5 @@
 using System.Diagnostics;
-using System.Globalization;
+using Respire.Internal;
 
 namespace Respire.Coordination;
 
@@ -244,7 +244,7 @@ public sealed class RespireFairLock
                     var lease = new RespireLock(_client.Locks, Key, owner,
                         TimeSpan.FromTicks(milliseconds * TimeSpan.TicksPerMillisecond), started, TimeProvider.System);
 
-                    if (!long.TryParse(response[1].AsString(), NumberStyles.None, CultureInfo.InvariantCulture, out var fence) || fence <= 0)
+                    if (!ReplyInteger.TryParse(response[1].AsString(), out long fence) || fence <= 0)
                     {
                         throw new RespireProtocolException("Fair lock acquisition did not return a positive Int64 fencing token.");
                     }

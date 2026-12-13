@@ -459,8 +459,8 @@ internal static partial class RespireTelemetry
         var separator = text.IndexOf('-');
 
         if (separator <= 0 || separator == text.Length - 1
-            || !ulong.TryParse(text[..separator], NumberStyles.None, CultureInfo.InvariantCulture, out var milliseconds)
-            || !ulong.TryParse(text[(separator + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out _))
+            || !ReplyInteger.TryParse(text[..separator], out ulong milliseconds)
+            || !ReplyInteger.TryParse(text[(separator + 1)..], out ulong _))
         {
             return;
         }

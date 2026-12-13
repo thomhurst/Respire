@@ -1,4 +1,5 @@
 using System.Globalization;
+using Respire.Internal;
 
 namespace Respire.Coordination;
 
@@ -30,7 +31,7 @@ public sealed class RespireCountdownLatch
         cancellationToken.ThrowIfCancellationRequested();
         using var result = await CoordinationCommandHooks.ExecuteAsync(_client, RespireCoordination.CountDownLatch,
             [_key], [_generation, _channel], cancellationToken).ConfigureAwait(false);
-        return long.TryParse(result.AsString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var remaining)
+        return ReplyInteger.TryParse(result.AsString(), out long remaining, NumberStyles.Integer)
             ? remaining
             : throw new RespireProtocolException("Redis returned an invalid countdown-latch count.");
     }
@@ -172,7 +173,7 @@ public sealed class RespireCountdownLatch
             throw new RespireProtocolException("Redis returned a countdown-latch channel that does not match this generation.");
         }
 
-        var validRemaining = long.TryParse(remainingText, NumberStyles.None, CultureInfo.InvariantCulture, out var remaining);
+        var validRemaining = ReplyInteger.TryParse(remainingText, out long remaining);
 
         if (!validRemaining || remaining < 0)
         {

@@ -85,15 +85,18 @@ public class CountdownLatchCommandHookTests
     }
 
     [Test]
-    [Arguments("JOIN")]
-    [Arguments("COUNTDOWN")]
-    [Arguments("WAIT")]
-    public async Task ConversionFailureBelongsToLogicalOwner(string operation)
+    [Arguments("JOIN", "bad")]
+    [Arguments("COUNTDOWN", "bad")]
+    [Arguments("WAIT", "bad")]
+    [Arguments("JOIN", "1\0")]
+    [Arguments("COUNTDOWN", "1\0")]
+    [Arguments("WAIT", "0\0")]
+    public async Task ConversionFailureBelongsToLogicalOwner(string operation, string count)
     {
         await using var server = Server();
+        var reply = operation == "COUNTDOWN" ? Encoding.ASCII.GetBytes($"${count.Length}\r\n{count}\r\n") : State(count);
         server.ReplyOverride = (_, command) => command.StartsWith("EVAL", StringComparison.Ordinal)
-            ? operation == "COUNTDOWN" ? "$3\r\nbad\r\n"u8.ToArray() : State("bad")
-            : FakeRespServer.OkReply;
+            ? reply : FakeRespServer.OkReply;
         var hook = new RecordingHook();
         await using var client = await ConnectAsync(server, hook);
 
