@@ -677,7 +677,7 @@ internal sealed partial class RespireStreamWorker<THandler, TMessage>(
                 {
                     job.Attach(new(client, stream, events, group, consumer, delivery.Entry.Id, delivery.Attempt,
                         delivery.Entry.GetString("_respire.job.flow"),
-                        int.Parse(delivery.Entry.GetString("_respire.job.node") ?? "0", System.Globalization.CultureInfo.InvariantCulture),
+                        RedisNumber.ParseInt32(delivery.Entry.GetString("_respire.job.node") ?? "0"),
                         job.Id, options.JobQueue, HasGroupLease(delivery), checkpointKey));
                 }
 

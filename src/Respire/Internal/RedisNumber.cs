@@ -15,4 +15,17 @@ internal static class RedisNumber
 
         return ulong.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value);
     }
+
+    internal static int ParseInt32(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        // int.Parse accepts trailing NULs even with invariant culture.
+        if (text.EndsWith('\0'))
+        {
+            throw new FormatException("An integer cannot end in a NUL character.");
+        }
+
+        return int.Parse(text, CultureInfo.InvariantCulture);
+    }
 }

@@ -194,6 +194,51 @@ public partial class JobQueueIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
+    [Arguments("1\0", false)]
+    [Arguments("1\0\0", false)]
+    [Arguments("1x", false)]
+    [Arguments("1", true)]
+    [Arguments(null, true)]
+    public async Task WorkerValidatesFlowNodeBeforeInvokingHandlerAsync(string? node, bool valid)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+
+        if (node is null)
+        {
+            await queue.EnqueueAsync("job", "payload");
+        }
+        else
+        {
+            await client.Streams.AddAsync(queue.StreamKey, ("_respire.job.id", "job"),
+                ("_respire.job.payload", "payload"), ("_respire.job.node", node));
+        }
+
+        var state = new HandlerState();
+        await using var provider = Worker(client, state);
+        var worker = provider.GetServices<IHostedService>().Single();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await worker.StartAsync(deadline.Token);
+
+        try
+        {
+            await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+            await Assert.That(await reader.MoveNextAsync()).IsTrue();
+            await Assert.That(state.Attempts).IsEqualTo(valid ? 1 : 0);
+            await Assert.That(reader.Current.Kind).IsEqualTo(valid ? "completed" : "dead-letter");
+
+            if (!valid)
+            {
+                await Assert.That(reader.Current.Reason).IsEqualTo("processing-failed");
+            }
+        }
+        finally
+        {
+            await worker.StopAsync(deadline.Token);
+        }
+    }
+
+    [Test]
     [Arguments(RespireStreamWorkerResult.Nack)]
     [Arguments(RespireStreamWorkerResult.DeadLetter)]
     public async Task RetryLimitAndExplicitRejectPreserveEnvelopeInDeadLetter(RespireStreamWorkerResult result)
