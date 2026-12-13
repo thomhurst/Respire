@@ -155,6 +155,12 @@ internal static class ScriptingEngineInfo
 
     internal static HashSet<string>? ParseInventory(string info)
     {
+        // int.TryParse accepts trailing NULs even with NumberStyles.None.
+        if (info.Contains('\0'))
+        {
+            return null;
+        }
+
         int? count = null;
         var section = false;
         var entries = new Dictionary<int, string>();

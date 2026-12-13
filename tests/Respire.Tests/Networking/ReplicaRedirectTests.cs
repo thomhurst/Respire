@@ -501,6 +501,7 @@ public partial class ReplicaRedirectTests
     }
 
     [Test]
+    [Arguments("REDIRECT host:6379\0")]
     [Arguments("REDIRECT bad")]
     [Arguments("REDIRECT host:0")]
     [Arguments("REDIRECT host:65536")]

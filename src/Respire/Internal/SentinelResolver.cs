@@ -932,7 +932,7 @@ internal static class SentinelResolver
             {
                 failoverInProgress = value.Split(',').Contains("failover_in_progress", StringComparer.Ordinal);
             }
-            else if (!long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out epoch))
+            else if (value.Contains('\0') || !long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out epoch))
             {
                 return false;
             }
@@ -1017,6 +1017,7 @@ internal static class SentinelResolver
         endpoint = default;
 
         if (string.IsNullOrWhiteSpace(host) || host.Any(char.IsWhiteSpace) || host.Contains('\0')
+            || portText is null || portText.Contains('\0')
             || !int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
             || port is < 1 or > 65535)
         {

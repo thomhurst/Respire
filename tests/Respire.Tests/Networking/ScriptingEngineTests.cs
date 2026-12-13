@@ -278,6 +278,15 @@ public class ScriptingEngineTests
         => await Assert.That(ScriptingEngineInfo.ConfirmsAbsence(info, "lua")).IsEqualTo(absent);
 
     [Test]
+    [Arguments("# Scripting Engines\r\nengines_count:0\0\r\n")]
+    [Arguments("# Scripting Engines\r\nengines_count:1\r\nengine_0\0:name=OTHER\r\n")]
+    public async Task InventoryRejectsNulTerminatedNumbers(string info)
+    {
+        await Assert.That(ScriptingEngineInfo.ParseInventory(info)).IsNull();
+        await Assert.That(ScriptingEngineInfo.ConfirmsAbsence(info, "lua")).IsFalse();
+    }
+
+    [Test]
     public async Task InventoryParsingSeparatesUnknownFromEmpty()
     {
         await Assert.That(ScriptingEngineInfo.ParseInventory("")).IsNull();

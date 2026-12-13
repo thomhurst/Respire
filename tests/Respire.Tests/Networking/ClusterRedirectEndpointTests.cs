@@ -22,6 +22,17 @@ public class ClusterRedirectEndpointTests
     }
 
     [Test]
+    [Arguments("MOVED 1\0 node:6379")]
+    [Arguments("ASK 1\0 node:6379")]
+    [Arguments("MOVED 1 node:6379\0")]
+    [Arguments("ASK 1 node:6379\0")]
+    public async Task Parser_RejectsNulTerminatedNumbers(string message)
+    {
+        var error = new RespireServerException(message);
+        await Assert.That(ClusterRouter.TryParseRedirect(error, "source", out _, out _)).IsFalse();
+    }
+
+    [Test]
     [Arguments("MOVED", "0.0.0.0:6379")]
     [Arguments("ASK", "0.0.0.0:6379")]
     [Arguments("MOVED", "[::]:6379")]
