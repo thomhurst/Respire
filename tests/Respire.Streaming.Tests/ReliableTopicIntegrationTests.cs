@@ -109,6 +109,37 @@ public class ReliableTopicIntegrationTests(RedisTestContainer redis)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task ExpiredDeliveryTakesFirstSlotInLimitedBatchOfNewMessages(int protocol)
+    {
+        await using var client = await Connect(protocol);
+        var topic = Topic(client);
+        var subscription = await topic.SubscribeAsync("mixed");
+        var first = await topic.PublishAsync("A");
+        var original = (await subscription.ReceiveAsync(Visibility)).Single();
+        var second = await topic.PublishAsync("B");
+        var third = await topic.PublishAsync("C");
+        await MakeDue(client, subscription, first);
+
+        var batch = await subscription.ReceiveAsync(Visibility, max: 2);
+        await Assert.That(batch.Length).IsEqualTo(2);
+        await Assert.That(batch[0].Id).IsEqualTo(first);
+        await Assert.That(batch[0].DeliveryCount).IsEqualTo(2);
+        await Assert.That(batch[1].Id).IsEqualTo(second);
+        await Assert.That(batch[1].DeliveryCount).IsEqualTo(1);
+
+        await Assert.That(await subscription.AckAsync(original)).IsFalse();
+        await Assert.That(await subscription.AckAsync(batch[0])).IsTrue();
+        await Assert.That(await subscription.AckAsync(batch[1])).IsTrue();
+
+        var remaining = (await subscription.ReceiveAsync(Visibility, max: 2)).Single();
+        await Assert.That(remaining.Id).IsEqualTo(third);
+        await Assert.That(remaining.DeliveryCount).IsEqualTo(1);
+        await Assert.That(await subscription.AckAsync(remaining)).IsTrue();
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task ReplayByIdAndTimePreservesOtherSubscriptionsAndRejectsPendingSeek(int protocol)
     {
         await using var client = await Connect(protocol);
