@@ -106,7 +106,7 @@ public sealed partial class RespireFakeServer
 
             if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
             {
-                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+                if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value) && !double.IsNaN(value))
                 {
                     return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
                 }
@@ -126,8 +126,6 @@ public sealed partial class RespireFakeServer
 
             if (bitwise)
             {
-                parsed = decimal.Truncate(parsed);
-
                 if (parsed < long.MinValue || parsed > long.MaxValue)
                 {
                     continue;
@@ -741,6 +739,9 @@ public sealed partial class RespireFakeServer
 
     private static byte ArrayFold(byte value) => value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + 32) : value;
 
+    // glibc tolower maps signed bytes back to 0..255 except 0xFF, which stays EOF (-1).
+    private static int FoldRangeByte(byte value) => value == byte.MaxValue ? -1 : ArrayFold(value);
+
     private static bool ArrayEqual(ReadOnlySpan<byte> value, ReadOnlySpan<byte> pattern, bool ignoreCase)
     {
         if (value.Length != pattern.Length)
@@ -873,10 +874,15 @@ public sealed partial class RespireFakeServer
 
                 if (remaining.Length >= 2 && remaining[0] == '-')
                 {
-                    // Redis orders the original bytes. Folding can leave an empty range.
-                    byte lower = Math.Min(first, remaining[1]);
-                    byte upper = Math.Max(first, remaining[1]);
-                    matched |= actual >= (ignoreCase ? ArrayFold(lower) : lower) && actual <= (ignoreCase ? ArrayFold(upper) : upper);
+                    // Redis orders signed bytes before case folding, which can leave an empty range.
+                    static sbyte Signed(byte b) => unchecked((sbyte)b);
+
+                    var last = remaining[1];
+                    var (lower, upper) = Signed(first) <= Signed(last) ? (first, last) : (last, first);
+                    int candidate = ignoreCase ? FoldRangeByte(value) : Signed(value);
+                    matched |= ignoreCase
+                        ? candidate >= FoldRangeByte(lower) && candidate <= FoldRangeByte(upper)
+                        : candidate >= Signed(lower) && candidate <= Signed(upper);
                     remaining = remaining[2..];
                 }
                 else
