@@ -228,6 +228,37 @@ public class ArrayFacetTests
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task RegexTreatsUnmatchedClosingParenthesesAsLiterals(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, new RespireValue[] { "a", "a)", ")", "(a" });
+
+        await Assert.That(await SearchAsync("a)")).IsEquivalentTo(new ulong[] { 1 });
+        await Assert.That(await SearchAsync(")")).IsEquivalentTo(new ulong[] { 1, 2 });
+        await Assert.That(await SearchAsync("(a))")).IsEquivalentTo(new ulong[] { 1 });
+        await Assert.That(await SearchAsync("a)", "missing")).IsEmpty();
+        await Assert.That(await SearchAsync("^(a)$")).IsEquivalentTo(new ulong[] { 0 });
+        await Assert.That(await SearchAsync("([)])")).IsEquivalentTo(new ulong[] { 1, 2 });
+        await Assert.That(await SearchAsync("[]a(])")).IsEquivalentTo(new ulong[] { 1 });
+        await Assert.That(async () => await SearchAsync("(a", "missing"))
+            .Throws<RespireServerException>().WithMessage("ERR invalid regular expression");
+
+        ValueTask<ulong[]> SearchAsync(string pattern, string key = "k")
+        {
+            return client.Arrays.GrepAsync(key, RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern));
+        }
+    }
+
+    [Test]
     [Arguments(2, false)]
     [Arguments(3, false)]
     [Arguments(2, true)]

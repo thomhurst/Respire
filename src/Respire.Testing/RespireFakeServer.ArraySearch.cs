@@ -219,6 +219,53 @@ public sealed partial class RespireFakeServer
         return (negative ? -digits : digits).ToString(CultureInfo.InvariantCulture) + "e-30";
     }
 
+    private static string EscapeUnmatchedClosingParentheses(string pattern)
+    {
+        // Redis treats a ')' outside a group as a literal. Input escapes are already excluded.
+        StringBuilder? escaped = null;
+        int copied = 0;
+        int depth = 0;
+
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '[')
+            {
+                // The first member after '[' or '[^' can itself be ']'.
+                int first = i + 1;
+
+                if (first < pattern.Length && pattern[first] == '^')
+                {
+                    first++;
+                }
+
+                i = pattern.IndexOf(']', Math.Min(first + 1, pattern.Length));
+
+                if (i < 0)
+                {
+                    break; // Leave malformed classes for Regex to reject.
+                }
+            }
+            else if (pattern[i] == '(')
+            {
+                depth++;
+            }
+            else if (pattern[i] == ')')
+            {
+                if (depth > 0)
+                {
+                    depth--;
+                    continue;
+                }
+
+                escaped ??= new StringBuilder(pattern.Length);
+                escaped.Append(pattern, copied, i - copied).Append(@"\)");
+                copied = i + 1;
+            }
+        }
+
+        return escaped?.Append(pattern, copied, pattern.Length - copied).ToString() ?? pattern;
+    }
+
     private sealed record ArrayPredicate(string Kind, byte[] Pattern, Regex? Expression);
 
     private sealed class ArrayGlobLimitException : Exception;
@@ -436,7 +483,8 @@ public sealed partial class RespireFakeServer
                         return FakeReply.Error("ERR invalid regular expression: " + error);
                     }
 
-                    expression = new Regex(text, RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None),
+                    expression = new Regex(EscapeUnmatchedClosingParentheses(text),
+                        RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None),
                         TimeSpan.FromMilliseconds(100));
                 }
                 catch (ArgumentException) { return FakeReply.Error("ERR invalid regular expression"); }
