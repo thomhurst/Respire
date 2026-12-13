@@ -122,8 +122,7 @@ public readonly record struct RespireEndpoint(string Host, int Port = 6379)
             }
 
             if (value[closingBracket + 1] != ':'
-                || !int.TryParse(value.AsSpan(closingBracket + 2), CultureInfo.InvariantCulture, out var ipv6Port)
-                || !IsValidPort(ipv6Port))
+                || !TryParsePort(value.AsSpan(closingBracket + 2), out int ipv6Port))
             {
                 throw new ArgumentException($"Invalid port in IPv6 endpoint '{value}'.", nameof(value));
             }
@@ -135,8 +134,7 @@ public readonly record struct RespireEndpoint(string Host, int Port = 6379)
 
         if (colon > 0 && colon == value.LastIndexOf(':'))
         {
-            if (!int.TryParse(value.AsSpan(colon + 1), CultureInfo.InvariantCulture, out var port)
-                || !IsValidPort(port))
+            if (!TryParsePort(value.AsSpan(colon + 1), out int port))
             {
                 throw new ArgumentException($"Invalid port in endpoint '{value}'.", nameof(value));
             }
@@ -147,7 +145,12 @@ public readonly record struct RespireEndpoint(string Host, int Port = 6379)
         return new RespireEndpoint(value, defaultPort);
     }
 
-    private static bool IsValidPort(int port) => port is >= 1 and <= 65535;
+    private static bool TryParsePort(ReadOnlySpan<char> value, out int port)
+    {
+        return int.TryParse(value, CultureInfo.InvariantCulture, out port)
+            && port is >= 1 and <= 65535
+            && !value.Contains('\0');
+    }
 
     /// <summary>Parses a TCP or Unix socket endpoint string.</summary>
     public static implicit operator RespireEndpoint(string value) => Parse(value);
@@ -1735,7 +1738,7 @@ public sealed record RespireOptions
 
     private static bool ParseBooleanOption(string name, string value)
     {
-        if (!bool.TryParse(value, out var result))
+        if (value.Contains('\0') || !bool.TryParse(value, out bool result))
         {
             throw new ArgumentException($"Option '{name}' requires 'true' or 'false'.", ConnectionStringParameterName);
         }
