@@ -1813,7 +1813,9 @@ public sealed record RespireOptions
 
         foreach (var name in value.Split('|', StringSplitOptions.TrimEntries))
         {
-            if (!Enum.TryParse<SslProtocols>(name, ignoreCase: true, out var protocol) || !IsCompleteSslProtocolMask(protocol))
+            if (name.Contains('\0')
+                || !Enum.TryParse<SslProtocols>(name, ignoreCase: true, out var protocol)
+                || !IsCompleteSslProtocolMask(protocol))
             {
                 throw new ArgumentException($"Unsupported sslProtocols value '{name}'.", ConnectionStringParameterName);
             }
