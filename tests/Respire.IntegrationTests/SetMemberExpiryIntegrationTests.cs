@@ -50,7 +50,9 @@ public class SetMemberExpiryIntegrationTests(Redis812Container fixture)
                 RespireSetMemberExpiryResult.NoSuchMember);
         (await sets.ExpireAsync("set", DateTimeOffset.UnixEpoch.AddSeconds(1), "b"))
             .Should().Equal(RespireSetMemberExpiryResult.Deleted);
+#pragma warning disable RESP011 // Verify that only a and c remain after b expires in the three-member set.
         (await client.Sets.MembersAsync("set")).Should().BeEquivalentTo("a", "c");
+#pragma warning restore RESP011
 
         // Redis removes a member once its own expiry passes, without touching the rest of the set.
         (await sets.AddWithExpiryAsync("set", TimeSpan.FromMilliseconds(50), "short")).Should().BeTrue();
