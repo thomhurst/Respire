@@ -306,7 +306,11 @@ if (attempt.Acquired)
     label: 'Rate limit',
     summary: 'A standard .NET RateLimiter shared by every server. The ASP.NET Core middleware accepts it.',
     to: '/docs/guides/coordination#redis-backed-rate-limits',
-    code: `await using var limiter =
+    code: `// NuGet: Respire.Coordination (C# 14+ for redis.Coordination)
+using Respire.Coordination;
+using Microsoft.AspNetCore.Http; // ASP.NET Core Results
+
+await using var limiter =
     redis.Coordination.RateLimiters.SlidingWindow(
         $"limits:api:{userId}",
         permitLimit: 100,
@@ -336,7 +340,11 @@ if (!lease.IsAcquired)
     label: 'Queue',
     summary: 'Deduplicated sends, visibility timeouts, and redelivery when a worker dies.',
     to: '/docs/guides/reliable-queues',
-    code: `var queue = new RespireReliableQueue<string>(redis, "emails",
+    code: `// NuGet: Respire.Streaming
+using Respire.Streaming;
+using System.Text;
+
+var queue = new RespireReliableQueue<string>(redis, "emails",
     Encoding.UTF8.GetBytes, Encoding.UTF8.GetString);
 
 await queue.SendAsync("ada@example.com", deduplicationId: "42");
@@ -365,7 +373,11 @@ await foreach (var message in orders)
     label: 'Tests',
     summary: 'An in-memory server with a fake clock. Expire a key by moving the clock, not by waiting.',
     to: '/docs/guides/in-memory-testing',
-    code: `var clock = new RespireFakeClock();
+    code: `// NuGet: Respire.Testing
+using Respire;
+using Respire.Testing;
+
+var clock = new RespireFakeClock();
 await using var server = new RespireFakeServer(clock);
 await using var client =
     await RespireClient.ConnectAsync(server.CreateOptions());
