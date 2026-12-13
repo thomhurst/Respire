@@ -65,13 +65,15 @@ public readonly record struct RespireMemoryStatValue(
 
     /// <summary>Parses the scalar as an integer, or returns null.</summary>
     public long? AsInt64
-        => long.TryParse(Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
+        => Scalar is not null && !Scalar.EndsWith('\0')
+           && long.TryParse(Scalar, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)
             ? value
             : null;
 
     /// <summary>Parses the scalar as a floating-point number, or returns null.</summary>
     public double? AsDouble
-        => double.TryParse(Scalar, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+        => Scalar is not null && !Scalar.EndsWith('\0')
+           && double.TryParse(Scalar, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
             ? value
             : null;
 
@@ -808,6 +810,7 @@ internal sealed partial class ServerCommands(RespireClient client) : IRespireSer
 
     private static long ReadAttributeInt64(Dictionary<string, string> attributes, string name)
         => attributes.TryGetValue(name, out var value)
+           && !value.EndsWith('\0')
            && long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
             ? parsed
             : 0;
@@ -819,12 +822,20 @@ internal sealed partial class ServerCommands(RespireClient client) : IRespireSer
             return value.AsInteger();
         }
 
-        if (long.TryParse(value.AsString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
+        // Both integer and floating-point parsing accept trailing NULs.
+        var text = value.AsString();
+
+        if (text.EndsWith('\0'))
+        {
+            return 0;
+        }
+
+        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var integer))
         {
             return integer;
         }
 
-        return double.TryParse(value.AsString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
             ? (long)number
             : 0;
     }
