@@ -26,11 +26,11 @@ const traces = [
   {
     id: 'set',
     label: 'SET with expiry',
-    code: 'await redis.SetAsync("greeting", "hello", expiry: TimeSpan.FromMinutes(5));',
+    code: 'bool stored = await redis.SetAsync("greeting", "hello", expiry: TimeSpan.FromMinutes(5));',
     request: [['*', '5'], ['$', '3'], ['', 'SET'], ['$', '8'], ['', 'greeting'], ['$', '5'], ['', 'hello'], ['$', '2'], ['', 'PX'], ['$', '6'], ['', '300000']],
     reply: [['+', 'OK']],
-    result: 'the call completes',
-    resultType: 'ValueTask',
+    result: 'stored is true',
+    resultType: 'bool',
   },
   {
     id: 'incr',
