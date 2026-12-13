@@ -11,6 +11,79 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task GlobMatchesEmptyValuesOnlyWithEmptyPatterns(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("letters", 0, new RespireValue[] { "", "a", "b", "Z" });
+
+        ValueTask<ulong[]> Glob(string pattern) => client.Arrays.GrepAsync("letters", RespireArrayBound.First, RespireArrayBound.Last,
+            new RespireArrayPredicate(RespireArrayPredicateKind.Glob, pattern));
+
+        await Assert.That(await Glob("*")).IsEquivalentTo(new ulong[] { 1, 2, 3 });
+        await Assert.That(await Glob("**")).IsEquivalentTo(new ulong[] { 1, 2, 3 });
+        await Assert.That(await Glob("")).IsEquivalentTo(new ulong[] { 0 });
+        await Assert.That(await Glob("a*")).IsEquivalentTo(new ulong[] { 1 });
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task GlobOrdersRangesBeforeCaseFolding(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("letters", 0, new RespireValue[] { "a", "b", "Z" });
+
+        ValueTask<ulong[]> Glob(string pattern) => client.Arrays.GrepAsync("letters", RespireArrayBound.First, RespireArrayBound.Last,
+            [new RespireArrayPredicate(RespireArrayPredicateKind.Glob, pattern)], new RespireArrayGrepOptions { IgnoreCase = true });
+
+        await Assert.That(await Glob("[Z-a]")).IsEmpty();
+        await Assert.That(await Glob("[a-Z]")).IsEmpty();
+        await Assert.That(await Glob("[A-Z]")).IsEquivalentTo(new ulong[] { 0, 1, 2 });
+        await Assert.That(await Glob("[Z-A]")).IsEquivalentTo(new ulong[] { 0, 1, 2 });
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task RegexRejectsClassSubtractionBeforeKeyLookup(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("letters", 0, new RespireValue[] { "a", "b", "Z", "-a" });
+
+        ValueTask<ulong[]> Search(string key, string pattern) => client.Arrays.GrepAsync(key, RespireArrayBound.First, RespireArrayBound.Last,
+            new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern));
+
+        foreach (string key in new[] { "missing", "letters" })
+        {
+            await Assert.That(async () => await Search(key, "[a-z-[b]]"))
+                .Throws<RespireServerException>().WithMessage("ERR invalid regular expression: Invalid character range");
+        }
+
+        await Assert.That(await Search("letters", "[a-z]")).IsEquivalentTo(new ulong[] { 0, 1, 3 });
+        await Assert.That(await Search("letters", "-[a-z]")).IsEquivalentTo(new ulong[] { 3 });
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task AggregateIncludesHexadecimalValues(int protocol)
     {
         await using var server = new RespireFakeServer();

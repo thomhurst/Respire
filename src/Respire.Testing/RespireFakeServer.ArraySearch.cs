@@ -320,6 +320,11 @@ public sealed partial class RespireFakeServer
                     return FakeReply.Error("ERR Respire.Testing supports only ASCII ARGREP RE without escapes or POSIX classes");
                 }
 
+                if (HasArrayRegexClassSubtraction(text))
+                {
+                    return FakeReply.Error("ERR invalid regular expression: Invalid character range");
+                }
+
                 try
                 {
                     expression = new Regex(text, RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None),
@@ -381,6 +386,36 @@ public sealed partial class RespireFakeServer
         }
 
         return FakeReply.Array(result.ToArray());
+    }
+
+    private static bool HasArrayRegexClassSubtraction(string pattern)
+    {
+        // Escapes have already been rejected. A leading ']' or '-' is a class member.
+        bool inClass = false;
+
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            if (!inClass && pattern[i] == '[')
+            {
+                inClass = true;
+                i++;
+
+                if (i < pattern.Length && pattern[i] == '^')
+                {
+                    i++;
+                }
+            }
+            else if (pattern[i] == ']')
+            {
+                inClass = false;
+            }
+            else if (inClass && pattern[i] == '-' && i + 1 < pattern.Length && pattern[i + 1] == '[')
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static byte ArrayFold(byte value) => value is >= (byte)'A' and <= (byte)'Z' ? (byte)(value + 32) : value;
@@ -451,7 +486,8 @@ public sealed partial class RespireFakeServer
 
                 if (patternIndex == pattern.Length)
                 {
-                    return true;
+                    // Redis consumes trailing stars only for an initially nonempty value.
+                    return !value.IsEmpty;
                 }
 
                 starPatternIndex = patternIndex;
@@ -514,20 +550,17 @@ public sealed partial class RespireFakeServer
                     continue;
                 }
 
-                if (ignoreCase)
-                {
-                    first = ArrayFold(first);
-                }
-
                 if (remaining.Length >= 2 && remaining[0] == '-')
                 {
-                    var last = ignoreCase ? ArrayFold(remaining[1]) : remaining[1];
-                    matched |= actual >= Math.Min(first, last) && actual <= Math.Max(first, last);
+                    // Redis orders the original bytes. Folding can leave an empty range.
+                    byte lower = Math.Min(first, remaining[1]);
+                    byte upper = Math.Max(first, remaining[1]);
+                    matched |= actual >= (ignoreCase ? ArrayFold(lower) : lower) && actual <= (ignoreCase ? ArrayFold(upper) : upper);
                     remaining = remaining[2..];
                 }
                 else
                 {
-                    matched |= actual == first;
+                    matched |= actual == (ignoreCase ? ArrayFold(first) : first);
                 }
             }
 
