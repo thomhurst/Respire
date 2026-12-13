@@ -131,6 +131,24 @@ public class ConnectionStringParsingTests
     }
 
     [Test]
+    [Arguments("redis://localhost/?db=4%00", "db")]
+    [Arguments("localhost,defaultDatabase=4\0", "defaultDatabase")]
+    [Arguments("redis://localhost/?connectTimeoutMs=4%00%00", "connectTimeoutMs")]
+    public async Task IntegerOptionsRejectTrailingNulls(string connectionString, string option)
+    {
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
+        await Assert.That(error.Message).Contains(option);
+    }
+
+    [Test]
+    public async Task BinaryKeyPrefixPreservesEmbeddedNull()
+    {
+        var options = RespireOptions.Parse("redis://localhost/?db=4&keyPrefix=a%00b");
+        await Assert.That(options.Database).IsEqualTo(4);
+        await Assert.That(options.KeyPrefix.ToBytes().SequenceEqual("a\0b"u8)).IsTrue();
+    }
+
+    [Test]
     [Arguments("redis://localhost?connectTimeout=1")]
     public async Task SyntaxSpecificOptionsRemainUnsupported(string connectionString)
     {
