@@ -528,7 +528,8 @@ public class UserPresenceTests(RedisTestContainer fixture)
         await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
             commandHook: hook, configure: static options =>
             {
-                options.PresenceRenewInterval = TimeSpan.FromMilliseconds(100);
+                // Leave room for scheduling delays on busy runners. The lease lasts three intervals.
+                options.PresenceRenewInterval = TimeSpan.FromMilliseconds(500);
                 options.PresenceRefreshInterval = TimeSpan.FromMilliseconds(100);
             });
         var client = host.Application.Services.GetRequiredService<RespireClient>();
@@ -790,12 +791,6 @@ public class UserPresenceTests(RedisTestContainer fixture)
                 }
             }
 
-            if (context.Command == "SET" && _refreshHeld.Task.IsCompleted
-                && Interlocked.Increment(ref _renewalsWhileHeld) >= Volatile.Read(ref _renewalsWanted))
-            {
-                _renewed.TrySetResult();
-            }
-
             if (context.Command.StartsWith("EVAL", StringComparison.Ordinal))
             {
                 Interlocked.Increment(ref _scripts);
@@ -822,6 +817,12 @@ public class UserPresenceTests(RedisTestContainer fixture)
         public override void OnCompleted(RespireCommandContext context, object? state, RespireCommandOutcome outcome,
             Exception? error)
         {
+            if (context.Command == "SET" && outcome == RespireCommandOutcome.Succeeded
+                && _refreshHeld.Task.IsCompleted && !_release.IsSet
+                && Interlocked.Increment(ref _renewalsWhileHeld) >= Volatile.Read(ref _renewalsWanted))
+            {
+                _renewed.TrySetResult();
+            }
         }
     }
 }

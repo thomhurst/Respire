@@ -135,13 +135,30 @@ public class ConnectionStringParsingTests
     }
 
     [Test]
-    [Arguments("oops")]
-    [Arguments("2147483648")]
-    public async Task InvalidDatabasePathNamesDatabaseAndPublicParameter(string value)
+    [Arguments("redis://localhost/oops")]
+    [Arguments("redis://localhost/2147483648")]
+    [Arguments("redis://localhost/3/..")]
+    [Arguments("rediss://localhost/invalid/../4")]
+    [Arguments("redis://localhost/3/%2e%2E?db=5")]
+    [Arguments("rediss://localhost/%2E/4")]
+    public async Task InvalidDatabasePathNamesDatabaseAndPublicParameter(string connectionString)
     {
-        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse($"redis://localhost/{value}"));
+        var error = Assert.Throws<RespireConfigurationException>(() => RespireOptions.Parse(connectionString));
         await Assert.That(((ArgumentException)error.InnerException!).ParamName).IsEqualTo("connectionString");
         await Assert.That(error.Message).Contains("database");
+    }
+
+    [Test]
+    [Arguments("redis://localhost", 0)]
+    [Arguments("redis://localhost/", 0)]
+    [Arguments("rediss://localhost/3", 3)]
+    [Arguments("redis://127.0.0.1/3#ignored/../4", 3)]
+    [Arguments("redis://localhost/3?db=4", 4)]
+    [Arguments("redis://localhost?clientName=a/../b", 0)]
+    [Arguments("unix:///tmp/../tmp/redis.sock?db=2", 2)]
+    public async Task ValidUriSelectsExpectedDatabase(string connectionString, int expected)
+    {
+        await Assert.That(RespireOptions.Parse(connectionString).Database).IsEqualTo(expected);
     }
 
     [Test]

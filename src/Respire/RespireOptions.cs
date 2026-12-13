@@ -1526,13 +1526,7 @@ public sealed record RespireOptions
             }
         }
 
-        var database = 0;
-        string path = useUnixSocket ? string.Empty : uri.AbsolutePath.Trim('/');
-
-        if (path.Length > 0)
-        {
-            database = ParseNonNegativeIntegerOption("database", path);
-        }
+        int database = useUnixSocket ? 0 : ParseDatabasePath(uri, uriMarker + 3);
 
         string? clientName = null;
         RespireKey keyPrefix = default;
@@ -1744,6 +1738,35 @@ public sealed record RespireOptions
         }
 
         return result;
+    }
+
+    private static int ParseDatabasePath(Uri uri, int authorityStart)
+    {
+        // AbsolutePath removes dot segments, which can silently change the selected database.
+        ReadOnlySpan<char> suffix = uri.OriginalString.AsSpan(authorityStart);
+        int end = suffix.IndexOfAny('?', '#');
+
+        if (end >= 0)
+        {
+            suffix = suffix[..end];
+        }
+
+        int start = suffix.IndexOf('/');
+
+        if (start < 0)
+        {
+            return 0;
+        }
+
+        ReadOnlySpan<char> originalPath = suffix[start..];
+
+        if (originalPath.Contains('.') || originalPath.Contains("%2e", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Invalid database path.", ConnectionStringParameterName);
+        }
+
+        string path = uri.AbsolutePath.Trim('/');
+        return path.Length == 0 ? 0 : ParseNonNegativeIntegerOption("database", path);
     }
 
     private static int ParseIntegerOption(string name, string value)
