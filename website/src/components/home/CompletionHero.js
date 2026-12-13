@@ -1,6 +1,5 @@
 import {useEffect, useState} from 'react';
 import clsx from 'clsx';
-import benchmarks from '@site/src/data/benchmark-headlines.json';
 import {prefersReducedMotion} from './useDemo';
 import styles from './completion.module.css';
 
@@ -20,11 +19,10 @@ const items = [
     name: 'GetOrSetAsync<T>',
     kind: 'method',
     type: 'ValueTask<T?>',
-    before: 'User? user = await redis.',
-    after: 'GetOrSetAsync<User>("user:42", LoadUserAsync, TimeSpan.FromMinutes(5));',
-    hint: `from memory in ${benchmarks.cacheGet.hit}`,
-    hit: true,
-    detail: 'Memory first, then Redis, then your loader. Concurrent misses share one loader call.',
+    before: 'string? name = await redis.',
+    after: 'GetOrSetAsync<string>("user:42:name", _ => ValueTask.FromResult<string?>("Ada"), TimeSpan.FromMinutes(5));',
+    hint: '"Ada"',
+    detail: 'Memory first, then Redis, then your factory. Concurrent misses for the same key on this client share one factory call.',
   },
   {
     name: 'IncrementAsync',
@@ -113,12 +111,24 @@ export default function CompletionHero() {
           <span>2</span>
           <span>3</span>
           <span>4</span>
+          <span>5</span>
+          <span>6</span>
+          <span>7</span>
         </div>
         <div className={styles.code}>
           <p className={styles.line}>
             <span className={styles.kw}>await using var</span> redis = <span className={styles.kw}>await</span>{' '}
-            <span className={styles.type}>RespireClient</span>.ConnectAsync(<span className={styles.str}>"redis://localhost"</span>);
+            <span className={styles.type}>RespireClient</span>.ConnectAsync(<span className={styles.kw}>new</span>{' '}
+            <span className={styles.type}>RespireOptions</span>{' {'}
           </p>
+          <p className={styles.line}>
+            {'    Endpoints = ['}<span className={styles.kw}>new</span>(<span className={styles.str}>"localhost"</span>, 6379)],
+          </p>
+          <p className={styles.line}>
+            {'    ClientSideCache = '}<span className={styles.kw}>new</span>{'() { CoalesceConcurrentMisses = '}
+            <span className={styles.kw}>true</span>{' },'}
+          </p>
+          <p className={styles.line}>{'});'}</p>
           <p className={styles.line}>&nbsp;</p>
           {/* Every completion is laid out in the same cell, so the cell is as tall as the longest one
               and the list below never moves when the active item changes. */}
@@ -130,7 +140,7 @@ export default function CompletionHero() {
                 aria-hidden={index !== active}>
                 <span>{entry.before}</span>
                 <span className={styles.completed}>{entry.after}</span>
-                <span className={clsx(styles.inlay, entry.hit && styles.inlayHit)}>{entry.hint}</span>
+                <span className={styles.inlay}>{entry.hint}</span>
               </p>
             ))}
           </div>

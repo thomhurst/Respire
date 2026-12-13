@@ -84,11 +84,6 @@
   white-space: nowrap;
 }
 
-.inlayHit {
-  background: color-mix(in srgb, var(--resp-simple) 14%, transparent);
-  color: var(--resp-simple);
-}
-
 .popup {
   width: min(100%, 27rem);
   margin-top: 0.35rem;
