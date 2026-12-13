@@ -7,6 +7,37 @@ namespace Respire.Tests;
 public class ConnectionStringParsingTests
 {
     [Test]
+    [Arguments("localhost:6379\0")]
+    [Arguments("[::1]:6379\0")]
+    public async Task EndpointRejectsTrailingNullInPortAsync(string endpoint)
+    {
+        await Assert.That(() => RespireEndpoint.Parse(endpoint)).ThrowsExactly<ArgumentException>();
+    }
+
+    [Test]
+    [Arguments("localhost:6379\0")]
+    [Arguments("[::1]:6379\0")]
+    [Arguments("redis://localhost/?allowAdmin=true%00")]
+    [Arguments("localhost,ssl=true\0")]
+    public async Task OptionsRejectTrailingNullInPortOrBooleanAsync(string connectionString)
+    {
+        await Assert.That(() => RespireOptions.Parse(connectionString)).ThrowsExactly<RespireConfigurationException>();
+    }
+
+    [Test]
+    public async Task PortsAndBooleansAllowWhitespaceAndPreserveBinaryPrefixesAsync()
+    {
+        RespireOptions options = RespireOptions.Parse("localhost: 6382 , ssl= TrUe ");
+        await Assert.That(options.Endpoints[0].Port).IsEqualTo(6382);
+        await Assert.That(RespireEndpoint.Parse("[::1]: 6381 ").Port).IsEqualTo(6381);
+        await Assert.That(options.UseTls).IsTrue();
+
+        RespireOptions uri = RespireOptions.Parse("redis://localhost/?allowAdmin=%20TrUe%20&keyPrefix=a%00b");
+        await Assert.That(uri.AllowAdmin).IsTrue();
+        await Assert.That(uri.KeyPrefix.ToBytes().SequenceEqual("a\0b"u8)).IsTrue();
+    }
+
+    [Test]
     [Arguments(-1)]
     [Arguments(1)]
     [Arguments(2000)]
