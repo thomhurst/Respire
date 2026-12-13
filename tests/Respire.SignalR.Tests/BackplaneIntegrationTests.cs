@@ -849,7 +849,7 @@ internal sealed class BackplaneHost(WebApplication application, string connectio
         RespireCommandHook? commandHook = null, BroadcastTrace? trace = null, RespireKey pubSubPrefix = default,
         RespireClient? sharedClient = null, Action<RespireSignalROptions>? configure = null, ILoggerProvider? logs = null,
         Func<ConfigurationOptions, Task<IConnectionMultiplexer>>? connectMicrosoft = null,
-        Func<RespireOptions>? createOptions = null)
+        Func<RespireOptions>? createOptions = null, Func<ConnectionDelegate, ConnectionDelegate>? wrapHub = null)
     {
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
         builder.WebHost.UseTestServer();
@@ -924,7 +924,19 @@ internal sealed class BackplaneHost(WebApplication application, string connectio
 
         trace?.ConfigureLogging(builder.Logging);
         var app = builder.Build();
-        app.MapHub<BackplaneTestHub>("/hub");
+
+        if (wrapHub is null)
+        {
+            app.MapHub<BackplaneTestHub>("/hub");
+        }
+        else
+        {
+            app.MapConnections("/hub", connection =>
+            {
+                connection.Use(wrapHub);
+                connection.UseHub<BackplaneTestHub>();
+            });
+        }
 
         try
         {

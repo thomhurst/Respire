@@ -37,8 +37,21 @@ public partial class BackplaneStartupTests(RedisTestContainer fixture)
     public async Task FailedConnectionShowsWhichStepWasSlow()
     {
         var delay = TimeSpan.FromSeconds(1);
+        var rejection = new IOException("Reject the subscription after a delay.");
+        var observed = new TaskCompletionSource<IOException>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, Guid.NewGuid().ToString("N"), false, false,
-            commandHook: new SlowFailingSubscribe(delay));
+            commandHook: new SlowFailingSubscribe(delay, rejection), wrapHub: next => async connection =>
+            {
+                // Observe the rejection before it faults the long-polling server's application task.
+                try
+                {
+                    await next(connection);
+                }
+                catch (IOException error) when (ReferenceEquals(error, rejection))
+                {
+                    observed.TrySetResult(error);
+                }
+            });
 
         var error = await Assert.That(async () => await host.ConnectAsync("user", false)).ThrowsExactly<InvalidOperationException>();
 
@@ -50,6 +63,7 @@ public partial class BackplaneStartupTests(RedisTestContainer fixture)
         await Assert.That(message).Contains("first hub call: failed after ");
         await Assert.That(message).Contains(" pending work items");
         await Assert.That(message).Contains("PING took ");
+        await Assert.That(await observed.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsSameReferenceAs(rejection);
     }
 
     [Test]
@@ -75,14 +89,14 @@ public partial class BackplaneStartupTests(RedisTestContainer fixture)
     [GeneratedRegex(@"slow: took (\d+) ms")]
     private static partial Regex SlowStep();
 
-    private sealed class SlowFailingSubscribe(TimeSpan delay) : RespireCommandHook
+    private sealed class SlowFailingSubscribe(TimeSpan delay, IOException rejection) : RespireCommandHook
     {
         public override object? OnExecuting(RespireCommandContext context)
         {
             if (context.Command == "SUBSCRIBE")
             {
                 Thread.Sleep(delay);
-                throw new IOException("Reject the subscription after a delay.");
+                throw rejection;
             }
 
             return null;
