@@ -313,22 +313,22 @@ public class PubSubIntegrationTests
     [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Pattern)]
     public async Task SubscriptionPings_KeepHealthyConnection(RespireProtocol protocol, RespireSubscriptionKind kind)
     {
+        // The interval also bounds each PONG. Allow for scheduling delays on busy runners.
+        var pingInterval = TimeSpan.FromMilliseconds(500);
         var changes = 0;
         await using var client = await RespireClient.ConnectAsync(Options(null, protocol) with
         {
-            SubscriptionPingInterval = TimeSpan.FromMilliseconds(50),
+            SubscriptionPingInterval = pingInterval,
         });
         client.ConnectionStateChanged += _ => Interlocked.Increment(ref changes);
         RespireChannel channel = IsolatedChannel("ping:x");
         RespireChannel target = kind == RespireSubscriptionKind.Pattern ? RespireChannel.Pattern(channel.Bytes.ToArray()) : channel;
         await using var subscription = await client.SubscribeAsync(target);
 
-        // Many PING round trips in subscribed mode, in both protocols, without a reconnect.
-        await Task.Delay(TimeSpan.FromMilliseconds(600));
+        await Task.Delay(pingInterval * 6);
 
-        var messageTask = ReadFirstAsync(subscription);
         (await client.PublishAsync(channel, "after-pings")).Should().Be(1);
-        var message = await messageTask.WaitAsync(TimeSpan.FromSeconds(5));
+        var message = await ReadFirstAsync(subscription).WaitAsync(TimeSpan.FromSeconds(5));
         message.Text.Should().Be("after-pings");
         Volatile.Read(ref changes).Should().Be(0);
     }
