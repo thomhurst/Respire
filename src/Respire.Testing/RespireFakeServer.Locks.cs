@@ -56,7 +56,7 @@ public sealed partial class RespireFakeServer
 
         if (script is null)
         {
-            return StreamWorkerScript(args, sha);
+            return ProtectedCacheScript(args, sha, source) ?? StreamWorkerScript(args, sha);
         }
 
         if (sha && !_scriptCache.Contains(source))

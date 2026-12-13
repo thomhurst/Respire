@@ -41,6 +41,18 @@ public sealed record RespireCacheAsideOptions
         get; init;
     }
 
+    /// <summary>Remove the generation being refreshed when the factory returns null. Defaults to false.</summary>
+    public bool RemoveOnNull
+    {
+        get; init;
+    }
+
+    /// <summary>On a factory failure, return the same generation if still stale and usable. Never masks cancellation.</summary>
+    public bool ServeStaleOnError
+    {
+        get; init;
+    }
+
     internal void Validate()
     {
         if (!double.IsFinite(EarlyRefreshBeta) || EarlyRefreshBeta < 0)

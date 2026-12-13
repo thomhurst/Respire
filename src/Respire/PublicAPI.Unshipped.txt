@@ -1595,3 +1595,20 @@ Respire.IRespireServerAllNodesCommands.ConfigOnAllNodesAsync(string! pattern, Sy
 Respire.IRespireServerAllNodesCommands.SetConfigOnAllNodesAsync(string! name, Respire.RespireValue value, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<bool>![]!>
 Respire.IRespireServerAllNodesCommands.ExecuteOnAllNodesAsync(Respire.RespireCommand command, System.ReadOnlySpan<Respire.RespireValue> arguments = default(System.ReadOnlySpan<Respire.RespireValue>), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireServerResult<Respire.RespireResult>![]!>
 Respire.RespireServerNode.ExecuteAsync(Respire.RespireCommand command, System.ReadOnlySpan<Respire.RespireValue> arguments = default(System.ReadOnlySpan<Respire.RespireValue>), System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireResult>
+Respire.RespireCacheAsideOptions.RemoveOnNull.get -> bool
+Respire.RespireCacheAsideOptions.RemoveOnNull.init -> void
+Respire.RespireCacheAsideOptions.ServeStaleOnError.get -> bool
+Respire.RespireCacheAsideOptions.ServeStaleOnError.init -> void
+Respire.RespireProtectedCacheResult<T>
+Respire.RespireProtectedCacheResult<T>.RespireProtectedCacheResult() -> void
+Respire.RespireProtectedCacheResult<T>.Found.get -> bool
+Respire.RespireProtectedCacheResult<T>.IsStale.get -> bool
+Respire.RespireProtectedCacheResult<T>.Value.get -> T?
+Respire.RespireClient.GetProtectedAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireProtectedCacheResult<T>>
+Respire.RespireClient.SetProtectedAsync<T>(Respire.RespireKey key, T value, Respire.RespireCacheAsideOptions! options, Respire.RespireExpiry expiry, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.RespireProtectedCacheResult<T>.Equals(Respire.RespireProtectedCacheResult<T> other) -> bool
+override Respire.RespireProtectedCacheResult<T>.GetHashCode() -> int
+static Respire.RespireProtectedCacheResult<T>.operator !=(Respire.RespireProtectedCacheResult<T> left, Respire.RespireProtectedCacheResult<T> right) -> bool
+static Respire.RespireProtectedCacheResult<T>.operator ==(Respire.RespireProtectedCacheResult<T> left, Respire.RespireProtectedCacheResult<T> right) -> bool
+~override Respire.RespireProtectedCacheResult<T>.Equals(object obj) -> bool
+~override Respire.RespireProtectedCacheResult<T>.ToString() -> string
