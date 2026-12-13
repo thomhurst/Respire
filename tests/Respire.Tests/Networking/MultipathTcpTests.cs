@@ -96,7 +96,8 @@ public class MultipathTcpTests
         using var accepted = await listener.AcceptSocketAsync(timeout.Token);
         await Assert.That(socket.NoDelay).IsTrue();
         await Assert.That(socket.ReceiveBufferSize).IsGreaterThanOrEqualTo(8192);
-        await Assert.That((int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive)!).IsEqualTo(1);
+        // macOS reports an enabled SO_KEEPALIVE as its option bit (0x8) rather than 1.
+        await Assert.That((int)socket.GetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive)!).IsNotEqualTo(0);
         await socket.SendAsync(new byte[] { 42 }, SocketFlags.None, timeout.Token);
         var buffer = new byte[1];
         await accepted.ReceiveAsync(buffer, SocketFlags.None, timeout.Token);
