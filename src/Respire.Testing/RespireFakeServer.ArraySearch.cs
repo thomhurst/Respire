@@ -579,9 +579,7 @@ public sealed partial class RespireFakeServer
                 var text = Encoding.Latin1.GetString(pattern);
 
                 if (pattern.Length > 2048 || pattern.Any(value => value is 0 or > 127)
-                    || HasUnsupportedArrayRegexGroup(text) || text.Contains("[:", StringComparison.Ordinal)
-                    || text.Contains("[.", StringComparison.Ordinal) || text.Contains("[=", StringComparison.Ordinal)
-                    || text.Contains('\\'))
+                    || text.Contains('\\') || HasUnsupportedArrayRegexSyntax(text))
                 {
                     return FakeReply.Error("ERR Respire.Testing supports only ASCII ARGREP RE without escapes or POSIX classes");
                 }
@@ -660,7 +658,7 @@ public sealed partial class RespireFakeServer
         return FakeReply.Array(result.ToArray());
     }
 
-    private static bool HasUnsupportedArrayRegexGroup(string pattern)
+    private static bool HasUnsupportedArrayRegexSyntax(string pattern)
     {
         // Escapes are rejected separately. A leading ']' after '[' or '[^' is a class member.
         var firstMember = -1;
@@ -669,6 +667,12 @@ public sealed partial class RespireFakeServer
         {
             if (firstMember >= 0)
             {
+                // Only a nested '[' introduces a POSIX bracket expression.
+                if (pattern[i] == '[' && pattern[i + 1] is ':' or '.' or '=')
+                {
+                    return true;
+                }
+
                 if (pattern[i] == ']' && i > firstMember)
                 {
                     firstMember = -1;
