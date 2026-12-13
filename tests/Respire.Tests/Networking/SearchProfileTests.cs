@@ -162,7 +162,8 @@ public class SearchProfileTests
 
         var profile = Object("Shards", new object[]
         {
-            Object("Shard #2", Shard(2), "Shard #future", new object[] { "raw", "future" }),
+            Object("Shard #2", Shard(2), "Shard #future", new object[] { "raw", "future" },
+                "Shard #1\0", new object[] { "raw", "single" }, "Shard #1\0\0", new object[] { "raw", "multiple" }),
             Object("Shard #1", Shard(1), "Shard #0", new object[] { "raw", "zero" },
                 "Shard #+1", new object[] { "raw", "signed" }),
         }, "Coordinator", Object("Time", 3d));
@@ -198,6 +199,8 @@ public class SearchProfileTests
         }
 
         await Assert.That(wrappers[0].Properties["Shard #future"].Items[1].Scalar).IsEqualTo("future");
+        await Assert.That(wrappers[0].Properties["Shard #1\0"].Items[1].Scalar).IsEqualTo("single");
+        await Assert.That(wrappers[0].Properties["Shard #1\0\0"].Items[1].Scalar).IsEqualTo("multiple");
         await Assert.That(wrappers[1].Properties["Shard #0"].Items[1].Scalar).IsEqualTo("zero");
         await Assert.That(wrappers[1].Properties["Shard #+1"].Items[1].Scalar).IsEqualTo("signed");
         await ReadAsync();

@@ -42,7 +42,7 @@ public sealed partial class RespireFakeServer
             var text = Encoding.ASCII.GetString(item.Value);
             // Decimal arithmetic is deliberately bounded. Do not round unsupported
             // numeric inputs and pretend to reproduce Redis long-double arithmetic.
-            if (text.Length == 0 || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
+            if (text.Length == 0 || text[^1] == '\0' || char.IsWhiteSpace(text[0]) || char.IsWhiteSpace(text[^1]))
             {
                 continue;
             }
@@ -55,6 +55,18 @@ public sealed partial class RespireFakeServer
                 }
 
                 continue;
+            }
+
+            if (parsed == 0)
+            {
+                // TryParse can round a nonzero significand to zero. Ignore digits in the exponent.
+                int exponent = text.AsSpan().IndexOfAny('e', 'E');
+                ReadOnlySpan<char> significand = exponent < 0 ? text : text.AsSpan(0, exponent);
+
+                if (significand.ContainsAnyInRange('1', '9'))
+                {
+                    return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
+                }
             }
 
             if (operation is "AND" or "OR" or "XOR")

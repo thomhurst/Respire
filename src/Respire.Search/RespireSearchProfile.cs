@@ -237,7 +237,7 @@ public sealed record RespireSearchProfileNode(
             }
             // Multi-shard RESP2 profiles wrap each shard in a labeled field/value array.
             return field.StartsWith("Shard #", StringComparison.Ordinal)
-                && int.TryParse(field.AsSpan(7), NumberStyles.None, CultureInfo.InvariantCulture, out var shardNumber)
+                && ReplyInteger.TryParse(field.AsSpan(7), out int shardNumber)
                 && shardNumber > 0 ? ProfileFieldKind.ObjectNode : ProfileFieldKind.Unknown;
         }
     }

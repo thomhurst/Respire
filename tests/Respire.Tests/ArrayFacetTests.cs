@@ -9,6 +9,46 @@ namespace Respire.Tests;
 public class ArrayFacetTests
 {
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task AggregateSkipsBinaryNumbersButMatchesExactBytes(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("a", 0, new RespireValue[] { "7\0", "2", "7\0\0" });
+
+        await Assert.That((await arrays.AggregateAsync("a", 0, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("2");
+        await Assert.That((await arrays.AggregateAsync("a", 0, 2, RespireArrayOperation.Match, "7\0")).Integer).IsEqualTo(1L);
+    }
+
+    [Test]
+    [Arguments(2, "1e-40")]
+    [Arguments(3, "-1e-999")]
+    public async Task AggregateRejectsNonzeroUnderflow(int protocol, string underflow)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("a", 0, new RespireValue[] { underflow, "-0.00E-40", "1e-28" });
+
+        await Assert.That((await arrays.AggregateAsync("a", 1, 1, RespireArrayOperation.Sum)).NumericText).IsEqualTo("0");
+        await Assert.That((await arrays.AggregateAsync("a", 2, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
+        await Assert.That(async () => await arrays.AggregateAsync("a", 0, 0, RespireArrayOperation.Sum))
+            .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+    }
+
+    [Test]
     [Arguments(2, false)]
     [Arguments(3, false)]
     [Arguments(2, true)]
