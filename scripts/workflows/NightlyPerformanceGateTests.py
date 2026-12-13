@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import re
@@ -119,10 +121,12 @@ class PlanTests(unittest.TestCase):
         outputs, summary = self.root / "outputs", self.root / "summary"
         outputs.write_text("")
         summary.write_text("")
-        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(summary)}):
+        environment = {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(summary)}
+        with mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(io.StringIO()) as stdout:
             code = NightlyPerformanceGate.main(["--runs", str(self.root / "runs.json"), "--run-number", "99", "--head", head,
                                                 "--control", control])
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
+        self.stdout = stdout.getvalue()
         self.summary = summary.read_text()
         return code, values
 
@@ -169,6 +173,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((values["control"], values["candidate"]), (base, head))
         self.assertIn("merge base", self.summary)
+        self.assertIn("::warning::The last measured head", self.stdout)
 
     def test_a_previous_head_ahead_of_main_plans_nothing(self):
         head = self.commit("README.md", "one\n")
@@ -176,6 +181,7 @@ class PlanTests(unittest.TestCase):
         subprocess.run(["git", "reset", "-q", "--hard", head], check=True)
         code, values = self.plan([run(1, ahead, "2026-12-11T01:30:00Z")], head)
         self.assertEqual((code, values["count"], values["control"]), (0, "0", ""))
+        self.assertIn("::warning::The last measured head", self.stdout)
 
     def test_a_previous_head_missing_from_a_fresh_clone_is_fetched(self):
         base, other, head = self.diverge()
@@ -191,21 +197,25 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual((values["control"], values["candidate"]), (base, head))
         self.assertIn("merge base", self.summary)
+        self.assertIn("::warning::The last measured head", self.stdout)
 
     def test_a_previous_head_that_cannot_be_fetched_fails(self):
         head = self.commit("README.md", "one\n")
         code, _ = self.plan([run(1, PREVIOUS, "2026-12-11T01:30:00Z")], head)
         self.assertEqual(code, 1)
+        self.assertIn(f"::error::Control `{PREVIOUS}` is not in the clone", self.stdout)
 
     def test_an_override_that_is_not_an_ancestor_fails(self):
         _, other, head = self.diverge()
         code, _ = self.plan([], head, control=other)
         self.assertEqual(code, 1)
+        self.assertIn(f"::error::Control `{other}` is not an ancestor", self.stdout)
 
     def test_invalid_override_fails(self):
         head = self.commit("README.md", "one\n")
         code, _ = self.plan([], head, control="origin/main")
         self.assertEqual(code, 1)
+        self.assertIn("::error::The control must be a full commit SHA", self.stdout)
 
 
 class WorkflowTests(unittest.TestCase):

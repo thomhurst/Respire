@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import textwrap
 import unittest
@@ -90,8 +92,9 @@ class BenchmarkMeasurementTests(unittest.TestCase):
             self.assertIn('--disable-build-servers', arguments)
 
     def test_failed_build_names_the_source(self):
-        with self.assertRaisesRegex(AssertionError, 'Build failed: baseline'):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaisesRegex(AssertionError, 'Build failed: baseline'):
             self.run_step('Build both pinned sources once', returncodes={'baseline': 1})
+        self.assertIn('::error::The baseline source did not build', stdout.getvalue())
 
 
 if __name__ == '__main__':
