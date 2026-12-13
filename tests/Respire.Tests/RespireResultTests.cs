@@ -171,6 +171,7 @@ public class RespireResultTests
     }
 
     [Test]
+    [Arguments("1.25e2", 125d)]
     [Arguments("3.14", 3.14)]
     [Arguments("-0.5", -0.5)]
     [Arguments("42", 42d)]
@@ -203,6 +204,8 @@ public class RespireResultTests
     [Test]
     [Arguments("not-a-number")]
     [Arguments("1,5")]
+    [Arguments("1.25\0")]
+    [Arguments("1.25\0\0")]
     [Arguments("inf-extra")]
     [Arguments("")]
     public async Task AsDouble_ThrowsWhenTheReplyIsNotANumber(string reply)

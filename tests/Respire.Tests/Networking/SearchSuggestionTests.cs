@@ -96,6 +96,7 @@ public class SearchSuggestionTests
     [Arguments("*3\r\n:1\r\n,1\r\n$-1\r\n")]
     [Arguments("*3\r\n$1\r\nx\r\n$3\r\nbad\r\n$-1\r\n")]
     [Arguments("*3\r\n$1\r\nx\r\n,1\r\n:1\r\n")]
+    [Arguments("*3\r\n+x\r\n$5\r\n1.25\0\r\n$0\r\n\r\n")]
     public async Task MalformedSuggestionsAreRejected(string reply)
     {
         await using var server = Server(_ => Encoding.UTF8.GetBytes(reply));

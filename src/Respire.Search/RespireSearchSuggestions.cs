@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire.Search;
@@ -226,7 +226,7 @@ public sealed partial class RespireSearchClient
             return double.NaN;
         }
 
-        return double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value)
+        return ReplyDouble.TryParse(text, out var value)
             ? value
             : throw RespireSearchReply.Unexpected("FT.SUGGET", "a numeric score was expected");
     }

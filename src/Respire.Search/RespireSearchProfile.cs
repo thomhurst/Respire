@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Globalization;
+using Respire.Internal;
 using Respire.Protocol;
 
 namespace Respire.Search;
@@ -246,7 +247,7 @@ public sealed record RespireSearchProfileNode(
         number = default;
         return value.Type is RespireDataType.Integer or RespireDataType.Double or RespireDataType.BulkString
                 or RespireDataType.SimpleString or RespireDataType.BigNumber
-            && double.TryParse(value.Scalar, NumberStyles.Float, CultureInfo.InvariantCulture, out number)
+            && ReplyDouble.TryParse(value.Scalar, out number)
             && double.IsFinite(number);
     }
 
