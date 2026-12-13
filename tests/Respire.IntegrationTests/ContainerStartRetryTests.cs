@@ -4,6 +4,7 @@ using System.Text;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using FluentAssertions;
+using Respire.Testing.Containers;
 using TUnit.Core;
 using static Respire.IntegrationTests.ContainerStartupRetryTests;
 using static Respire.IntegrationTests.StandaloneStartupRetryTests;
@@ -16,6 +17,35 @@ public class ContainerStartRetryTests
     private const string ListenFailure = "failed to set up container networking: driver failed programming external connectivity on endpoint sharp_colden (2db25cff5020): failed to listen on TCP socket: address already in use";
     private const string ExpectedRunId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     private const string ProbePassword = "páss\r\n!";
+
+    [Test]
+    [Arguments("$10\0\r\n")]
+    [Arguments("$10\0\0\r\n")]
+    public async Task PublishedIdentityRejectsInvalidLengthBeforeReadingPayload(string header)
+    {
+        Func<Task> read = () => ReadPublishedIdentityAsync(header);
+        await read.Should().ThrowExactlyAsync<IOException>().WithMessage("Unexpected INFO server reply header:*");
+    }
+
+    [Test]
+    [Arguments("$10\r\nrun_id:x\r\n\r\n", "x")]
+    [Arguments("HTTP/1.1 400 Bad Request\r\n\r\n", null)]
+    public async Task PublishedIdentityRecognizesRedisAndHttp(string reply, string? expected)
+    {
+        (await ReadPublishedIdentityAsync(reply)).Should().Be(expected);
+    }
+
+    private static async Task<string?> ReadPublishedIdentityAsync(string reply)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var endpoint = new RespireEndpoint("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+        Task sent = ReplyAsync(listener, reply, timeout.Token);
+        Task<string?> read = PublishedRedisIdentity.ReadRunIdAsync(endpoint, timeout.Token);
+        await sent;
+        return await read;
+    }
 
     [Test]
     [Arguments(true, false)]

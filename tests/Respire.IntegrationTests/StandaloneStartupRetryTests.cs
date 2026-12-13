@@ -152,6 +152,8 @@ public class StandaloneStartupRetryTests
     [Arguments("127.0.0.1::", "0.0.0.0::")]
     [Arguments("127.0.0.1::", "127.0.0.1:6379:")]
     [Arguments("172.17.0.8:6379", "172.17.0.8:6380")]
+    [Arguments("172.17.0.8:6379", "172.17.0.8:6379\0")]
+    [Arguments("172.17.0.8:6379", "172.17.0.8:6379\0\0")]
     [Arguments("172.17.0.8:6379", "not-an-address:6379")]
     [Arguments("failed to set up container networking: ", "")]
     public async Task UnrelatedMappingsAndMessagesNeverRetry(string before, string after)

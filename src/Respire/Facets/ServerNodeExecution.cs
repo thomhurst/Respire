@@ -224,8 +224,9 @@ internal sealed partial class ServerCommands
                 var transport = address[0].Split('@')[0];
                 var colon = transport.LastIndexOf(':');
 
-                if (colon <= 0 || !int.TryParse(transport.AsSpan(colon + 1), NumberStyles.None,
-                        CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535)
+                if (colon <= 0 || transport.EndsWith('\0')
+                    || !int.TryParse(transport.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+                    || port is < 1 or > 65535)
                 {
                     throw new RespireProtocolException($"Cluster node {fields[0]} has an invalid client endpoint.");
                 }
