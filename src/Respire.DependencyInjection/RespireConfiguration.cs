@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net.Security;
 using global::Respire;
+using global::Respire.Internal;
 using global::Respire.Networking;
 using Microsoft.Extensions.Configuration;
 
@@ -130,7 +131,7 @@ internal static partial class RespireConfiguration
 
         var host = endpoint["Host"] ?? throw new InvalidOperationException($"{endpoint.Path}:Host is required.");
         var port = endpoint.GetSection("Port");
-        return new RespireEndpoint(host, port.Value is null ? 6379 : Parse(port, value => int.Parse(value, CultureInfo.InvariantCulture)));
+        return new RespireEndpoint(host, port.Value is null ? 6379 : Parse(port, RedisNumber.ParseInt32));
     }
 
     /// <summary>Overlays configured hedged-read fields while preserving unspecified defaults.</summary>
@@ -334,7 +335,7 @@ internal static partial class RespireConfiguration
             return null;
         }
 
-        return Parse(section.GetSection(key), value => int.Parse(value, CultureInfo.InvariantCulture));
+        return Parse(section.GetSection(key), RedisNumber.ParseInt32);
     }
 
     /// <summary>Annotates invalid endpoint, format, and overflow errors with the full configuration path.</summary>

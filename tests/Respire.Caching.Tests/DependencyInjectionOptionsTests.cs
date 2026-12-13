@@ -718,6 +718,52 @@ public class DependencyInjectionOptionsTests
     }
 
     [Test]
+    [Arguments("Endpoints:0:Port", "6389\0")]
+    [Arguments("Endpoints:0:Port", "6389\0\0")]
+    [Arguments("ReplicaEndpoints:0:Port", "6389\0")]
+    [Arguments("ReplicaEndpoints:0:Port", "6389\0\0")]
+    [Arguments("TcpKeepAliveRetryCount", "5\0")]
+    [Arguments("TcpKeepAliveRetryCount", "5\0\0")]
+    public async Task ConfigurationRejectsNulTerminatedIntegersAsync(string key, string value)
+    {
+        IConfigurationSection section = Section(new()
+        {
+            ["Endpoints:0:Host"] = "localhost",
+            ["ReplicaEndpoints:0:Host"] = "replica",
+            [key] = value,
+        });
+
+        var error = Assert.Throws<InvalidOperationException>(() => RespireConfiguration.Apply(section, new RespireOptions()));
+        await Assert.That(error!.Message).Contains($"Redis:{key}");
+        await Assert.That(error.InnerException).IsTypeOf<FormatException>();
+
+        var services = new ServiceCollection();
+        services.AddRespire(section);
+        await using var provider = services.BuildServiceProvider();
+        var validation = Assert.Throws<OptionsValidationException>(() =>
+            _ = provider.GetRequiredService<IOptions<RespireOptions>>().Value);
+        await Assert.That(validation!.Message).Contains($"Redis:{key}");
+    }
+
+    [Test]
+    [Arguments("5", 5)]
+    [Arguments("", null)]
+    public async Task ConfigurationBindsObjectPortsAndOptionalIntegersAsync(string retries, int? expected)
+    {
+        RespireOptions options = RespireConfiguration.Apply(Section(new()
+        {
+            ["Endpoints:0:Host"] = "localhost",
+            ["ReplicaEndpoints:0:Host"] = "replica",
+            ["ReplicaEndpoints:0:Port"] = "6389",
+            ["TcpKeepAliveRetryCount"] = retries,
+        }), new RespireOptions { TcpKeepAliveRetryCount = 3 });
+
+        await Assert.That(options.Endpoints[0].Port).IsEqualTo(6379);
+        await Assert.That(options.ReplicaEndpoints[0].Port).IsEqualTo(6389);
+        await Assert.That(options.TcpKeepAliveRetryCount).IsEqualTo(expected);
+    }
+
+    [Test]
     public async Task InvalidAddressMappingIncludesConfigurationPath()
     {
         var error = Assert.Throws<InvalidOperationException>(() => RespireConfiguration.Apply(
