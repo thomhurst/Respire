@@ -48,7 +48,7 @@ public sealed partial class RespireFakeServer
 
         if (blocking && !TryListMoveTimeout(args[5], out _))
         {
-            return FakeReply.Error("ERR timeout is not a valid nonnegative number or is out of range");
+            return FakeReply.Error("ERR timeout is not a float or out of range");
         }
 
         var count = 1L;
@@ -115,7 +115,8 @@ public sealed partial class RespireFakeServer
 
     private static bool TryListMoveTimeout(ReadOnlySpan<byte> argument, out double seconds)
     {
-        return double.TryParse(argument, NumberStyles.Float, CultureInfo.InvariantCulture, out seconds)
+        const NumberStyles Styles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent;
+        return double.TryParse(argument, Styles, CultureInfo.InvariantCulture, out seconds)
             && !argument.Contains((byte)0)
             && double.IsFinite(seconds) && seconds >= 0 && seconds < long.MaxValue / 1000d;
     }
