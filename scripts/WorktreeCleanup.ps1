@@ -132,14 +132,19 @@ function Test-IsLinkedWorktree {
 
 function Get-NativeWorktreePath([string]$Path) {
     $fullPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
-    # Git reports physical paths below macOS's system directory aliases. Resolve
-    # only the system link itself, leaving links within either checkout untouched.
-    if ($IsMacOS -and $fullPath -cmatch '^/(?:var|tmp|etc)(?=/|$)') {
-        $alias = $Matches[0]
-        $directory = [IO.Directory]::ResolveLinkTarget($alias, $true)
-        if ($directory) { return $directory.FullName + $fullPath.Substring($alias.Length) }
+    $parent = [IO.Path]::GetDirectoryName($fullPath)
+    if (-not $parent) { return $fullPath }
+    # Git reports physical paths, with a link in any ancestor resolved (macOS's
+    # /var -> /private/var, or a symlinked checkout root). Resolve each ancestor the
+    # same way; a path not created yet still gets a physical parent.
+    $candidate = Join-Path (Get-NativeWorktreePath $parent) ([IO.Path]::GetFileName($fullPath))
+    $entry = Get-Item -LiteralPath $candidate -Force -ErrorAction Ignore
+    if ($entry -and $entry.LinkTarget) {
+        $resolved = $entry.ResolveLinkTarget($true)
+        if (-not $resolved -or -not $resolved.Exists) { throw "Cannot resolve filesystem path: $Path" }
+        return Get-NativeWorktreePath $resolved.FullName
     }
-    return $fullPath
+    return $candidate
 }
 
 function Test-SameNativePath {
@@ -889,14 +894,14 @@ function Register-PendingWorktreeRemoval {
 
     $directory = Get-PendingWorktreeRemovalDirectory -Repo $Repo
     if (-not $directory) { return $null }
-    $path = [IO.Path]::GetFullPath($Worktree).TrimEnd([char[]]@('/', '\'))
+    $path = Get-NativeWorktreePath $Worktree
     $key = if ($IsWindows) { $path.ToLowerInvariant() } else { $path }
     $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($key)))
     $record = Join-Path $directory ($hash.Substring(0, 16).ToLowerInvariant() + '.json')
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
     [ordered]@{
         path          = $path
-        gitDirectory  = [IO.Path]::GetFullPath($GitDirectory.Trim())
+        gitDirectory  = Get-NativeWorktreePath $GitDirectory.Trim()
         lockNames     = @($LockNames | Where-Object { $_ } | Sort-Object -CaseSensitive -Unique)
         recordedAt    = [DateTimeOffset]::UtcNow.ToString('o')
         pendingBranch = $PendingBranch

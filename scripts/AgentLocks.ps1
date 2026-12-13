@@ -102,10 +102,6 @@ $stateRoot = Join-Path ([System.IO.Path]::GetTempPath()) 'respire-agent-locks'
 
 function Die([int]$code, [string]$msg) { if ($msg) { [Console]::Error.WriteLine($msg) }; exit $code }
 
-function ConvertTo-LockMarkerPath([string]$Path) {
-    return [IO.Path]::GetFullPath($Path.Trim()).TrimEnd('\', '/')
-}
-
 function Get-CurrentWorktreeLockMarker {
     # `git config --worktree` aliases shared local config until this extension is
     # enabled. Skip legacy shared markers entirely so they cannot shadow issue branch
@@ -122,7 +118,8 @@ function Get-CurrentWorktreeLockMarker {
     if ($LASTEXITCODE -ne 0 -or -not $markerOwner) { return $null }
     $top = (git rev-parse --show-toplevel 2>$null)
     if ($LASTEXITCODE -ne 0 -or -not $top) { return $null }
-    if ((ConvertTo-LockMarkerPath $markerOwner) -ne (ConvertTo-LockMarkerPath $top)) { return $null }
+    . (Join-Path $PSScriptRoot 'WorktreeCleanup.ps1')
+    if (-not (Test-SameNativePath -Left $markerOwner.Trim() -Right $top.Trim())) { return $null }
     return $marker.Trim()
 }
 
@@ -135,7 +132,8 @@ function Set-WorktreeLockMarker([string]$Path) {
     if ($LASTEXITCODE -ne 0 -or -not $commonDirectory) { return }
     $top = git -C $Path rev-parse --show-toplevel 2>$null
     if ($LASTEXITCODE -ne 0 -or -not $top) { return }
-    if ((ConvertTo-LockMarkerPath $gitDirectory) -eq (ConvertTo-LockMarkerPath $commonDirectory)) {
+    . (Join-Path $PSScriptRoot 'WorktreeCleanup.ps1')
+    if (Test-SameNativePath -Left $gitDirectory -Right $commonDirectory) {
         [Console]::Error.WriteLine("not writing lock marker: $Path is not a linked worktree")
         return
     }
@@ -145,7 +143,7 @@ function Set-WorktreeLockMarker([string]$Path) {
     if ($LASTEXITCODE -ne 0) { return }
     git -C $Path config --worktree agent.lockName $LockName 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return }
-    git -C $Path config --worktree agent.lockWorktree (ConvertTo-LockMarkerPath $top) 2>$null | Out-Null
+    git -C $Path config --worktree agent.lockWorktree (Get-NativeWorktreePath $top.Trim()) 2>$null | Out-Null
 }
 
 function Resolve-OwnerIdentity([string]$Explicit) {
