@@ -56,6 +56,21 @@ public partial class JobQueueIntegrationTests
     }
 
     [Test]
+    [Arguments("kind", "completed")]
+    [Arguments("job_id", "j")]
+    public async Task QueueEventsRequireBothJobIdAndKind(string presentField, string value)
+    {
+        await using var client = await ConnectAsync();
+        var queue = Queue(client);
+        await client.Streams.AddAsync(queue.EventsStreamKey, ("entry_id", "1-0"), ("attempt", "1"),
+            (presentField, value));
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        await using var reader = queue.ReadEventsAsync(cancellationToken: deadline.Token).GetAsyncEnumerator();
+        await Assert.That(async () => await reader.MoveNextAsync()).Throws<FormatException>();
+    }
+
+    [Test]
     public async Task QueueEventsPreserveZeroAttemptsAndProgressBounds()
     {
         await using var client = await ConnectAsync();
