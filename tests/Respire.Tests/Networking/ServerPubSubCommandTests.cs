@@ -412,6 +412,21 @@ public class ServerPubSubCommandTests
     }
 
     [Test]
+    [Arguments("::1:6380\0@16380")]
+    [Arguments("::1:6380\0\0@16380")]
+    [Arguments("::1:6380\0")]
+    [Arguments("::1:6380\0\0")]
+    public async Task TopologyParsingRejectsNulTerminatedClientPorts(string address)
+    {
+        var source = new RespireEndpoint("mapped", 9000);
+        var topology = "a :0@0 myself,master - 0 0 0 connected\n" +
+            $"b {address} slave a 0 0 0 connected\n";
+
+        await Assert.That(() => ServerCommands.ParseServerEndpoints(topology, source))
+            .Throws<RespireProtocolException>();
+    }
+
+    [Test]
     public async Task TopologyParsingPreservesIpv6HostnamesAndConfiguredSelfAddress()
     {
         var source = new RespireEndpoint("mapped", 9000);

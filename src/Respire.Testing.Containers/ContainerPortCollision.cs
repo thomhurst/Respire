@@ -122,6 +122,7 @@ internal static class ContainerPortCollision
         var separator = destination.LastIndexOf(':');
         // Docker leaves the requested random host port empty but includes the container address/port.
         return separator > 0
+            && !destination.EndsWith('\0')
             && IPAddress.TryParse(destination[..separator], out var address)
             && address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
             && int.TryParse(destination[(separator + 1)..], NumberStyles.None, CultureInfo.InvariantCulture, out var port)

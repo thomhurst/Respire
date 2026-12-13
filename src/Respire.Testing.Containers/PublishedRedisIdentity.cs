@@ -26,6 +26,7 @@ internal static class PublishedRedisIdentity
         }
 
         if (!header.StartsWith('$')
+            || header.EndsWith('\0')
             || !int.TryParse(header.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int length)
             || length is <= 0 or > MaximumInfoLength)
         {
