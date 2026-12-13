@@ -32,9 +32,9 @@ public sealed partial class RespireFakeServer
             }
         }
 
-        if (blocking && !TryListMoveTimeout(args[4], out _))
+        if (blocking && ParseMoveTimeout(args[4], out _) is { } error)
         {
-            return FakeReply.Error("ERR timeout is not a float or out of range");
+            return FakeReply.Error(error);
         }
 
         var count = byScore ? long.MaxValue : 1L;
