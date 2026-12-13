@@ -532,6 +532,43 @@ public class HangfireCommandsTests(RedisTestContainer redis)
     }
 
     [Test]
+    [Arguments("0\0")]
+    [Arguments("1\0")]
+    [Arguments("18446744073709551615")]
+    public async Task ScanValidatesCursorBeforeRequestingAnotherPage(string cursor)
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("ZSCAN key 0 ", StringComparison.Ordinal)
+                ? System.Text.Encoding.ASCII.GetBytes($"*2\r\n${cursor.Length}\r\n{cursor}\r\n*0\r\n")
+                : "*2\r\n$1\r\n0\r\n*0\r\n"u8.ToArray(),
+        };
+        await using var connection = RespireConnectionMultiplexer.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Protocol = RespireProtocol.Resp2,
+        });
+        var database = connection.GetDatabase();
+        using var syncScan = database.SortedSetScan("key").GetEnumerator();
+        await using var asyncScan = database.SortedSetScanAsync("key").GetAsyncEnumerator();
+
+        if (cursor.EndsWith('\0'))
+        {
+            Assert.Throws<FormatException>(() => syncScan.MoveNext());
+            await Assert.ThrowsAsync<FormatException>(() => asyncScan.MoveNextAsync().AsTask());
+        }
+        else
+        {
+            Assert.False(syncScan.MoveNext());
+            Assert.False(await asyncScan.MoveNextAsync());
+        }
+
+        var cursors = server.ReceivedCommands.Where(command => command.StartsWith("ZSCAN ", StringComparison.Ordinal))
+            .Select(command => command.Split(' ')[2]);
+        Assert.Equal(cursor.EndsWith('\0') ? new[] { "0", "0" } : new[] { "0", cursor, "0", cursor }, cursors);
+    }
+
+    [Test]
     public async Task SynchronousScanTimeoutStopsEnumeratorBeforeLatePageCompletes()
     {
         var secondPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

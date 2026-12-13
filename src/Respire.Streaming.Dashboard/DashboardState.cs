@@ -221,7 +221,15 @@ internal sealed class DashboardState
                         using var controls = await _client.Scripts.ExecuteAsync(QueueControlState,
                             [stream.Stream + ":control"], [], token).ConfigureAwait(false);
                         paused = controls[0].AsString() == "1";
-                        rateLimitHits = long.Parse(controls[1].AsString(), System.Globalization.CultureInfo.InvariantCulture);
+
+                        if (ReplyInteger.TryParse(controls[1].AsString(), out long hits, System.Globalization.NumberStyles.Integer))
+                        {
+                            rateLimitHits = hits;
+                        }
+                        else
+                        {
+                            error = (error is null ? "" : error + " ") + "Rate limit count unavailable. Check the hits field in the control key.";
+                        }
                     }
                     catch (RespireException)
                     {
