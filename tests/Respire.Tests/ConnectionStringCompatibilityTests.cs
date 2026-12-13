@@ -143,6 +143,7 @@ public class ConnectionStringCompatibilityTests
     [Arguments("Disabled", RespireMaintenanceNotificationMode.Disabled)]
     [Arguments("AUTO", RespireMaintenanceNotificationMode.Auto)]
     [Arguments("enabled", RespireMaintenanceNotificationMode.Enabled)]
+    [Arguments("\"aUtO\"", RespireMaintenanceNotificationMode.Auto)]
     public async Task MaintenanceModeIsMapped(string value, RespireMaintenanceNotificationMode expected)
         => await Assert.That(RespireOptions.Parse($"localhost,maintNotifications={value}").MaintenanceNotifications).IsEqualTo(expected);
 
@@ -209,6 +210,8 @@ public class ConnectionStringCompatibilityTests
     [Arguments("configCheckSeconds=-1", "configCheckSeconds")]
     [Arguments("maintNotifications=invalid", "maintNotifications")]
     [Arguments("maintNotifications=99", "maintNotifications")]
+    [Arguments("protocol=3,maintNotifications=\"Disabled, Enabled\"", "maintNotifications")]
+    [Arguments("maintNotifications=\"Disabled, Auto\"", "maintNotifications")]
     [Arguments("protocol=2,maintNotifications=Enabled", "maintNotifications")]
     [Arguments("maintRelaxedTimeout=0", "maintRelaxedTimeout")]
     [Arguments("maintRelaxedWindowMax=86401", "maintRelaxedWindowMax")]
