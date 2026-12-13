@@ -224,6 +224,115 @@ public sealed partial class RespireFakeServer
     private sealed class ArrayGlobLimitException : Exception;
     private const int ArrayGlobWorkLimit = 1_000_000;
 
+    private static string? NormalizeArrayRegexRepetitions(ref string pattern)
+    {
+        StringBuilder? normalized = null;
+        int copied = 0;
+
+        for (int i = 0; i < pattern.Length; i++)
+        {
+            if (pattern[i] == '[')
+            {
+                // Escapes are already excluded. A leading ']' is a literal class member.
+                i++;
+
+                if (i < pattern.Length && pattern[i] == '^')
+                {
+                    i++;
+                }
+
+                i = pattern.IndexOf(']', Math.Min(i + 1, pattern.Length));
+
+                if (i < 0)
+                {
+                    break; // Regex will reject the unterminated class.
+                }
+
+                continue;
+            }
+
+            if (pattern[i] != '{')
+            {
+                continue;
+            }
+
+            int start = ++i;
+            int lower = ReadBound(pattern, ref i);
+            int? upper = null;
+
+            if (i < pattern.Length && pattern[i] == ',')
+            {
+                i++;
+
+                if (i < pattern.Length && char.IsAsciiDigit(pattern[i]))
+                {
+                    upper = ReadBound(pattern, ref i);
+                }
+            }
+
+            // Redis on Alpine accepts trailing commas and spaces after the bounds.
+            int end = i;
+
+            while (i < pattern.Length && pattern[i] is ',' or ' ')
+            {
+                i++;
+            }
+
+            if (i == pattern.Length)
+            {
+                return "Missing '}'";
+            }
+
+            if (pattern[i] != '}' || i == start || lower > upper)
+            {
+                return "Invalid contents of {}";
+            }
+
+            if (lower > 255 || upper > 255)
+            {
+                return "Maximum repetition in {} larger than 255";
+            }
+
+            if (pattern[start] == ',' || end != i)
+            {
+                normalized ??= new StringBuilder(pattern.Length);
+                normalized.Append(pattern, copied, start - copied);
+
+                if (pattern[start] == ',')
+                {
+                    normalized.Append('0');
+                }
+                else if (start == end)
+                {
+                    normalized.Append('1');
+                }
+
+                normalized.Append(pattern, start, end - start);
+                copied = i;
+            }
+        }
+
+        if (normalized is not null)
+        {
+            pattern = normalized.Append(pattern, copied, pattern.Length - copied).ToString();
+        }
+
+        return null;
+
+        static int ReadBound(string text, ref int index)
+        {
+            int value = 0;
+
+            while (index < text.Length && char.IsAsciiDigit(text[index]))
+            {
+                // Saturate above the Redis limit so even very long counts cannot overflow.
+                value = Math.Min(256, value * 10 + text[index++] - '0');
+            }
+
+            return value;
+        }
+    }
+
     private FakeReply ArrayGrep(byte[][] args)
     {
         // Validate numeric bounds even when the key does not exist.
@@ -322,6 +431,11 @@ public sealed partial class RespireFakeServer
 
                 try
                 {
+                    if (NormalizeArrayRegexRepetitions(ref text) is string error)
+                    {
+                        return FakeReply.Error("ERR invalid regular expression: " + error);
+                    }
+
                     expression = new Regex(text, RegexOptions.CultureInvariant | (ignoreCase ? RegexOptions.IgnoreCase : RegexOptions.None),
                         TimeSpan.FromMilliseconds(100));
                 }

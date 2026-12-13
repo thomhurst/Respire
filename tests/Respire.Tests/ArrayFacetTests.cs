@@ -1,6 +1,7 @@
 using Respire.Testing;
 using Respire.TestSupport;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -238,6 +239,76 @@ public class ArrayFacetTests
         await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { Protocol = (RespireProtocol)protocol });
 #pragma warning restore RESP010
         await ArrayFacetScenarios.EmptyRegularExpressionIsRejectedBeforeKeyLookup(client, present);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task RegexRepetitionsRespectRedisBounds(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, "a", "b", new string('a', 255), "{", "ab");
+
+        async Task Check(string pattern, params ulong[] expected)
+        {
+            await Assert.That(await client.Arrays.GrepAsync("k", RespireArrayBound.First, RespireArrayBound.Last,
+                new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                .IsEquivalentTo(expected, CollectionOrdering.Matching);
+        }
+
+        await Check("a{,1}", 0, 1, 2, 3, 4);
+        await Check("^a{,1}b{,1}$", 0, 1, 4);
+        await Check("a{255}", 2);
+        await Check("a{2,}", 2);
+        await Check("^a{,}$", 0, 2);
+        await Check("^a{1,255}$", 0, 2);
+        await Check("^a{1,,}$", 0, 2);
+        await Check("^a{,1, }$", 0);
+        await Check("^a{ }$", 0);
+        await Check("[{]", 3);
+        await Check("[]{}]", 3);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task InvalidRegexRepetitionsFailBeforeKeyLookup(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // The isolated fake server owns this scenario's connection.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        await client.Arrays.SetAsync("k", 0, "a", "b");
+
+        async Task Reject(string pattern, string reason)
+        {
+            foreach (string key in new[] { "k", "missing" })
+            {
+                await Assert.That(async () => await client.Arrays.GrepAsync(key, RespireArrayBound.First, RespireArrayBound.Last,
+                    new RespireArrayPredicate(RespireArrayPredicateKind.Regex, pattern)))
+                    .Throws<RespireServerException>().WithMessage("ERR invalid regular expression: " + reason);
+            }
+        }
+
+        foreach (string pattern in new[] { "a{256}", "a{1,256}", "a{,256}", "a{256,}", "a{999999999999}" })
+        {
+            await Reject(pattern, "Maximum repetition in {} larger than 255");
+        }
+
+        await Reject("a{b}", "Invalid contents of {}");
+        await Reject("a{}", "Invalid contents of {}");
+        await Reject("a{2,1}", "Invalid contents of {}");
+        await Reject("a{1,2,3}", "Invalid contents of {}");
+        await Reject("a{", "Missing '}'");
     }
 
     [Test]
