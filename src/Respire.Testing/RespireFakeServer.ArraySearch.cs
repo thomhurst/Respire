@@ -67,6 +67,7 @@ public sealed partial class RespireFakeServer
             return FakeReply.Integer(values.LongCount(item => item.Value.AsSpan().SequenceEqual(args[5])));
         }
 
+        bool bitwise = operation is "AND" or "OR" or "XOR";
         decimal? number = null;
         long? bits = null;
 
@@ -81,6 +82,12 @@ public sealed partial class RespireFakeServer
             }
 
             var unsigned = text[0] is '+' or '-' ? text.AsSpan(1) : text.AsSpan();
+
+            if (bitwise && (unsigned.Equals("inf", StringComparison.OrdinalIgnoreCase)
+                || unsigned.Equals("infinity", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
 
             if (unsigned.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             {
@@ -117,7 +124,7 @@ public sealed partial class RespireFakeServer
                 return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
             }
 
-            if (operation is "AND" or "OR" or "XOR")
+            if (bitwise)
             {
                 parsed = decimal.Truncate(parsed);
 
@@ -149,12 +156,28 @@ public sealed partial class RespireFakeServer
             }
         }
 
-        if (operation is "AND" or "OR" or "XOR")
+        if (bitwise)
         {
             return bits is { } result ? FakeReply.Integer(result) : FakeReply.Null;
         }
 
-        return number is { } numeric ? FakeReply.Text(numeric.ToString("G29", CultureInfo.InvariantCulture)) : FakeReply.Null;
+        return number is { } numeric ? FakeReply.Text(FormatArrayNumber(numeric)) : FakeReply.Null;
+    }
+
+    private static string FormatArrayNumber(decimal value)
+    {
+        // Use Redis's exponent threshold only when 17 significant digits preserve the exact result.
+        if (Math.Abs(value) >= 1e17m)
+        {
+            string compact = value.ToString("g17", CultureInfo.InvariantCulture);
+
+            if (decimal.TryParse(compact, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) && parsed == value)
+            {
+                return compact;
+            }
+        }
+
+        return value.ToString("g29", CultureInfo.InvariantCulture);
     }
 
     // TryParse rounds tiny values to zero or ±1e-28. Check the original leading digit's place.
@@ -295,10 +318,17 @@ public sealed partial class RespireFakeServer
                 continue;
             }
 
-            // Redis allows another bound after any repetition and any quantifier after a lazy one.
-            // .NET needs a group. Open enclosing groups start before atomStart, so their offsets stay valid.
             bool simple = token is '*' or '+' or '?';
 
+            // Redis repeats an empty operand at the start of a branch.
+            if (atomStart < 0 && (simple || token == '{'))
+            {
+                atomStart = normalized.Length;
+                normalized.Append("(?:)");
+            }
+
+            // Redis allows another bound after any repetition and any quantifier after a lazy one.
+            // .NET needs a group. Open enclosing groups start before atomStart, so their offsets stay valid.
             if (repeated && (token == '{' || (lazy && simple)))
             {
                 normalized.Insert(atomStart, "(?:").Append(')');
@@ -309,7 +339,7 @@ public sealed partial class RespireFakeServer
 
             if (simple)
             {
-                if (repeated || atomStart < 0)
+                if (repeated)
                 {
                     return "Invalid use of repetition operators";
                 }
@@ -389,11 +419,6 @@ public sealed partial class RespireFakeServer
             if (lower > 255 || upper > 255)
             {
                 return "Maximum repetition in {} larger than 255";
-            }
-
-            if (atomStart < 0)
-            {
-                return "Invalid use of repetition operators";
             }
 
             normalized.Append('{');
