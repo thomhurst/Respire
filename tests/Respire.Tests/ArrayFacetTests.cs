@@ -11,6 +11,48 @@ public class ArrayFacetTests
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task AggregateIncludesHexadecimalValues(int protocol)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with
+        {
+            Protocol = (RespireProtocol)protocol
+        });
+#pragma warning restore RESP010
+        var arrays = client.Arrays;
+        await arrays.SetAsync("a", 0, new RespireValue[] { "0x1p2", "3", "-0X1.8P+1", "0x1p", "0x.8z", "0x7\0" });
+
+        await Assert.That((await arrays.AggregateAsync("a", 0, 0, RespireArrayOperation.Sum)).NumericText).IsEqualTo("4");
+        await Assert.That((await arrays.AggregateAsync("a", 0, 1, RespireArrayOperation.Sum)).NumericText).IsEqualTo("7");
+        await Assert.That((await arrays.AggregateAsync("a", 0, 1, RespireArrayOperation.Max)).NumericText).IsEqualTo("4");
+        await Assert.That((await arrays.AggregateAsync("a", 0, 1, RespireArrayOperation.And)).Integer).IsEqualTo(0L);
+        await Assert.That((await arrays.AggregateAsync("a", 0, 5, RespireArrayOperation.Min)).NumericText).IsEqualTo("-3");
+        await Assert.That((await arrays.AggregateAsync("a", 0, 5, RespireArrayOperation.Sum)).NumericText).IsEqualTo("4");
+
+        await arrays.SetAsync("b", 0, new RespireValue[] { "+0x20000000000001", "-0x.8", "0xffffffffffffffffffffffff" });
+        await Assert.That((await arrays.AggregateAsync("b", 0, 1, RespireArrayOperation.Sum)).NumericText)
+            .IsEqualTo("9007199254740992.5");
+        await Assert.That((await arrays.AggregateAsync("b", 0, 1, RespireArrayOperation.Xor)).Integer)
+            .IsEqualTo(9007199254740993L);
+        await Assert.That((await arrays.AggregateAsync("b", 2, 2, RespireArrayOperation.Max)).NumericText)
+            .IsEqualTo("79228162514264337593543950335");
+
+        await arrays.SetAsync("c", 0, new RespireValue[] { "0x1p-93", "-0x0p999999999", "0x1p+" });
+        await Assert.That((await arrays.AggregateAsync("c", 0, 2, RespireArrayOperation.Sum)).NumericText).IsEqualTo("1E-28");
+        await Assert.That((await arrays.AggregateAsync("c", 1, 2, RespireArrayOperation.Or)).Integer).IsEqualTo(0L);
+
+        foreach (var value in new[] { "0x1p96", "-0x1p-94", "0xffffffffffffffffffffffff.1", "0x1p999999999" })
+        {
+            await arrays.SetAsync("c", 0, new RespireValue[] { value });
+            await Assert.That(async () => await arrays.AggregateAsync("c", 0, 0, RespireArrayOperation.Or))
+                .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task AggregateSkipsBinaryNumbersButMatchesExactBytes(int protocol)
     {
         await using var server = new RespireFakeServer();
