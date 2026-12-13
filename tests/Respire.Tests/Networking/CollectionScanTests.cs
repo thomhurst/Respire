@@ -9,6 +9,16 @@ namespace Respire.Tests.Networking;
 public class CollectionScanTests
 {
     [Test]
+    public async Task HashScan_RejectsNulTerminatedCursor()
+    {
+        await using var server = new FakeRespServer("*2\r\n$2\r\n0\0\r\n*0\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await Assert.That(async () => await CollectAsync(client.Hashes.ScanAsync("hash")))
+            .Throws<RespireProtocolException>();
+    }
+
+    [Test]
     public async Task HashScan_PaginatesWithMatchAndCountHint()
     {
         await using var server = new FakeRespServer(

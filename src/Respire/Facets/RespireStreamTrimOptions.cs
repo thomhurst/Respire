@@ -1,4 +1,4 @@
-using System.Globalization;
+using Respire.Internal;
 
 namespace Respire;
 
@@ -101,7 +101,7 @@ public readonly record struct RespireStreamTrimOptions
             component = component[1..];
         }
 
-        return ulong.TryParse(component, NumberStyles.None, CultureInfo.InvariantCulture, out _);
+        return RedisNumber.TryParseUInt64(component, out _);
     }
 
     // Called only after validation; shared by immediate and deferred XADD/XTRIM encoders.

@@ -14,6 +14,19 @@ namespace Respire.Tests.Networking;
 public class ClusterScanTests
 {
     [Test]
+    [Arguments("0\0")]
+    [Arguments("1\0")]
+    public async Task RejectsNulTerminatedScanCursor(string cursor)
+    {
+        await using var cluster = new ScanCluster();
+        cluster.First.Scan = _ => Page(cursor);
+        await using var client = await cluster.ConnectAsync();
+
+        await Assert.That(async () => await client.Keys.ScanClusterPageAsync(RespireClusterScanCursor.Start))
+            .Throws<RespireProtocolException>();
+    }
+
+    [Test]
     public async Task CommandHookIncludesCapabilityFallbackAndRejectsInvalidContinuationBeforeAdmission()
     {
         await using var cluster = new ScanCluster();

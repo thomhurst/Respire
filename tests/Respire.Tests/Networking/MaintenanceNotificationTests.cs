@@ -220,6 +220,8 @@ public class MaintenanceNotificationTests
     [Test]
     [Arguments(">4\r\n+MOVING\r\n:1\r\n:-1\r\n+host:6379\r\n")]
     [Arguments(">4\r\n+MOVING\r\n:1\r\n:10\r\n+host:70000\r\n")]
+    [Arguments(">4\r\n+MOVING\r\n:1\r\n:10\r\n$10\r\nnode:6379\0\r\n")]
+    [Arguments(">4\r\n+MOVING\r\n:1\r\n:10\r\n$10\r\nnode\0:6379\r\n")]
     [Arguments(">3\r\n+MIGRATING\r\n+one\r\n:2\r\n")]
     [Arguments(">2\r\n+FAILING_OVER\r\n:1\r\n")]
     [Arguments(">3\r\n+SMIGRATING\r\n:1\r\n+16384\r\n")]
@@ -230,6 +232,8 @@ public class MaintenanceNotificationTests
     [Arguments(">3\r\n+SMIGRATING\r\n:1\r\n+ 1\r\n")]
     [Arguments(">3\r\n+SMIGRATING\r\n:1\r\n+1,\r\n")]
     [Arguments(">3\r\n+SMIGRATED\r\n:1\r\n*1\r\n*2\r\n+old:6379\r\n+new:6379\r\n")]
+    [Arguments(">3\r\n+SMIGRATED\r\n:1\r\n*1\r\n*3\r\n+old:6379\0\r\n+new:6380\r\n+0\r\n")]
+    [Arguments(">3\r\n+SMIGRATED\r\n:1\r\n*1\r\n*3\r\n+old:6379\r\n+new:6380\0\r\n+0\r\n")]
     public async Task RejectsMalformedWireNotifications(string wire)
         => await Assert.That(Parse(wire)).IsNull();
 

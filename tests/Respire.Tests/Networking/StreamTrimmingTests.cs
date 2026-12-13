@@ -105,6 +105,7 @@ public class StreamTrimmingTests
             new() { MaxLength = 1, Approximate = true, Limit = -1 },
             new() { MinId = "$" }, new() { MinId = "-" }, new() { MinId = "+" },
             new() { MinId = "1-*" }, new() { MinId = "18446744073709551616-0" },
+            new() { MinId = "1\0-0" }, new() { MinId = "1-0\0" },
             new() { MinId = "-1" }, new() { MinId = "1-" },
             new() { MinId = "++1-0" }, new() { MinId = "1-+" },
         ];
