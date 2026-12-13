@@ -1745,7 +1745,8 @@ public sealed record RespireOptions
 
     private static int ParseIntegerOption(string name, string value)
     {
-        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var result))
+        // int.TryParse accepts trailing NUL characters even with NumberStyles.Integer.
+        if (value.Contains('\0') || !int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var result))
         {
             throw new ArgumentException($"Option '{name}' requires a 32-bit integer.", ConnectionStringParameterName);
         }
