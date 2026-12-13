@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import textwrap
 import unittest
@@ -94,13 +96,15 @@ class BenchmarkControlFrameworkTests(unittest.TestCase):
         self.assertEqual(fixture, '// fixture\n')
 
     def test_control_without_the_framework_fails_before_restore(self):
-        with self.assertRaises(SystemExit):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaises(SystemExit):
             self.run_source_step(project='<PropertyGroup><TargetFrameworks>net8.0;net10.0</TargetFrameworks></PropertyGroup>',
                                  props='<PropertyGroup><TargetFrameworks>net10.0;net11.0</TargetFrameworks></PropertyGroup>')
+        self.assertIn('::error::Control ' + 'b' * 40 + ' targets net8.0;net10.0, not net11.0', stdout.getvalue())
 
     def test_control_without_any_declared_framework_fails(self):
-        with self.assertRaises(SystemExit):
+        with contextlib.redirect_stdout(io.StringIO()) as stdout, self.assertRaises(SystemExit):
             self.run_source_step(project='<Project Sdk="Microsoft.NET.Sdk" />')
+        self.assertIn('::error::Control ' + 'b' * 40 + ' targets none, not net11.0', stdout.getvalue())
 
 
 if __name__ == '__main__':
