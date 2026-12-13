@@ -180,6 +180,35 @@ public class ReliableTopicIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task DelayedNackRejectsSeekWithoutSkippingUnreadMessages(int protocol)
+    {
+        await using RespireClient client = await Connect(protocol);
+        RespireReliableTopic<string> topic = Topic(client);
+        RespireTopicSubscription<string> subscription = await topic.SubscribeAsync("seek");
+        RespireStreamId firstId = await topic.PublishAsync("first");
+        RespireTopicMessage<string> original = (await subscription.ReceiveAsync(Visibility)).Single();
+        await Assert.That(await subscription.NackAsync(original, TimeSpan.FromMinutes(1))).IsTrue();
+        await Assert.That(await subscription.AckAsync(original)).IsFalse();
+
+        RespireStreamId secondId = await topic.PublishAsync("second");
+        await Assert.That(async () => await subscription.SeekAsync(RespireStreamId.New)).Throws<RespireServerException>();
+
+        RespireTopicMessage<string> next = (await subscription.ReceiveAsync(Visibility)).Single();
+        await Assert.That(next.Id).IsEqualTo(secondId);
+        await Assert.That(await subscription.AckAsync(next)).IsTrue();
+
+        await MakeDue(client, subscription, firstId);
+        RespireTopicMessage<string> retry = (await subscription.ReceiveAsync(Visibility)).Single();
+        await Assert.That(retry.Id).IsEqualTo(firstId);
+        await Assert.That(retry.DeliveryCount).IsEqualTo(2);
+        await Assert.That(await subscription.AckAsync(retry)).IsTrue();
+
+        await subscription.SeekAsync(RespireStreamId.New);
+    }
+
+    [Test]
     [Arguments(2, 0L)]
     [Arguments(3, 2000L)]
     public async Task ReplayByFractionalTimestampSkipsEarlierMillisecond(int protocol, long milliseconds)
