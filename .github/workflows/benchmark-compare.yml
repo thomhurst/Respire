@@ -40,7 +40,7 @@ on:
         required: true
         type: string
       zero-allocation-methods:
-        description: Comma-separated candidate methods that must allocate zero bytes per operation (up to 16 KiB of process-wide background allocation per measured iteration is tolerated)
+        description: Comma-separated zero-allocation candidate methods (16 KiB background budget, one noisy launch allowed in a pair, always below 24 B/op)
         default: ''
         type: string
       improvement-methods:
@@ -454,19 +454,46 @@ jobs:
               assert len(keyed) == expected_count, f'Duplicate identities: {phase}'
               phases[phase] = keyed
           assert all(cases.keys() == phases['candidate'].keys() for cases in phases.values())
-          # BenchmarkDotNet counts process-wide allocation, so runtime background work during the
-          # measured iteration (a thread pool worker start is about 13 KB) can round a slow case
-          # to 1 or 2 B/op. Tolerate that much per iteration, but never one object per operation:
-          # the smallest .NET object is 24 bytes.
+          # BenchmarkDotNet reports rounded process-wide B/op. A worker start in one launch
+          # can push that estimate over budget. Match raw GC samples by the full display
+          # name (including parameters), since the report and log can order cases differently.
           stray_allocation_budget = 16 * 1024
+          samples = {}
+          if zero_allocation:
+              display = None
+              launch = None
+              for line in Path('candidate.log').read_text().splitlines():
+                  if line.startswith('// Benchmark: '):
+                      display = line.removeprefix('// Benchmark: ')
+                      launch = None
+                  elif line.startswith('// Launch: '):
+                      launch = line.removeprefix('// Launch: ')
+                  elif display and line.startswith('// GC:'):
+                      entries = samples.setdefault(display, [])
+                      fields = line.split()
+                      if (launch == f'{len(entries) + 1} / 2' and len(fields) == 7
+                              and all(value.isdecimal() for value in fields[2:])):
+                          entries.append((int(fields[-2]), int(fields[-1])))
+                      else:
+                          entries.clear()
+                          display = None
           failures = []
+          allocation_details = []
           for identity, case in sorted(phases['candidate'].items()):
               if case['Method'] in zero_allocation:
                   per_operation = case['Memory']['BytesAllocatedPerOperation']
                   operations = case['Memory']['TotalOperations']
                   assert type(per_operation) is int and per_operation >= 0 and type(operations) is int and operations > 0
-                  if per_operation >= 24 or per_operation * operations > stray_allocation_budget:
-                      label = case['Method'] + (' ' + identity[1] if identity[1] else '')
+                  label = case['Method'] + (' ' + identity[1] if identity[1] else '')
+                  pair = samples.get(case.get('DisplayInfo'), [])
+                  # Never excuse one object per operation, even on a small iteration.
+                  unsafe = per_operation >= 24 or any(size >= 24 * count for size, count in pair)
+                  over_budget = per_operation * operations > stray_allocation_budget
+                  if (over_budget or unsafe) and len(pair) == 2:
+                      raw = ', '.join(f'{size}/{count}' for size, count in pair)
+                      allocation_details.append(f'- {label} (bytes/operations by launch): {raw}')
+                      over_budget = all(size > stray_allocation_budget for size, _ in pair)
+                  if unsafe or over_budget:
                       failures.append(f'Allocation: {label} allocated {per_operation} B/op over {operations} operations')
           lines = ['## Pinned benchmark comparison', '',
                    f"Baseline: `{os.environ['BASE_SHA']}`; candidate: `{os.environ['HEAD_SHA']}`.",
@@ -477,7 +504,7 @@ jobs:
                    '| Case | A ns [interval] | Candidate ns [interval] | B ns [interval] | Candidate/A | Candidate/B | B/A drift | Allocated B (A/candidate/B) |',
                    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
           if zero_allocation:
-              lines[4] += f' Zero-allocation cases may show at most {stray_allocation_budget} bytes per measured iteration of process-wide background allocation, and less than 24 B/op.'
+              lines[4] += f' Zero-allocation cases must stay below 24 B/op. If rounded B/op implies more than {stray_allocation_budget} bytes per iteration, at least one of two launches must fit that budget.'
           if improvement:
               lines[4] += ' Required improvement: candidate upper latency bound must be below both baseline lower bounds for ' + ', '.join(sorted(improvement)) + '.'
           for identity in sorted(phases['candidate']):
@@ -495,6 +522,8 @@ jobs:
                   intervals = [case['Statistics']['ConfidenceInterval'] for case in cases]
                   if not intervals[1]['Upper'] < min(intervals[0]['Lower'], intervals[2]['Lower']):
                       failures.append(f'No demonstrated improvement against both controls: {label}')
+          if allocation_details:
+              lines.extend(['', '### Candidate allocation checks', '', *allocation_details])
           if os.environ['RETAINED_MEMORY'].lower() == 'true':
               stages = list(filter(None, os.environ['RETAINED_MEMORY_STAGES'].split(',')))
               assert stages and len(stages) == len(set(stages)), 'Missing or duplicate retention stages'

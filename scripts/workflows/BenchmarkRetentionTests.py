@@ -16,7 +16,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
     def run_summary(self, missing=None, invalid=None, stages=STAGES, stress=False,
                     missing_stress=None, invalid_stress=None, dimensions=(),
                     missing_dimension=None, scope_drift=None, collapse_scopes=False,
-                    group_field='', group_values=(), collapse_methods=False, allocation=None):
+                    group_field='', group_values=(), collapse_methods=False, allocation=None, launches=()):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         section = workflow.read_text().split('      - name: Require complete results and summarize both controls\n')[1]
         script = section.split('        run: |\n')[1].split('\n      - ')[0]
@@ -31,6 +31,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
                 for coalesce in (False, True):
                     for method in methods:
                         cases.append({
+                            'DisplayInfo': f'Publication.{method}: Medium [Coalesce={coalesce}]',
                             'FullName': 'Publication.' + method,
                             'Parameters': f'Coalesce={coalesce}', 'Method': method,
                             'Statistics': {'Mean': 100, 'ConfidenceInterval': {'Lower': 99, 'Upper': 101}},
@@ -41,6 +42,10 @@ class BenchmarkRetentionTests(unittest.TestCase):
                             per_operation, operations = allocation
                             cases[-1]['Memory'].update(BytesAllocatedPerOperation=per_operation,
                                                        TotalOperations=operations)
+                            snapshots.append('// Benchmark: ' + cases[-1]['DisplayInfo'])
+                            for index, (allocated, count) in enumerate(launches, 1):
+                                snapshots.append(f'// Launch: {index} / 2')
+                                snapshots.append(f'// GC:  0 0 0 {allocated} {count}')
                         for index, stage in enumerate(STAGES):
                             if missing == (phase, stage):
                                 continue
@@ -84,6 +89,22 @@ class BenchmarkRetentionTests(unittest.TestCase):
                                     capture_output=True, text=True)
             summary = root / 'comparison.md'
             return result, summary.read_text() if summary.exists() else ''
+
+    def test_one_noisy_launch_does_not_fail_the_case(self):
+        result, summary = self.run_summary(allocation=(1, 32768), launches=((7680, 32768), (18856, 32768)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('| 0/1/0 |', summary)
+        self.assertIn('7680/32768, 18856/32768', summary)
+
+    def test_only_complete_non_repeating_background_noise_is_tolerated(self):
+        for launches in (((17000, 32768), (18856, 32768)),
+                         ((7680, 32768),),
+                         ((24 * 256, 256), (18856, 32768)),
+                         ((7680, 32768), (18856, 0))):
+            with self.subTest(launches=launches):
+                result, _ = self.run_summary(allocation=(1, 32768), launches=launches)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
 
     def test_stray_background_allocation_in_a_slow_case_is_tolerated(self):
         result, summary = self.run_summary(allocation=(2, 8192))
