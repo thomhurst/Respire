@@ -801,12 +801,40 @@
       ]
     },
     {
-      "name": "utf8-suffix",
+      "name": "utf8-suffix-serialize",
       "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
-      "filter": "*Utf8SuffixBenchmarks*",
-      "expected-case-count": 18,
-      "expected-methods": "Serialize,SerializePrefixed,Single,SinglePrefixed,Pipeline,PipelinePrefixed",
+      "filter": "*Utf8SuffixBenchmarks*Serialize*",
+      "expected-case-count": 6,
+      "expected-methods": "Serialize,SerializePrefixed",
       "zero-allocation-methods": "Serialize,SerializePrefixed",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "utf8-suffix-single",
+      "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
+      "filter": "*Utf8SuffixBenchmarks*Single*",
+      "expected-case-count": 6,
+      "expected-methods": "Single,SinglePrefixed",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "utf8-suffix-pipeline",
+      "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
+      "filter": "*Utf8SuffixBenchmarks*Pipeline*",
+      "expected-case-count": 6,
+      "expected-methods": "Pipeline,PipelinePrefixed",
       "paths": [
         "src/Respire/Protocol/RespWriter.cs",
         "src/Respire/RespireKey*.cs",
