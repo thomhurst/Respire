@@ -6,6 +6,38 @@ namespace Respire.Testing;
 
 public sealed partial class RespireFakeServer
 {
+    private static bool ExceedsDecimalEndpoint(ReadOnlySpan<char> text)
+    {
+        // Parsing to either endpoint fixes the order of magnitude. Compare significant
+        // digits only, ignoring the sign, decimal point and exponent.
+        const string Maximum = "79228162514264337593543950335";
+        int index = 0;
+
+        foreach (char digit in text)
+        {
+            if (digit is 'e' or 'E')
+            {
+                break;
+            }
+
+            if (!char.IsAsciiDigit(digit) || (index == 0 && digit == '0'))
+            {
+                continue;
+            }
+
+            char limit = index < Maximum.Length ? Maximum[index] : '0';
+
+            if (digit != limit)
+            {
+                return digit > limit;
+            }
+
+            index++;
+        }
+
+        return false;
+    }
+
     private FakeReply ArrayOperation(byte[][] args)
     {
         var start = ArrayIndex(args[2]);
@@ -67,6 +99,11 @@ public sealed partial class RespireFakeServer
                 {
                     return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
                 }
+            }
+
+            if ((parsed is decimal.MaxValue or decimal.MinValue) && ExceedsDecimalEndpoint(text))
+            {
+                return FakeReply.Error("ERR Respire.Testing does not support this AROP numeric range");
             }
 
             if (operation is "AND" or "OR" or "XOR")

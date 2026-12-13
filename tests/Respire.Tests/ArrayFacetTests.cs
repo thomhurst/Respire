@@ -135,6 +135,47 @@ public class ArrayFacetTests
     }
 
     [Test]
+    [Arguments(2, "")]
+    [Arguments(3, "")]
+    [Arguments(2, "-")]
+    [Arguments(3, "-")]
+    public async Task AggregateChecksMagnitudeBeforeRoundingToDecimalEndpoint(int protocol, string sign)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions() with { Protocol = (RespireProtocol)protocol });
+#pragma warning restore RESP010
+        string endpoint = sign + "79228162514264337593543950335";
+        RespireValue[] valid =
+        [
+            endpoint,
+            endpoint + ".00",
+            sign + "007.922816251426433759354395033500E+28",
+            sign + "79228162514264337593543950334.9"
+        ];
+        RespireValue[] overflow =
+        [
+            endpoint + ".1",
+            sign + "007.92281625142643375935439503351e28",
+            endpoint + "00000000001e-11"
+        ];
+        await client.Arrays.SetAsync("valid", 0, valid);
+        await client.Arrays.SetAsync("overflow", 0, overflow);
+
+        for (ulong i = 0; i < (ulong)valid.Length; i++)
+        {
+            await Assert.That((await client.Arrays.AggregateAsync("valid", i, i, RespireArrayOperation.Sum)).NumericText)
+                .IsEqualTo(endpoint);
+        }
+
+        for (ulong i = 0; i < (ulong)overflow.Length; i++)
+        {
+            await Assert.That(async () => await client.Arrays.AggregateAsync("overflow", i, i, RespireArrayOperation.Sum))
+                .Throws<RespireServerException>().WithMessage("ERR Respire.Testing does not support this AROP numeric range");
+        }
+    }
+
+    [Test]
     [Arguments(2, false)]
     [Arguments(3, false)]
     [Arguments(2, true)]
