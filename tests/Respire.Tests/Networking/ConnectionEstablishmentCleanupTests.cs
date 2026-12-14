@@ -66,7 +66,7 @@ public class ConnectionEstablishmentCleanupTests
     }
 
     [Test]
-    [RunOn(OS.Linux | OS.MacOs)]
+    [RunOn(OS.Linux | OS.MacOS)]
     [Arguments(false)]
     [Arguments(true)]
     public async Task UnixEstablishmentFailureClosesSocket(bool constructionFails)

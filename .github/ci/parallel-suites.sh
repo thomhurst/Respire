@@ -70,3 +70,18 @@ finish_suites() {
     return 1
   fi
 }
+
+# The CI jobs set selected from the validated Impact plan and define tests()
+# with their own framework and reporting options. Skip before starting a process
+# so an omitted suite never appears as a pass in the summary.
+test_suite() {
+  local project=$1 name=$2
+  shift 2
+  [[ " ${selected:?missing project list} " == *" $project "* ]] || return 0
+  local settings=()
+  while [[ $# -gt 0 && "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
+    settings+=("$1")
+    shift
+  done
+  suite "$name" "${settings[@]}" tests "$project" "$@"
+}

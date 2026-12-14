@@ -8,6 +8,7 @@
     <ProjectReference Include="../../src/Respire.Resilience/Respire.Resilience.csproj" />
     <ProjectReference Include="../../src/Respire.Testing/Respire.Testing.csproj" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
   </ItemGroup>
 </Project>

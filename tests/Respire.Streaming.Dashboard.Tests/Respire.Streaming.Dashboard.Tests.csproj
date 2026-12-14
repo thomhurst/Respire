@@ -11,6 +11,7 @@
     <ProjectReference Include="../../src/Respire.Testing/Respire.Testing.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="Testcontainers.Redis" />
     <Compile Include="../RedisTestContainer.cs" Link="RedisTestContainer.cs" />
     <Compile Include="../ContainerStartRetry.cs" Link="ContainerStartRetry.cs" />

@@ -1,0 +1,199 @@
+{
+  "$schema": "https://tunit.dev/tunit.impact.v1.schema.json",
+  "version": 1,
+  "discoverServices": true,
+  "ignore": [
+    ".agents/**",
+    ".claude/**",
+    ".idea/**",
+    "docs/**",
+    "AGENTS.md",
+    "CONTRIBUTING.md"
+  ],
+  "components": {
+    "source-contracts": {
+      "files": [
+        "src/**/*.cs",
+        "src/**/*.ownership.json",
+        "website/docs/integrations/log-events.md"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "shipping-audits": {
+      "files": [
+        "src/**/*.cs"
+      ],
+      "tests": [
+        "tests/Respire.Analyzers.Tests/Respire.Analyzers.Tests.csproj",
+        "tests/Respire.PublicApi.Tests/Respire.PublicApi.Tests.csproj"
+      ]
+    },
+    "aspire-e2e": {
+      "projects": [
+        "samples/Respire.Samples.Aspire.AppHost/Respire.Samples.Aspire.AppHost.csproj",
+        "samples/Respire.Samples.Aspire.Api/Respire.Samples.Aspire.Api.csproj"
+      ],
+      "files": [
+        "samples/Respire.Samples.Aspire.*/**"
+      ],
+      "tests": [
+        "tests/Respire.Aspire.IntegrationTests/Respire.Aspire.IntegrationTests.csproj"
+      ]
+    },
+    "recipe-scenarios": {
+      "projects": [
+        "samples/Respire.Samples.Recipes/Respire.Samples.Recipes.csproj"
+      ],
+      "tests": [
+        "tests/Respire.IntegrationTests/Respire.IntegrationTests.csproj"
+      ]
+    },
+    "stackexchange": {
+      "projects": [
+        "src/Respire.StackExchangeCompat/Respire.StackExchangeCompat.csproj"
+      ],
+      "files": [
+        "tools/Generate-StackExchangeCompat.ps1"
+      ],
+      "tests": [
+        "tests/Respire.StackExchangeCompat.Tests/Respire.StackExchangeCompat.Tests.csproj"
+      ]
+    },
+    "upstream-acceptance": {
+      "dependsOn": [
+        "stackexchange"
+      ],
+      "tests": [
+        "tests/Respire.Hangfire.Acceptance.Tests/Respire.Hangfire.Acceptance.Tests.csproj",
+        "tests/Respire.Orleans.Acceptance.Tests/Respire.Orleans.Acceptance.Tests.csproj"
+      ]
+    },
+    "vector-contracts": {
+      "projects": [
+        "src/Respire.VectorData/Respire.VectorData.csproj"
+      ],
+      "tests": [
+        "tests/Respire.VectorData.Tests/Respire.VectorData.Tests.csproj",
+        "tests/Respire.VectorData.Conformance.Tests/Respire.VectorData.Conformance.Tests.csproj"
+      ]
+    },
+    "pipeline": {
+      "files": [
+        "scripts/Verify-CoreInternalsDependencies.ps1",
+        "Respire.Pipeline/appsettings*.json"
+      ],
+      "tests": [
+        "tests/Respire.Pipeline.Tests/Respire.Pipeline.Tests.csproj"
+      ]
+    },
+    "aggregate-progress": {
+      "files": [
+        "src/Respire/Protocol/**",
+        "tests/Respire.Tests/Protocol/**",
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/RespireConnection.TestInspection.cs",
+        "tests/Respire.Tests/Networking/AggregateProgressWireTests.cs",
+        ".github/workflows/aggregate-progress.yml",
+        "Directory.Build.props",
+        "Directory.Packages.props"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "retirement-regressions": {
+      "files": [
+        "src/Respire/Networking/**",
+        "src/Respire/Infrastructure/**",
+        "tests/Respire.Tests/Networking/**",
+        "tests/Respire.Tests/TestCategories.cs",
+        "tests/Respire.Tests/Respire.Tests.csproj",
+        "Directory.Build.props",
+        "Directory.Packages.props",
+        "global.json",
+        "scripts/Assert-RetirementResults.ps1",
+        ".github/workflows/retirement-regressions.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "sentinel-routing-regressions": {
+      "files": [
+        "src/Respire/**",
+        "tests/Respire.Tests/Networking/Sentinel*",
+        "tests/Respire.IntegrationTests/Sentinel*",
+        ".github/workflows/sentinel-routing-regressions.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj",
+        "tests/Respire.IntegrationTests/Respire.IntegrationTests.csproj"
+      ]
+    },
+    "single-reply-completion": {
+      "files": [
+        "src/Respire/Networking/PendingResponseSource.cs",
+        "src/Respire/Networking/BulkStreamPendingResponseSource.cs",
+        "src/Respire/Networking/PendingResponse.TestInspection.cs",
+        "src/Respire/Networking/CompletionScheduler.cs",
+        "tests/Respire.Tests/Networking/PendingResponseLifetimeTests.cs",
+        ".github/workflows/single-reply-completion.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "standalone-replica-dispatch": {
+      "files": [
+        "src/Respire/RespireClient*.cs",
+        "src/Respire/Internal/ReadEndpointRouter*.cs",
+        "src/Respire/Internal/ReplicaHealth.cs",
+        "tests/Respire.Tests/Networking/StandaloneReplicaReadyTests.cs",
+        ".github/standalone-replica-filter.txt",
+        ".github/standalone-replica-minimum-tests.txt",
+        ".github/workflows/standalone-replica-dispatch.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "writer-invariants": {
+      "files": [
+        "src/Respire/Networking/WriteBuffer.cs",
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/Commands/**",
+        "src/Respire/RespireValue.cs",
+        "tests/Respire.Tests/Protocol/**",
+        "tests/Respire.Tests/Networking/CommandCatalogTests.cs",
+        ".github/workflows/writer-invariants.yml",
+        ".github/writer-invariants-minimum.txt",
+        ".github/writer-invariants-filter.txt"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    }
+  },
+  "deployments": {
+    "aggregate-progress": [
+      "aggregate-progress"
+    ],
+    "retirement-regressions": [
+      "retirement-regressions"
+    ],
+    "sentinel-routing-regressions": [
+      "sentinel-routing-regressions"
+    ],
+    "single-reply-completion": [
+      "single-reply-completion"
+    ],
+    "standalone-replica-dispatch": [
+      "standalone-replica-dispatch"
+    ],
+    "writer-invariants": [
+      "writer-invariants"
+    ]
+  }
+}

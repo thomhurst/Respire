@@ -2,6 +2,7 @@
   <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="Testcontainers.Redis" />
     <ProjectReference Include="..\..\src\Respire.Coordination\Respire.Coordination.csproj" />
     <ProjectReference Include="..\..\src\Respire.Testing\Respire.Testing.csproj" />

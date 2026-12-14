@@ -1,26 +1,10 @@
 name: Reserved writer invariants
 
 on:
-  pull_request:
-    # Drafts skip every job before a runner starts; marking the PR ready runs them on the reviewed head.
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths:
-      - 'src/Respire/Networking/WriteBuffer.cs'
-      - 'src/Respire/Protocol/RespWriter.cs'
-      - 'src/Respire/Commands/**'
-      - 'src/Respire/RespireValue.cs'
-      - 'tests/Respire.Tests/Protocol/**'
-      - 'tests/Respire.Tests/Networking/CommandCatalogTests.cs'
-      - '.github/workflows/writer-invariants.yml'
-      - '.github/writer-invariants-minimum.txt'
-      - '.github/writer-invariants-filter.txt'
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 jobs:
   writer:

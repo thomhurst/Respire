@@ -13,6 +13,7 @@
     <PackageVersion Update="MessagePack" Version="$(LegacyMessagePackVersion)" />
     <PackageReference Include="MessagePack" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
   </ItemGroup>
 </Project>
