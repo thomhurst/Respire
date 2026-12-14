@@ -95,7 +95,6 @@
         "src/Respire/Networking/RespireConnection.cs",
         "src/Respire/Networking/RespireConnection.TestInspection.cs",
         "tests/Respire.Tests/Networking/AggregateProgressWireTests.cs",
-        ".github/workflows/aggregate-progress.yml",
         "Directory.Build.props",
         "Directory.Packages.props"
       ],
@@ -112,9 +111,7 @@
         "tests/Respire.Tests/Respire.Tests.csproj",
         "Directory.Build.props",
         "Directory.Packages.props",
-        "global.json",
-        "scripts/Assert-RetirementResults.ps1",
-        ".github/workflows/retirement-regressions.yml"
+        "global.json"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj"
@@ -124,8 +121,7 @@
       "files": [
         "src/Respire/**",
         "tests/Respire.Tests/Networking/Sentinel*",
-        "tests/Respire.IntegrationTests/Sentinel*",
-        ".github/workflows/sentinel-routing-regressions.yml"
+        "tests/Respire.IntegrationTests/Sentinel*"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj",
@@ -138,8 +134,7 @@
         "src/Respire/Networking/BulkStreamPendingResponseSource.cs",
         "src/Respire/Networking/PendingResponse.TestInspection.cs",
         "src/Respire/Networking/CompletionScheduler.cs",
-        "tests/Respire.Tests/Networking/PendingResponseLifetimeTests.cs",
-        ".github/workflows/single-reply-completion.yml"
+        "tests/Respire.Tests/Networking/PendingResponseLifetimeTests.cs"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj"
@@ -152,8 +147,7 @@
         "src/Respire/Internal/ReplicaHealth.cs",
         "tests/Respire.Tests/Networking/StandaloneReplicaReadyTests.cs",
         ".github/standalone-replica-filter.txt",
-        ".github/standalone-replica-minimum-tests.txt",
-        ".github/workflows/standalone-replica-dispatch.yml"
+        ".github/standalone-replica-minimum-tests.txt"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj"
@@ -167,9 +161,58 @@
         "src/Respire/RespireValue.cs",
         "tests/Respire.Tests/Protocol/**",
         "tests/Respire.Tests/Networking/CommandCatalogTests.cs",
-        ".github/workflows/writer-invariants.yml",
         ".github/writer-invariants-minimum.txt",
         ".github/writer-invariants-filter.txt"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "aggregate-progress-workflow": {
+      "files": [
+        ".github/workflows/aggregate-progress.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "retirement-regressions-workflow": {
+      "files": [
+        ".github/workflows/retirement-regressions.yml",
+        "scripts/Assert-RetirementResults.ps1"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "sentinel-routing-regressions-workflow": {
+      "files": [
+        ".github/workflows/sentinel-routing-regressions.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj",
+        "tests/Respire.IntegrationTests/Respire.IntegrationTests.csproj"
+      ]
+    },
+    "single-reply-completion-workflow": {
+      "files": [
+        ".github/workflows/single-reply-completion.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "standalone-replica-dispatch-workflow": {
+      "files": [
+        ".github/workflows/standalone-replica-dispatch.yml"
+      ],
+      "tests": [
+        "tests/Respire.Tests/Respire.Tests.csproj"
+      ]
+    },
+    "writer-invariants-workflow": {
+      "files": [
+        ".github/workflows/writer-invariants.yml"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj"
@@ -178,22 +221,28 @@
   },
   "deployments": {
     "aggregate-progress": [
-      "aggregate-progress"
+      "aggregate-progress",
+      "aggregate-progress-workflow"
     ],
     "retirement-regressions": [
-      "retirement-regressions"
+      "retirement-regressions",
+      "retirement-regressions-workflow"
     ],
     "sentinel-routing-regressions": [
-      "sentinel-routing-regressions"
+      "sentinel-routing-regressions",
+      "sentinel-routing-regressions-workflow"
     ],
     "single-reply-completion": [
-      "single-reply-completion"
+      "single-reply-completion",
+      "single-reply-completion-workflow"
     ],
     "standalone-replica-dispatch": [
-      "standalone-replica-dispatch"
+      "standalone-replica-dispatch",
+      "standalone-replica-dispatch-workflow"
     ],
     "writer-invariants": [
-      "writer-invariants"
+      "writer-invariants",
+      "writer-invariants-workflow"
     ]
   }
 }
