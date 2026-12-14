@@ -47,6 +47,7 @@ function New-OrdinalStringMap {
 $script:DisposableWorktreeGeneratedDirectories = New-OrdinalStringMap
 foreach ($directory in @(
     '.artifacts',
+    '.bdn',
     '.vs',
     '__pycache__',
     'ARM',

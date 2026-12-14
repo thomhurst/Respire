@@ -36,7 +36,7 @@ try {
         Set-Content -LiteralPath $path -Value 'temporary output'
     }
 
-    foreach ($file in @('website/build/output.txt', 'website/.docusaurus/output.txt')) {
+    foreach ($file in @('website/build/output.txt', 'website/.docusaurus/output.txt', 'benchmarks/Respire.ComparisonBenchmarks/.bdn/run/Generated.csproj')) {
         Assert-True (Test-DisposableWorktreePath -Path $file) "Repository build output is not disposable: $file"
         $path = Join-Path $worktree $file
         New-Item -ItemType Directory -Path (Split-Path $path -Parent) -Force | Out-Null
@@ -69,7 +69,7 @@ try {
     }
     Clear-CompletedWorktreeArtifacts @removeArgs
     Assert-True (Test-Path -LiteralPath (Join-Path $worktree '.gitignore')) 'Unattended cleanup removed checkout contents.'
-    foreach ($file in @('build.log', 'pressure.nettrace', 'pr-body.md', 'review-pr-body.md', 'sdk-review-disposition.md', 'rebase-validation.md', 'ci-fix-comment.md', 'throttle-issue.md', '.artifacts/run.txt', 'website/build/output.txt', 'website/.docusaurus/output.txt')) {
+    foreach ($file in @('build.log', 'pressure.nettrace', 'pr-body.md', 'review-pr-body.md', 'sdk-review-disposition.md', 'rebase-validation.md', 'ci-fix-comment.md', 'throttle-issue.md', '.artifacts/run.txt', 'website/build/output.txt', 'website/.docusaurus/output.txt', 'benchmarks/Respire.ComparisonBenchmarks/.bdn/run/Generated.csproj')) {
         Assert-True (-not (Test-Path -LiteralPath (Join-Path $worktree $file))) "Generated output survived cleanup: $file"
     }
     foreach ($path in @('src/source.log', 'src/pr-body.md', 'README.md', 'new-feature.md', '.env')) {
