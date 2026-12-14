@@ -83,6 +83,52 @@ Snippets run as statements with `builder` in scope; declare the types and helper
 uses after its statements, with the `doc-test-tail-declaration` directive described at the
 top of the script.
 
+## Running affected tests
+
+Use [TUnit Impact](https://tunit.dev/docs/execution/impact.md) from a trusted checkout with
+both SDKs installed. Fetch the base branch and its history first. From the repository root:
+
+```bash
+git fetch origin main
+dotnet restore Respire.slnx -p:Configuration=Release
+dotnet build tests/Respire.Pipeline.Tests -f net11.0 -c Release --no-restore
+host=tests/Respire.Pipeline.Tests/bin/Release/net11.0/Respire.Pipeline.Tests.dll
+dotnet "$host" impact --action validate
+dotnet "$host" impact --action explain --configuration Release --base origin/main
+dotnet "$host" impact --action deploy --configuration Release --base origin/main --json
+```
+
+Use `--base HEAD` for uncommitted edits. Impact includes untracked files. Keep reports outside
+the checkout. The last command lists affected regression workflows without deploying anything.
+For a single TUnit suite, preview the matching tests, then remove `--list-tests` to run them:
+
+```bash
+TUNIT_DISABLE_HTML_REPORTER=true dotnet test --project tests/Respire.Gcp.Tests \
+  -f net11.0 -c Release --impact --base origin/main --impact-explain --list-tests
+```
+
+Use `--impact-shadow` instead of `--list-tests` to run the whole project and check for missed
+failures. Run without a tree filter for shadow validation. Docker is required for container
+tests. Build the Aspire API and AppHost in the same configuration before running the Aspire
+integration host. The xUnit VectorData conformance suite participates at project level only.
+
+PR CI evaluates the merge result against the event's base SHA. The **Select test projects**
+summary lists jobs and build roots. The conservative plan follows project references, linked
+sources and evaluated inputs across target frameworks. It keeps complete selected suites,
+including both protocols, listener isolation, test minima and image variants. When the only
+link to the core unit suite is the source audit, CI runs its three classes separately.
+Unmapped files can trigger a full plan. Invalid plans fail CI. Main retains full coverage
+runs. Dispatch CI manually for all suites including the extra regression jobs. The Modular
+Pipeline still builds every package and checks the pipeline, templates and documentation.
+
+For a new dependency read at runtime, add a `RepositoryInput` item or link the projects,
+files and test hosts in `tunit.impact.json`. Keep Aspire links explicit when a project is
+launched by path. Regression workflows use component names as deployment targets so CI can
+select them before allocating a runner. Register new hosts in the relevant solution filter
+or job in `scripts/workflows/TestImpact.py` and configure the job to execute them.
+Keep TUnit and the matching Impact beta in sync. Validate representative edits and compare
+with a full run when updating either package.
+
 ## Focused unit tests within the agent memory guard
 
 The full `Respire.Tests` compilation can exceed the local agent's 2048 MB process-tree

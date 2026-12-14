@@ -7,7 +7,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 FILTERS = ROOT / ".github/ci"
-REGRESSIONS = set(json.loads((ROOT / "tunit.impact.json").read_text())["deployments"])
+CONFIG = json.loads((ROOT / "tunit.impact.json").read_text())
+REGRESSIONS = set(CONFIG["deployments"])
+UNIT_LINKS = {name for name, component in CONFIG["components"].items()
+              if "tests/Respire.Tests/Respire.Tests.csproj" in component.get("tests", [])}
 
 
 def filter_projects(job):
@@ -41,6 +44,7 @@ def plan(event, rows=None, targets=None):
     if not set(targets) <= REGRESSIONS:
         raise ValueError("Unknown Impact target")
     projects = set()
+    source_checks = set()
     for row in rows:
         path = Path(row["project"])
         if row["version"] != 1 or path.is_absolute() or ".." in path.parts or not (ROOT / path).is_file():
@@ -49,19 +53,24 @@ def plan(event, rows=None, targets=None):
             return set(GROUPS) | REGRESSIONS, ALL
         if row["confidence"] not in ("declared", "project"):
             raise ValueError("Expected a conservative Impact plan")
-        if path.stem in ALL:
+        # Only narrow an explicit component-only decision. A real project edge, a
+        # test edit or any other active link retains all shards and Debug checks.
+        if (path.stem == "Respire.Tests" and row["confidence"] == "declared"
+                and UNIT_LINKS - set(row["excludedComponents"]) == {"source-contracts"}):
+            source_checks.add("source-contracts")
+        elif path.stem in ALL:
             projects.add(path.stem)
         elif row["isTest"] and path.stem != "Respire.Pipeline.Tests":
             # Pipeline tests always run in the separate Modular Pipeline workflow.
             raise ValueError(f"Test project has no CI job: {path}")
-    return {job for job, group in GROUPS.items() if group & projects} | set(targets), projects
+    return {job for job, group in GROUPS.items() if group & projects} | set(targets) | source_checks, projects
 
 
 def verify(needs):
     if needs["impact"]["result"] != "success":
         raise ValueError("Impact planning did not succeed")
     selected = set(json.loads(needs["impact"]["outputs"]["jobs"]))
-    optional = set(GROUPS) | REGRESSIONS
+    optional = set(GROUPS) | REGRESSIONS | {"source-contracts"}
     if not selected <= optional or not optional <= needs.keys():
         raise ValueError("CI job inventory differs from the plan")
     for job, state in needs.items():

@@ -565,6 +565,26 @@ jobs:
             TestResults/aspire
             aspnet-sample-*.log
 
+  # These tests read source outside the unit project's dependency graph. On a
+  # project-wide selection the ordinary core shard already runs all three.
+  source-contracts:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'source-contracts')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TUNIT_DISABLE_HTML_REPORTER: 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-dotnet
+        with:
+          net10: 'false'
+      - run: dotnet build tests/Respire.Tests -c Release -f net11.0 $TEST_BUILD_ARGS
+      - run: >-
+          dotnet run --project tests/Respire.Tests -c Release -f net11.0 --no-build --
+          --treenode-filter '/*/*/(LoggingCatalogTests)|(FacetInterfaceContractTests)|(CommandRouteOwnershipTests)/*'
+          --minimum-expected-tests 46
+
   # The net11.0 suite runs as parallel jobs; `CI Passed` gates on each of them.
   net11-unit:
     name: Unit Tests (net11.0, ${{ matrix.shard.name }})
@@ -750,48 +770,47 @@ jobs:
       # Each one's output is printed as a group once all of them finish.
       - name: Run component tests
         run: |
-          source .github/ci/parallel-suites.sh
           selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
+          source .github/ci/parallel-suites.sh
           results="$GITHUB_WORKSPACE/TestResults/components"
           tests() {
             local project=$1 report=$2
             shift 2
-            [[ " $selected " == *" $project "* ]] || return 0
             dotnet run --project "tests/$project" -c Release -f net11.0 --no-build -- \
               --results-directory "$results" --report-trx --report-trx-filename "$report.trx" "$@"
           }
           # Longest first, so the slowest suites start before the pool fills.
           # The HTML reporter installs an ActivityListener, which changes the cache hit path measured by the allocation test.
-          suite caching TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.Caching.Tests Respire.Caching.Tests
-          suite coordination tests Respire.Coordination.Tests Respire.Coordination.Tests
-          suite idempotency tests Respire.Idempotency.Tests Respire.Idempotency.Tests
-          suite rate-limiting tests Respire.RateLimiting.Tests Respire.RateLimiting.Tests
-          suite caching-redis-7.4 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:7.4.11-alpine \
-            tests Respire.Caching.Tests Respire.Caching.Tests-redis7.4
-          suite caching-hybrid tests Respire.Caching.Hybrid.Tests Respire.Caching.Hybrid.Tests
-          suite fusioncache tests Respire.FusionCache.Tests Respire.FusionCache.Tests
-          suite streaming TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.Streaming.Tests Respire.Streaming.Tests --minimum-expected-tests 42
-          suite reliable-queue-redis8 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:8.10-alpine \
-            tests Respire.Streaming.Tests reliable-queue-redis8 --treenode-filter '/*/*/ReliableQueue*/*' --minimum-expected-tests 48
-          suite reliable-queue-valkey TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=valkey/valkey:8.1-alpine \
-            tests Respire.Streaming.Tests reliable-queue-valkey --treenode-filter '/*/*/ReliableQueue*/*' --minimum-expected-tests 48
-          suite reliable-topic-redis8 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:8.10-alpine \
-            tests Respire.Streaming.Tests reliable-topic-redis8 --treenode-filter '/*/*/ReliableTopicIntegrationTests/*' --minimum-expected-tests 22
-          suite reliable-topic-valkey TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=valkey/valkey:8.1-alpine \
-            tests Respire.Streaming.Tests reliable-topic-valkey --treenode-filter '/*/*/ReliableTopicIntegrationTests/*' --minimum-expected-tests 22
-          suite streaming-dashboard TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.Streaming.Dashboard.Tests Respire.Streaming.Dashboard.Tests --minimum-expected-tests 25
-          suite signalr TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.SignalR.Tests Respire.SignalR.Tests --minimum-expected-tests "$(cat .github/signalr-minimum-tests.txt)"
-          suite aspire-client TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.Aspire.Tests Respire.Aspire.Tests --minimum-expected-tests 25
-          suite health-checks tests Respire.HealthChecks.Tests Respire.HealthChecks.Tests
-          suite resilience tests Respire.Resilience.Tests Respire.Resilience.Tests
-          suite azure tests Respire.Azure.Tests Respire.Azure.Tests
-          suite gcp tests Respire.Gcp.Tests Respire.Gcp.Tests --minimum-expected-tests 13
-          suite data-protection tests Respire.DataProtection.Tests Respire.DataProtection.Tests
+          test_suite Respire.Caching.Tests caching TUNIT_DISABLE_HTML_REPORTER=true \
+            Respire.Caching.Tests
+          test_suite Respire.Coordination.Tests coordination Respire.Coordination.Tests
+          test_suite Respire.Idempotency.Tests idempotency Respire.Idempotency.Tests
+          test_suite Respire.RateLimiting.Tests rate-limiting Respire.RateLimiting.Tests
+          test_suite Respire.Caching.Tests caching-redis-7.4 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:7.4.11-alpine \
+            Respire.Caching.Tests-redis7.4
+          test_suite Respire.Caching.Hybrid.Tests caching-hybrid Respire.Caching.Hybrid.Tests
+          test_suite Respire.FusionCache.Tests fusioncache Respire.FusionCache.Tests
+          test_suite Respire.Streaming.Tests streaming TUNIT_DISABLE_HTML_REPORTER=true \
+            Respire.Streaming.Tests --minimum-expected-tests 42
+          test_suite Respire.Streaming.Tests reliable-queue-redis8 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:8.10-alpine \
+            reliable-queue-redis8 --treenode-filter '/*/*/ReliableQueue*/*' --minimum-expected-tests 48
+          test_suite Respire.Streaming.Tests reliable-queue-valkey TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=valkey/valkey:8.1-alpine \
+            reliable-queue-valkey --treenode-filter '/*/*/ReliableQueue*/*' --minimum-expected-tests 48
+          test_suite Respire.Streaming.Tests reliable-topic-redis8 TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=redis:8.10-alpine \
+            reliable-topic-redis8 --treenode-filter '/*/*/ReliableTopicIntegrationTests/*' --minimum-expected-tests 22
+          test_suite Respire.Streaming.Tests reliable-topic-valkey TUNIT_DISABLE_HTML_REPORTER=true RESPIRE_TEST_REDIS_IMAGE=valkey/valkey:8.1-alpine \
+            reliable-topic-valkey --treenode-filter '/*/*/ReliableTopicIntegrationTests/*' --minimum-expected-tests 22
+          test_suite Respire.Streaming.Dashboard.Tests streaming-dashboard TUNIT_DISABLE_HTML_REPORTER=true \
+            Respire.Streaming.Dashboard.Tests --minimum-expected-tests 25
+          test_suite Respire.SignalR.Tests signalr TUNIT_DISABLE_HTML_REPORTER=true \
+            Respire.SignalR.Tests --minimum-expected-tests "$(cat .github/signalr-minimum-tests.txt)"
+          test_suite Respire.Aspire.Tests aspire-client TUNIT_DISABLE_HTML_REPORTER=true \
+            Respire.Aspire.Tests --minimum-expected-tests 25
+          test_suite Respire.HealthChecks.Tests health-checks Respire.HealthChecks.Tests
+          test_suite Respire.Resilience.Tests resilience Respire.Resilience.Tests
+          test_suite Respire.Azure.Tests azure Respire.Azure.Tests
+          test_suite Respire.Gcp.Tests gcp Respire.Gcp.Tests --minimum-expected-tests 13
+          test_suite Respire.DataProtection.Tests data-protection Respire.DataProtection.Tests
           finish_suites
 
       - name: List slowest tests
@@ -997,12 +1016,11 @@ jobs:
       # filters one after another in a single lane, because each process needs different listener state.
       - name: Run smoke and regression tests
         run: |
-          source .github/ci/parallel-suites.sh
           selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
+          source .github/ci/parallel-suites.sh
           tests() {
             local project=$1
             shift
-            [[ " $selected " == *" $project "* ]] || return 0
             dotnet run --project "tests/$project" -c Release -f net10.0 --no-build -- "$@"
           }
           core_tests() {
@@ -1026,16 +1044,17 @@ jobs:
               --treenode-filter '/*/*/(MetricSelectionTests)|(ErrorMetricsTests)|(TelemetryTests)|(RedisMetricSchemaTests)|(ClusterReadyReplyTests)/*' || status=1
             return $status
           }
-          suite respire-tests core_tests
-          suite signalr TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.SignalR.Tests --minimum-expected-tests "$(cat .github/signalr-minimum-tests.txt)"
-          suite streaming TUNIT_DISABLE_HTML_REPORTER=true tests Respire.Streaming.Tests --minimum-expected-tests 42
-          suite streaming-dashboard TUNIT_DISABLE_HTML_REPORTER=true tests Respire.Streaming.Dashboard.Tests --minimum-expected-tests 25
-          suite fusioncache-leases TUNIT_DISABLE_HTML_REPORTER=true \
-            tests Respire.FusionCache.Tests \
+          if [[ " $selected " == *" Respire.Tests "* ]]; then
+            suite respire-tests core_tests
+          fi
+          test_suite Respire.SignalR.Tests signalr TUNIT_DISABLE_HTML_REPORTER=true \
+            --minimum-expected-tests "$(cat .github/signalr-minimum-tests.txt)"
+          test_suite Respire.Streaming.Tests streaming TUNIT_DISABLE_HTML_REPORTER=true --minimum-expected-tests 42
+          test_suite Respire.Streaming.Dashboard.Tests streaming-dashboard TUNIT_DISABLE_HTML_REPORTER=true --minimum-expected-tests 25
+          test_suite Respire.FusionCache.Tests fusioncache-leases TUNIT_DISABLE_HTML_REPORTER=true \
             --treenode-filter '/*/*/(DistributedLockerTests)|(DistributedLockerWireTests)|(DistributedLockerRegistrationTests)|(IndependentLeaseLifetimeTests)|(IndependentLeaseLifetimeWireTests)/*' \
             --minimum-expected-tests 28
-          suite aspire-client TUNIT_DISABLE_HTML_REPORTER=true tests Respire.Aspire.Tests --minimum-expected-tests 25
+          test_suite Respire.Aspire.Tests aspire-client TUNIT_DISABLE_HTML_REPORTER=true --minimum-expected-tests 25
           finish_suites
 
       # Debug builds enable the publication guards these suites assert, so they need their own build.
@@ -1087,7 +1106,7 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    needs: [impact, aggregate-progress, retirement-regressions, sentinel-routing-regressions, single-reply-completion, standalone-replica-dispatch, writer-invariants, native-aot, stackexchange-interop, benchmark-policy, repository-tooling, samples, net11-unit, net11-integration, net11-components, net11-analyzers, integration-tests-resp2, net10-smoke]
+    needs: [impact, source-contracts, aggregate-progress, retirement-regressions, sentinel-routing-regressions, single-reply-completion, standalone-replica-dispatch, writer-invariants, native-aot, stackexchange-interop, benchmark-policy, repository-tooling, samples, net11-unit, net11-integration, net11-components, net11-analyzers, integration-tests-resp2, net10-smoke]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
       contents: read
