@@ -9,10 +9,10 @@ public sealed class RespireJobEvent
     internal RespireJobEvent(RespireStreamEntry entry)
     {
         Id = entry.Id;
-        JobId = entry.GetString("job_id")!;
+        JobId = entry.GetString("job_id") ?? throw new FormatException("The job event is missing job_id.");
+        Kind = entry.GetString("kind") ?? throw new FormatException("The job event is missing kind.");
         EntryId = ParseEntryId(entry.GetString("entry_id"));
         Attempt = ParseAttempt(entry.GetString("attempt"));
-        Kind = entry.GetString("kind")!;
 
         string? percent = Kind == "progress" ? entry.GetString("percent") : null;
         Percent = percent is not null && !percent.EndsWith('\0')
