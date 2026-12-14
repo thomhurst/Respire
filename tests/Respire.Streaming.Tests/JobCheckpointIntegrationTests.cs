@@ -84,6 +84,33 @@ public class JobCheckpointIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
+    public async Task CheckpointLookupDefaultsMissingSequenceToZero()
+    {
+        await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);
+        var stream = Queue(client).StreamKey;
+        var seed = RespireScript.Create("""
+            redis.call('XADD', KEYS[1], ARGV[1], '_respire.job.checkpoint', ARGV[2])
+            return redis.call('SET', KEYS[2], cmsgpack.pack({ARGV[1], 'state', 50}))
+            """);
+
+        foreach (var id in new[] { "42-0", "42-1" })
+        {
+            var identity = Guid.NewGuid().ToString("N");
+            using var result = await client.Scripts.ExecuteAsync(seed,
+                [stream, stream + ":checkpoint:" + identity], [id, identity]);
+        }
+
+        await Assert.That((await RespireJobCheckpoints.ReadAsync(client, stream, "42"))?.Cursor).IsEqualTo("42-0");
+        await client.Streams.RemoveAsync(stream, "42-0");
+
+        await Assert.That(await RespireJobCheckpoints.ReadAsync(client, stream, "42")).IsNull();
+        await Assert.That((await RespireJobCheckpoints.ReadAsync(client, stream, "42-1"))?.Cursor).IsEqualTo("42-1");
+
+        var range = await client.Streams.RangeAsync(stream, "42", "42");
+        await Assert.That(range.Single().Id.Value).IsEqualTo("42-1");
+    }
+
+    [Test]
     public async Task TransactionalEnqueuePreservesRuntimeAndDeduplicatesCheckpointIdentity()
     {
         await using var client = await RespireClient.ConnectAsync(redis.IsolatedConnectionString);

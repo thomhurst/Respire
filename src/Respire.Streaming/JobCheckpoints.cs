@@ -40,13 +40,23 @@ public static class RespireJobCheckpoints
         """);
 
     /// <summary>Reads the last checkpoint for a ready-stream entry, or null if the entry or checkpoint is absent.</summary>
+    /// <remarks>A millisecond-only entry ID selects sequence zero.</remarks>
     public static async ValueTask<RespireJobCheckpoint?> ReadAsync(IRespireClient client, string stream,
         RespireStreamId entryId, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentException.ThrowIfNullOrWhiteSpace(stream);
+
+        // XRANGE treats an omitted end sequence as the last sequence in that millisecond.
+        var id = entryId.Value;
+
+        if (id.Length > 0 && !id.AsSpan().ContainsAnyExceptInRange('0', '9'))
+        {
+            id += "-0";
+        }
+
         // Return only the identity: dashboard inspection must not transfer job payloads.
-        using var identity = await client.Scripts.ExecuteAsync(Locate, [stream], [entryId.Value], cancellationToken).ConfigureAwait(false);
+        using var identity = await client.Scripts.ExecuteAsync(Locate, [stream], [id], cancellationToken).ConfigureAwait(false);
 
         if (JobCheckpoints.Key(stream, identity.AsString()) is not { } key)
         {
