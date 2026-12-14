@@ -80,6 +80,9 @@ warmup cannot fix:
   The gathered SET response-barrier test also runs in a fresh child. It warms and measures
   registration of 128 pending responses on the same thread. A forced runner collection
   during either child sample leaves the child's no-GC region intact.
+  Lua engine inspection of a 1 MiB EVAL source also runs in a fresh child. A runner sample
+  lost its region with `Interactive->Interactive` and zero collection deltas, the same
+  shape as #2098; an allocating-path control verifies that the child still fails.
 
 Child-process rules:
 

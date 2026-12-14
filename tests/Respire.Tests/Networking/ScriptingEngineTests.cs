@@ -1,6 +1,5 @@
 using System.Text;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Internal;
 using TUnit.Assertions;
@@ -162,42 +161,24 @@ public class ScriptingEngineTests
         await Assert.That(RespireException.GetDefinitiveServerError(transport)).IsNull();
     }
 
-    private static object? _allocationControl;
-
     [Test]
     [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task LargeByteLuaSourceDoesNotAllocateForEngineInspection(bool header)
     {
-        var source = new byte[1024 * 1024];
-        (header ? "#!lua\nreturn 42"u8 : "return 42"u8).CopyTo(source);
-        var command = new Cmd1(Verbs.Eval, source);
+        var command = ScriptingEngineAllocationProbe.CreateCommand(header);
         await Assert.That(ScriptingEngineInfo.ExpectedEngine(in command, "EVAL")).IsEqualTo("lua");
-        MeasureEngineInspection(command, false);
-        MeasureEngineInspection(command, true);
-        var (normal, control) = AllocationMeasurement.WithoutConcurrentGc(() =>
-            (MeasureEngineInspection(command, false), MeasureEngineInspection(command, true)));
-        await Assert.That(normal).IsEqualTo(0);
-        await Assert.That(control).IsGreaterThanOrEqualTo(32 * 37);
+        await ScriptingEngineAllocationProbe.RunAsync(header ? "header" : "plain");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long MeasureEngineInspection(Cmd1 command, bool allocate)
+    [Test]
+    [NotInParallel]
+    public async Task IsolatedEngineInspectionRejectsAnAllocatingPath()
     {
-        var before = GC.GetAllocatedBytesForCurrentThread();
-
-        for (var i = 0; i < 32; i++)
-        {
-            GC.KeepAlive(ScriptingEngineInfo.ExpectedEngine(in command, "EVAL"));
-
-            if (allocate)
-            {
-                _allocationControl = new byte[37];
-            }
-        }
-
-        return GC.GetAllocatedBytesForCurrentThread() - before;
+        var failure = await Assert.That(() => ScriptingEngineAllocationProbe.RunAsync("allocating"))
+            .Throws<InvalidOperationException>();
+        await Assert.That(failure!.Message).Contains("Expected zero engine inspection allocations");
     }
 
     [Test]
