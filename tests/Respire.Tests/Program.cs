@@ -18,6 +18,7 @@ internal static class Program
             ?? GatheredSetAllocationProbe.RunIfRequested()
             ?? ResponseArrayPoolTests.RunIsolatedAllocationProbe()
             ?? SentinelIdentityTests.RunIsolatedAllocationProbe()
+            ?? ScriptingEngineAllocationProbe.RunIfRequested()
             ?? StandaloneBatchFlushTests.RunIsolatedAllocationProbe();
         // TUnit 1.76.0 supplies this helper; keep the centrally pinned package and entry point in sync.
         return probeResult is { } exitCode
