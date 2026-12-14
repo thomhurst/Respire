@@ -427,6 +427,52 @@ public class ReliableTopicIntegrationTests(RedisTestContainer redis)
             .Throws<OperationCanceledException>();
     }
 
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task DecodeFailureOnSecondMessageLeavesEntireBatchLeasedAndRecoverableAsync(int protocol)
+    {
+        await using var client = await Connect(protocol);
+        var topic = Topic(client);
+        int calls = 0;
+        var failure = new InvalidOperationException("second message");
+        var failingTopic = new RespireReliableTopic<string>(client, "topic", Encoding.UTF8.GetBytes,
+            bytes => ++calls == 2 ? throw failure : Encoding.UTF8.GetString(bytes));
+        var failingSubscription = await failingTopic.SubscribeAsync("batch");
+        var expected = new Dictionary<RespireStreamId, string>();
+
+        foreach (string payload in new[] { "first", "second", "third" })
+        {
+            expected.Add(await topic.PublishAsync(payload), payload);
+        }
+
+        var error = await Assert.That(async () => await failingSubscription.ReceiveAsync(Visibility, max: 3))
+            .Throws<InvalidOperationException>();
+        await Assert.That(error).IsSameReferenceAs(failure);
+        await Assert.That(calls).IsEqualTo(2);
+
+        var subscription = await topic.SubscribeAsync("batch");
+        await Assert.That((await subscription.ReceiveAsync(Visibility, max: 3)).Length).IsEqualTo(0);
+
+        foreach (var id in expected.Keys)
+        {
+            await MakeDue(client, subscription, id);
+        }
+
+        var retries = await subscription.ReceiveAsync(Visibility, max: 3);
+        await Assert.That(retries.Length).IsEqualTo(3);
+
+        foreach (var retry in retries)
+        {
+            await Assert.That(expected.Remove(retry.Id, out var payload)).IsTrue();
+            await Assert.That(retry.Payload).IsEqualTo(payload);
+            await Assert.That(retry.DeliveryCount).IsEqualTo(2);
+            await Assert.That(await subscription.AckAsync(retry)).IsTrue();
+        }
+
+        await subscription.SeekAsync(RespireStreamId.New);
+    }
+
     private ValueTask<RespireClient> Connect(int protocol)
         => RespireClient.ConnectAsync(RespireOptions.Parse(redis.IsolatedConnectionString) with { Protocol = (RespireProtocol)protocol });
 
