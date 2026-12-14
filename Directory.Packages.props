@@ -91,8 +91,8 @@
     <PackageVersion Include="System.Threading.RateLimiting" Version="11.0.1" />
     <PackageVersion Include="Testcontainers" Version="4.17.0" />
     <PackageVersion Include="Testcontainers.Redis" Version="4.17.0" />
-    <PackageVersion Include="TUnit" Version="1.93.0" />
-    <PackageVersion Include="TUnit.Impact" Version="1.93.0-beta" />
+    <PackageVersion Include="TUnit" Version="1.94.0" />
+    <PackageVersion Include="TUnit.Impact" Version="1.94.0-beta" />
     <PackageVersion Include="xunit.assert" Version="2.9.3" />
     <PackageVersion Include="xunit.v3.mtp-v2" Version="4.0.4" />
     <PackageVersion Include="ZiggyCreatures.FusionCache" Version="2.10.0" />

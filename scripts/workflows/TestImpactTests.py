@@ -12,9 +12,9 @@ import yaml
 import TestImpact as impact
 
 
-def row(name, confidence="project", excluded=()):
+def row(name, confidence="project", active=(), run_all=True):
     return dict(version=1, project=f"tests/{name}/{name}.csproj", isTest=True,
-                confidence=confidence, excludedComponents=list(excluded))
+                confidence=confidence, activeComponents=list(active), runAll=run_all)
 
 
 class ImpactTests(unittest.TestCase):
@@ -37,7 +37,9 @@ class ImpactTests(unittest.TestCase):
             self.assertEqual(self.jobs[job]["needs"], "impact")
             self.assertIn(f"'{job}'", self.jobs[job]["if"])
             self.assertIn(job, self.jobs["ci-passed"]["needs"])
-        for job in impact.REGRESSIONS:
+        for job, links in impact.CONFIG["deployments"].items():
+            for component in links:
+                self.assertTrue(impact.CONFIG["components"][component]["tests"], component)
             self.assertEqual(self.jobs[job]["uses"], f"./.github/workflows/{job}.yml")
 
     def test_protocols_aspire_and_shared_suites(self):
@@ -49,25 +51,29 @@ class ImpactTests(unittest.TestCase):
             ("Respire.Hangfire.Acceptance.Tests", {"stackexchange-interop"}),
             ("Respire.VectorData.Conformance.Tests", {"native-aot"}),
         ]:
-            self.assertEqual(impact.plan("pull_request", [row(project)], []), (expected, {project}))
+            self.assertEqual(impact.plan("pull_request", [row(project)]), (expected, {project}))
 
     def test_source_contracts_only_when_there_is_no_other_link(self):
-        source = row("Respire.Tests", "declared", impact.UNIT_LINKS - {"source-contracts"})
-        self.assertEqual(impact.plan("pull_request", [source], []), ({"source-contracts"}, set()))
-        for entry in [row("Respire.Tests"), row("Respire.Tests", "declared")]:
-            self.assertEqual(impact.plan("pull_request", [entry], ["writer-invariants"])[0],
-                             {"net11-unit", "net10-smoke", "writer-invariants"})
+        source = row("Respire.Tests", "declared", ["source-contracts"], run_all=False)
+        self.assertEqual(impact.plan("pull_request", [source]), ({"source-contracts"}, set()))
+        for entry in [row("Respire.Tests"), source | {"runAll": True}]:
+            self.assertEqual(impact.plan("pull_request", [entry])[0], {"net11-unit", "net10-smoke"})
+
+    def test_mixed_regressions_survive_full_project_selection(self):
+        entry = row("Respire.Tests", active=["source-contracts", "writer-invariants", "aggregate-progress"])
+        self.assertEqual(impact.plan("pull_request", [entry])[0],
+                         {"net11-unit", "net10-smoke", "writer-invariants", "aggregate-progress"})
 
     def test_empty_full_and_invalid(self):
-        self.assertEqual(impact.plan("pull_request", [], []), (set(), set()))
+        self.assertEqual(impact.plan("pull_request", []), (set(), set()))
         self.assertEqual(impact.plan("push"), (set(impact.GROUPS), impact.ALL))
         full = impact.plan("workflow_dispatch")
         self.assertEqual(full, (set(impact.GROUPS) | impact.REGRESSIONS, impact.ALL))
-        self.assertEqual(impact.plan("pull_request", [row("Respire.Tests", "fallback")], []), full)
-        for entries, targets in [(None, []), ([], ["unknown"]), ([row("Missing")], []),
-                                 ([row("Respire.Tests", "inferred")], [])]:
+        self.assertEqual(impact.plan("pull_request", [row("Respire.Tests", "fallback")]), full)
+        for entries in (None, [row("Missing")], [row("Respire.Tests", "inferred")],
+                        [row("Respire.Tests", active=["unknown"])], [row("Respire.Tests", run_all="false")]):
             with self.assertRaises(ValueError):
-                impact.plan("pull_request", entries, targets)
+                impact.plan("pull_request", entries)
 
     def test_gate_rejects_unplanned_skips_and_failures(self):
         needs = {job: {"result": "skipped"} for job in self.jobs["ci-passed"]["needs"]}

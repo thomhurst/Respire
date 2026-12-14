@@ -108,7 +108,7 @@ TUNIT_DISABLE_HTML_REPORTER=true dotnet test --project tests/Respire.Gcp.Tests \
 ```
 
 Use `--impact-shadow` instead of `--list-tests` to run the whole project and check for missed
-failures. Run without a tree filter for shadow validation. Docker is required for container
+failures. Add a tree filter to compare just that shard. Docker is required for container
 tests. Build the Aspire API and AppHost in the same configuration before running the Aspire
 integration host. The xUnit VectorData conformance suite participates at project level only.
 
@@ -123,8 +123,8 @@ Pipeline still builds every package and checks the pipeline, templates and docum
 
 For a new dependency read at runtime, add a `RepositoryInput` item or link the projects,
 files and test hosts in `tunit.impact.json`. Keep Aspire links explicit when a project is
-launched by path. Regression workflows use component names as deployment targets so CI can
-select them before allocating a runner. Register new hosts in the relevant solution filter
+launched by path. CI reads active components from the same project plan to select regression
+workflows. Link each deployment component to its test host so it appears in that plan. Register new hosts in the relevant solution filter
 or job in `scripts/workflows/TestImpact.py` and configure the job to execute them.
 Keep TUnit and the matching Impact beta in sync. Validate representative edits and compare
 with a full run when updating either package.

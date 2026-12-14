@@ -1,4 +1,4 @@
-"""Translate TUnit Impact's project list and deployment targets into CI jobs."""
+"""Translate TUnit Impact's project list and active components into CI jobs."""
 
 import json
 import os
@@ -9,8 +9,6 @@ ROOT = Path(__file__).resolve().parents[2]
 FILTERS = ROOT / ".github/ci"
 CONFIG = json.loads((ROOT / "tunit.impact.json").read_text())
 REGRESSIONS = set(CONFIG["deployments"])
-UNIT_LINKS = {name for name, component in CONFIG["components"].items()
-              if "tests/Respire.Tests/Respire.Tests.csproj" in component.get("tests", [])}
 
 
 def filter_projects(job):
@@ -34,16 +32,15 @@ GROUPS = {
 ALL = set.union(*GROUPS.values())
 
 
-def plan(event, rows=None, targets=None):
+def plan(event, rows=None):
     if event == "push":
         return set(GROUPS), ALL
     if event == "workflow_dispatch":
         return set(GROUPS) | REGRESSIONS, ALL
-    if event != "pull_request" or not isinstance(rows, list) or not isinstance(targets, list):
+    if event != "pull_request" or not isinstance(rows, list):
         raise ValueError("Missing Impact selection")
-    if not set(targets) <= REGRESSIONS:
-        raise ValueError("Unknown Impact target")
     projects = set()
+    active = set()
     source_checks = set()
     for row in rows:
         path = Path(row["project"])
@@ -53,17 +50,23 @@ def plan(event, rows=None, targets=None):
             return set(GROUPS) | REGRESSIONS, ALL
         if row["confidence"] not in ("declared", "project"):
             raise ValueError("Expected a conservative Impact plan")
+        components = row["activeComponents"]
+        if (not isinstance(components, list) or not set(components) <= CONFIG["components"].keys()
+                or not isinstance(row["runAll"], bool)):
+            raise ValueError(f"Invalid Impact components for {path}")
+        active.update(components)
         # Only narrow an explicit component-only decision. A real project edge, a
         # test edit or any other active link retains all shards and Debug checks.
         if (path.stem == "Respire.Tests" and row["confidence"] == "declared"
-                and UNIT_LINKS - set(row["excludedComponents"]) == {"source-contracts"}):
+                and not row["runAll"] and components == ["source-contracts"]):
             source_checks.add("source-contracts")
         elif path.stem in ALL:
             projects.add(path.stem)
         elif row["isTest"] and path.stem != "Respire.Pipeline.Tests":
             # Pipeline tests always run in the separate Modular Pipeline workflow.
             raise ValueError(f"Test project has no CI job: {path}")
-    return {job for job, group in GROUPS.items() if group & projects} | set(targets) | source_checks, projects
+    targets = {job for job, links in CONFIG["deployments"].items() if active.intersection(links)}
+    return {job for job, group in GROUPS.items() if group & projects} | targets | source_checks, projects
 
 
 def verify(needs):

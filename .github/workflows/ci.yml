@@ -104,14 +104,13 @@ jobs:
           impact=(dotnet "$host" impact --base "$BASE_SHA" --configuration Release)
           "${impact[@]}" --action validate
           "${impact[@]}" --action list --json > "$RUNNER_TEMP/projects.json"
-          "${impact[@]}" --action deploy --json > "$RUNNER_TEMP/targets.json"
       - id: plan
         run: |
-          files=()
           if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            files=("$RUNNER_TEMP/projects.json" "$RUNNER_TEMP/targets.json")
+            python3 scripts/workflows/TestImpact.py plan "$RUNNER_TEMP/projects.json"
+          else
+            python3 scripts/workflows/TestImpact.py plan
           fi
-          python3 scripts/workflows/TestImpact.py plan "${files[@]}"
 
   aggregate-progress:
     needs: impact
