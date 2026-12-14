@@ -2,7 +2,7 @@ name: CI
 
 # The single PR test workflow. Each job builds only the projects it runs, for one framework;
 # the Modular Pipeline workflow compiles the whole solution for every framework and verifies the packages.
-#   - net11.0 runs the full suite (RESP3), split into parallel unit-shard, integration, component and analyzer
+#   - net11.0 runs affected projects on PRs and the full suite otherwise (RESP3), split into parallel unit-shard, integration, component and analyzer
 #     jobs; outside pull requests the Coverage job merges their coverage.
 #     A second job reruns Respire.IntegrationTests on RESP2 so the
 #     shared typed scenarios parse both reply shapes; tests that pin a protocol already cover the
@@ -78,13 +78,79 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  impact:
+    name: Select test projects
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+      projects: ${{ steps.plan.outputs.projects }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+        if: github.event_name == 'pull_request'
+      - name: Evaluate the merge result against the event's base commit
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          dotnet restore Respire.slnx -p:Configuration=Release
+          dotnet build tests/Respire.Pipeline.Tests -c Release -f net11.0 --no-restore
+          host=tests/Respire.Pipeline.Tests/bin/Release/net11.0/Respire.Pipeline.Tests.dll
+          impact=(dotnet "$host" impact --base "$BASE_SHA" --configuration Release)
+          "${impact[@]}" --action validate
+          "${impact[@]}" --action list --json > "$RUNNER_TEMP/projects.json"
+          "${impact[@]}" --action deploy --json > "$RUNNER_TEMP/targets.json"
+      - id: plan
+        run: |
+          files=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            files=("$RUNNER_TEMP/projects.json" "$RUNNER_TEMP/targets.json")
+          fi
+          python3 scripts/workflows/TestImpact.py plan "${files[@]}"
+
+  aggregate-progress:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'aggregate-progress')
+    uses: ./.github/workflows/aggregate-progress.yml
+
+  retirement-regressions:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'retirement-regressions')
+    uses: ./.github/workflows/retirement-regressions.yml
+
+  sentinel-routing-regressions:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'sentinel-routing-regressions')
+    uses: ./.github/workflows/sentinel-routing-regressions.yml
+
+  single-reply-completion:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'single-reply-completion')
+    uses: ./.github/workflows/single-reply-completion.yml
+
+  standalone-replica-dispatch:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'standalone-replica-dispatch')
+    uses: ./.github/workflows/standalone-replica-dispatch.yml
+
+  writer-invariants:
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'writer-invariants')
+    uses: ./.github/workflows/writer-invariants.yml
+
   # Each job below runs both frameworks one after the other instead of one job per framework:
   # most of a small job is runner setup and restore, and a public repository gets about 20
   # concurrent runners, so fewer jobs means less queueing. Later steps use !cancelled() so one
   # framework's failure still lets the other report.
   native-aot:
     name: VectorData contracts and Native AOT samples
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'native-aot')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -112,6 +178,7 @@ jobs:
       - name: Install NativeAOT prerequisites
         run: bash scripts/workflows/install-apt-packages.sh --command clang --header zlib.h clang zlib1g-dev
       - name: Run hash, JSON and hybrid collection contracts on RESP2 and RESP3
+        if: contains(fromJSON(needs.impact.outputs.projects), 'Respire.VectorData.Tests')
         shell: bash
         run: |
           status=0
@@ -124,7 +191,7 @@ jobs:
           done
           exit "$status"
       - name: Run semantic cache and chat history contracts on RESP2 and RESP3
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.AI.Tests') }}
         shell: bash
         run: |
           status=0
@@ -137,7 +204,7 @@ jobs:
           done
           exit "$status"
       - name: Run Redis multi-turn chat history sample
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Samples.ChatHistory') }}
         shell: bash
         run: |
           status=0
@@ -150,7 +217,7 @@ jobs:
           done
           exit "$status"
       - name: Run pinned official hash and JSON conformance on RESP2 and RESP3
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.VectorData.Conformance.Tests') }}
         run: |
           export RESPIRE_VECTOR_CONFORMANCE_CONNECTION="$REDIS_URL"
           docker exec "$REDIS_CONTAINER" redis-cli FLUSHALL > /dev/null
@@ -158,12 +225,12 @@ jobs:
             --filter-not-trait 'Unsupported=*' --minimum-expected-tests 495 --fail-skips on --report-xunit-trx \
             --results-directory "$GITHUB_WORKSPACE/TestResults/vector-data-official"
       - name: Enforce official suite completeness and reviewed backend exclusions
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.VectorData.Conformance.Tests') }}
         run: >-
           dotnet run --project tests/Respire.VectorData.Conformance.Tests -c Release -f net11.0 --no-build --
           --filter-class '*ConformanceCoverageTests' --minimum-expected-tests 9 --fail-skips on
       - name: Publish and run the VectorData native sample with trimming warnings as errors
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Samples.VectorData') }}
         shell: bash
         run: |
           # Hash, generated nested JSON, batch CRUD, Flat/HNSW and hybrid smoke on both protocols.
@@ -179,7 +246,7 @@ jobs:
           done
           exit "$status"
       - name: Publish and run the trimmed Native AOT mapper sample
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Samples.Mappers') }}
         shell: bash
         run: |
           # Hash, JSON and Search conformance with RESP2 and RESP3.
@@ -205,22 +272,27 @@ jobs:
 
   stackexchange-interop:
     name: StackExchange, Hangfire and Orleans compatibility
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'stackexchange-interop')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PROJECTS: ${{ needs.impact.outputs.projects }}
       TUNIT_DISABLE_HTML_REPORTER: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-dotnet
       - name: Build compatibility boundary and pinned upstream acceptance suites
         run: |
+          selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
           for framework in net10.0 net11.0; do
-            dotnet build tests/Respire.StackExchangeCompat.Tests -c Release -f "$framework"
-            dotnet build tests/Respire.Hangfire.Acceptance.Tests -c Release -f "$framework"
-            dotnet build tests/Respire.Orleans.Acceptance.Tests -c Release -f "$framework"
+            for project in Respire.StackExchangeCompat.Tests Respire.Hangfire.Acceptance.Tests Respire.Orleans.Acceptance.Tests; do
+              [[ " $selected " == *" $project "* ]] || continue
+              dotnet build "tests/$project" -c Release -f "$framework"
+            done
           done
       - name: Verify unsupported-member scaffold
+        if: contains(fromJSON(needs.impact.outputs.projects), 'Respire.StackExchangeCompat.Tests')
         shell: pwsh
         run: |
           $assets = Get-Content tests/Respire.StackExchangeCompat.Tests/obj/project.assets.json -Raw | ConvertFrom-Json
@@ -230,7 +302,7 @@ jobs:
           ./tools/Generate-StackExchangeCompat.ps1 -AssemblyPath $assembly
           git diff --exit-code -- 'src/Respire.StackExchangeCompat/*.Unsupported.g.cs'
       - name: Test RESP2 and RESP3 conversion, cache and DataProtection against Redis
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.StackExchangeCompat.Tests') }}
         shell: bash
         run: |
           status=0
@@ -246,7 +318,7 @@ jobs:
           done
           exit "$status"
       - name: Test pinned Hangfire suite and worker lifecycle on RESP2 and RESP3
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Hangfire.Acceptance.Tests') }}
         shell: bash
         run: |
           # 95 cases: 93 ported upstream facts and 2 worker lifecycle cases.
@@ -263,7 +335,7 @@ jobs:
           done
           exit "$status"
       - name: Test Orleans providers, topology recovery and silo death on RESP2 and RESP3
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Orleans.Acceptance.Tests') }}
         shell: bash
         run: |
           status=0
@@ -361,7 +433,8 @@ jobs:
 
   samples:
     name: Shipping API lifecycle and sample smoke
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'samples')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
@@ -381,6 +454,7 @@ jobs:
       - uses: ./.github/actions/setup-dotnet
 
       - name: Validate deprecation metadata in every shipping assembly
+        if: contains(fromJSON(needs.impact.outputs.projects), 'Respire.PublicApi.Tests')
         shell: bash
         run: |
           status=0
@@ -393,7 +467,7 @@ jobs:
           exit "$status"
 
       - name: Export measurements and evaluate pinned Prometheus dashboard queries
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Samples.Observability') }}
         shell: pwsh
         run: |
           # Smoke.ps1 throws on failure; catch it so the other framework still runs.
@@ -412,7 +486,7 @@ jobs:
 
       - name: Build .NET 11 Aspire sample and test host
         id: aspire-build
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Aspire.IntegrationTests') }}
         run: |
           dotnet build samples/Respire.Samples.Aspire.Api -c Release -f net11.0
           dotnet build samples/Respire.Samples.Aspire.AppHost -c Release -f net11.0 -warnaserror:ASPIRE010
@@ -425,7 +499,7 @@ jobs:
           --minimum-expected-tests 1 --report-trx --results-directory "$GITHUB_WORKSPACE/TestResults/aspire"
 
       - name: Verify ASP.NET Core sample HTTP caches against Redis
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Samples.AspNetCore') }}
         shell: bash
         env:
           ConnectionStrings__Redis: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
@@ -494,7 +568,8 @@ jobs:
   # The net11.0 suite runs as parallel jobs; `CI Passed` gates on each of them.
   net11-unit:
     name: Unit Tests (net11.0, ${{ matrix.shard.name }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-unit')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -577,7 +652,8 @@ jobs:
 
   net11-integration:
     name: Integration Tests (net11.0, RESP3)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-integration')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -641,10 +717,12 @@ jobs:
 
   net11-components:
     name: Component Tests (net11.0)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-components')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PROJECTS: ${{ needs.impact.outputs.projects }}
       RESPIRE_TEST_PROTOCOL: '3'
       DOCKER_HOST: unix:///var/run/docker.sock
 
@@ -664,17 +742,21 @@ jobs:
 
       # One solution-filter build lets MSBuild compile independent projects in parallel.
       - name: Build
-        run: dotnet build .github/ci/net11-components.slnf -c Release -f net11.0 $TEST_BUILD_ARGS
+        run: |
+          python3 scripts/workflows/TestImpact.py filter
+          dotnet build .github/ci/net11-components.slnf -c Release -f net11.0 $TEST_BUILD_ARGS
 
       # The suites are independent processes with their own containers, so they run concurrently.
       # Each one's output is printed as a group once all of them finish.
       - name: Run component tests
         run: |
           source .github/ci/parallel-suites.sh
+          selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
           results="$GITHUB_WORKSPACE/TestResults/components"
           tests() {
             local project=$1 report=$2
             shift 2
+            [[ " $selected " == *" $project "* ]] || return 0
             dotnet run --project "tests/$project" -c Release -f net11.0 --no-build -- \
               --results-directory "$results" --report-trx --report-trx-filename "$report.trx" "$@"
           }
@@ -721,6 +803,7 @@ jobs:
       - name: Run samples
         uses: ./.github/actions/run-samples
         with:
+          projects: ${{ needs.impact.outputs.projects }}
           framework: net11.0
 
       - name: Upload TUnit HTML reports
@@ -734,7 +817,8 @@ jobs:
   net11-analyzers:
     # Analyzer tests need no containers, so they run beside the component job instead of inside it.
     name: Analyzer Tests (net11.0)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-analyzers')
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
@@ -832,7 +916,8 @@ jobs:
 
   integration-tests-resp2:
     name: Integration Tests (net11.0, RESP2)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'integration-tests-resp2')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -883,10 +968,13 @@ jobs:
 
   net10-smoke:
     name: Smoke Tests and Debug Invariants (net10.0)
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    needs: impact
+    if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net10-smoke')
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
+    env:
+      PROJECTS: ${{ needs.impact.outputs.projects }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -901,16 +989,20 @@ jobs:
 
       # One solution-filter build lets MSBuild compile independent projects in parallel.
       - name: Build
-        run: dotnet build .github/ci/net10-smoke.slnf -c Release -f net10.0 $TEST_BUILD_ARGS
+        run: |
+          python3 scripts/workflows/TestImpact.py filter
+          dotnet build .github/ci/net10-smoke.slnf -c Release -f net10.0 $TEST_BUILD_ARGS
 
       # Each project runs in its own process, concurrently with the others. Respire.Tests runs its
       # filters one after another in a single lane, because each process needs different listener state.
       - name: Run smoke and regression tests
         run: |
           source .github/ci/parallel-suites.sh
+          selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
           tests() {
             local project=$1
             shift
+            [[ " $selected " == *" $project "* ]] || return 0
             dotnet run --project "tests/$project" -c Release -f net10.0 --no-build -- "$@"
           }
           core_tests() {
@@ -950,7 +1042,7 @@ jobs:
       # Reserved writer invariants, aggregate progress and parser ownership share one process.
       # The minimum is the writer minimum plus the 42 aggregate progress tests.
       - name: Verify Debug-build reserved writer invariants, aggregate progress and ownership
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && contains(fromJSON(needs.impact.outputs.projects), 'Respire.Tests') }}
         env:
           TUNIT_DISABLE_HTML_REPORTER: 'true'
         run: |
@@ -980,6 +1072,7 @@ jobs:
         if: ${{ !cancelled() }}
         uses: ./.github/actions/run-samples
         with:
+          projects: ${{ needs.impact.outputs.projects }}
           framework: net10.0
 
   ci-passed:
@@ -994,26 +1087,23 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'CI (draft)' || 'CI Passed' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
-    needs: [native-aot, stackexchange-interop, benchmark-policy, repository-tooling, samples, net11-unit, net11-integration, net11-components, net11-analyzers, integration-tests-resp2, net10-smoke]
+    needs: [impact, aggregate-progress, retirement-regressions, sentinel-routing-regressions, single-reply-completion, standalone-replica-dispatch, writer-invariants, native-aot, stackexchange-interop, benchmark-policy, repository-tooling, samples, net11-unit, net11-integration, net11-components, net11-analyzers, integration-tests-resp2, net10-smoke]
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     permissions:
       contents: read
       actions: read
     steps:
-      - name: Require every CI job to pass
-        env:
-          RESULTS: ${{ join(needs.*.result, ' ') }}
-        run: |
-          echo "CI job results: $RESULTS"
-          for result in $RESULTS; do
-            if [ "$result" != success ]; then exit 1; fi
-          done
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event_name == 'pull_request'
         with:
-          sparse-checkout: scripts/workflows
+          sparse-checkout: |
+            scripts/workflows
+            .github/ci
           persist-credentials: false
+
+      - name: Require every planned CI job to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/workflows/TestImpact.py verify
 
       - name: Wait for the other pull request CI workflows on this head
         if: github.event_name == 'pull_request'

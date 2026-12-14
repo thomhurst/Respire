@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="FluentAssertions" />
     <PackageReference Include="Testcontainers.Redis" />
     <ProjectReference Include="../../src/Respire.VectorData/Respire.VectorData.csproj" />

@@ -32,6 +32,7 @@
         <Compile Include="../../benchmarks/Respire.Benchmarks/BatchReplyGate.cs" Link="Networking/BatchReplyGate.cs" />
         <Compile Include="../../tools/Respire.StressTests/Metrics/LatencyTracker.cs" Link="StressTests/LatencyTracker.cs" />
         <PackageReference Include="TUnit" />
+        <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
         <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
     </ItemGroup>
 

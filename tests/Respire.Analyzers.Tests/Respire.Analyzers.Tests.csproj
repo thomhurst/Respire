@@ -17,6 +17,7 @@
 
     <ItemGroup>
         <PackageReference Include="TUnit" />
+        <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
         <PackageReference Include="StackExchange.Redis" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Analyzer.Testing" />
         <PackageReference Include="Microsoft.CodeAnalysis.CSharp.CodeFix.Testing" />

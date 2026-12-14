@@ -9,5 +9,6 @@
     <ProjectReference Include="../../src/Respire.Testing.Containers/Respire.Testing.Containers.csproj" />
     <ProjectReference Include="../../src/Respire.Testing.StackExchangeCompat/Respire.Testing.StackExchangeCompat.csproj" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
   </ItemGroup>
 </Project>

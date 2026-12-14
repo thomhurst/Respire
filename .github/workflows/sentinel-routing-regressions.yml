@@ -1,21 +1,10 @@
 name: Sentinel routing regressions
 
 on:
-  pull_request:
-    # Drafts skip every job before a runner starts; marking the PR ready runs them on the reviewed head.
-    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-    paths:
-      - 'src/Respire/**'
-      - 'tests/Respire.Tests/Networking/Sentinel*'
-      - 'tests/Respire.IntegrationTests/Sentinel*'
-      - '.github/workflows/sentinel-routing-regressions.yml'
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
 
 jobs:
   sentinel:

@@ -1,0 +1,93 @@
+"""Translate TUnit Impact's project list and deployment targets into CI jobs."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+FILTERS = ROOT / ".github/ci"
+REGRESSIONS = set(json.loads((ROOT / "tunit.impact.json").read_text())["deployments"])
+
+
+def filter_projects(job):
+    return json.loads((FILTERS / f"{job}.slnf").read_text())["solution"]["projects"]
+
+
+# This is the runner layout. Impact owns all changed-file and dependency decisions.
+GROUPS = {
+    "net11-unit": {"Respire.Tests"},
+    "net11-integration": {"Respire.IntegrationTests"},
+    "integration-tests-resp2": {"Respire.IntegrationTests"},
+    "net11-analyzers": {"Respire.Analyzers.Tests"},
+    "stackexchange-interop": {"Respire.StackExchangeCompat.Tests", "Respire.Hangfire.Acceptance.Tests",
+                              "Respire.Orleans.Acceptance.Tests"},
+    "native-aot": {"Respire.VectorData.Tests", "Respire.VectorData.Conformance.Tests", "Respire.AI.Tests",
+                   "Respire.Samples.ChatHistory", "Respire.Samples.VectorData", "Respire.Samples.Mappers"},
+    "samples": {"Respire.PublicApi.Tests", "Respire.Aspire.IntegrationTests",
+                "Respire.Samples.Observability", "Respire.Samples.AspNetCore"},
+    **{job: {Path(p).stem for p in filter_projects(job)} for job in ("net10-smoke", "net11-components")},
+}
+ALL = set.union(*GROUPS.values())
+
+
+def plan(event, rows=None, targets=None):
+    if event == "push":
+        return set(GROUPS), ALL
+    if event == "workflow_dispatch":
+        return set(GROUPS) | REGRESSIONS, ALL
+    if event != "pull_request" or not isinstance(rows, list) or not isinstance(targets, list):
+        raise ValueError("Missing Impact selection")
+    if not set(targets) <= REGRESSIONS:
+        raise ValueError("Unknown Impact target")
+    projects = set()
+    for row in rows:
+        path = Path(row["project"])
+        if row["version"] != 1 or path.is_absolute() or ".." in path.parts or not (ROOT / path).is_file():
+            raise ValueError(f"Invalid Impact entry for {path}")
+        if row["confidence"] == "fallback":
+            return set(GROUPS) | REGRESSIONS, ALL
+        if row["confidence"] not in ("declared", "project"):
+            raise ValueError("Expected a conservative Impact plan")
+        if path.stem in ALL:
+            projects.add(path.stem)
+        elif row["isTest"] and path.stem != "Respire.Pipeline.Tests":
+            # Pipeline tests always run in the separate Modular Pipeline workflow.
+            raise ValueError(f"Test project has no CI job: {path}")
+    return {job for job, group in GROUPS.items() if group & projects} | set(targets), projects
+
+
+def verify(needs):
+    if needs["impact"]["result"] != "success":
+        raise ValueError("Impact planning did not succeed")
+    selected = set(json.loads(needs["impact"]["outputs"]["jobs"]))
+    optional = set(GROUPS) | REGRESSIONS
+    if not selected <= optional or not optional <= needs.keys():
+        raise ValueError("CI job inventory differs from the plan")
+    for job, state in needs.items():
+        expected = "skipped" if job in optional - selected else "success"
+        if state["result"] != expected:
+            raise ValueError(f"{job} was {state['result']}, expected {expected}")
+
+
+def narrow_filter(job, projects):
+    path = FILTERS / f"{job}.slnf"
+    data = json.loads(path.read_text())
+    selected = [p for p in filter_projects(job) if Path(p).stem in projects]
+    if not selected:
+        raise ValueError(f"Empty build for {job}")
+    data["solution"]["projects"] = selected
+    path.write_text(json.dumps(data, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    if sys.argv[1] == "verify":
+        verify(json.loads(os.environ["NEEDS"]))
+    elif sys.argv[1] == "filter":
+        narrow_filter(os.environ["GITHUB_JOB"], json.loads(os.environ["PROJECTS"]))
+    else:
+        jobs, projects = plan(os.environ["GITHUB_EVENT_NAME"], *(json.loads(Path(p).read_text()) for p in sys.argv[2:]))
+        with open(os.environ["GITHUB_OUTPUT"], "a") as output, open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+            for key, values in (("jobs", jobs), ("projects", projects)):
+                print(f"{key}={json.dumps(sorted(values))}", file=output)
+                print(f"**Selected {key}** ({len(values)})\n\n{', '.join(sorted(values)) or 'None'}\n", file=summary)

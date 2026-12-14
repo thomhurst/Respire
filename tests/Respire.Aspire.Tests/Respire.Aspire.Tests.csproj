@@ -9,6 +9,7 @@
     <ProjectReference Include="../../src/Respire.Aspire.OutputCaching/Respire.Aspire.OutputCaching.csproj" />
     <ProjectReference Include="../../src/Respire.Azure/Respire.Azure.csproj" />
     <PackageReference Include="TUnit" />
+    <PackageReference Include="TUnit.Impact" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Testing.Extensions.HangDump" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Exporter.InMemory" />
