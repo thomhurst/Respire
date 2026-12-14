@@ -160,6 +160,30 @@ public class ReliableQueueIntegrationTests(RedisTestContainer redis)
     }
 
     [Test]
+    [Arguments(2, false)]
+    [Arguments(2, true)]
+    [Arguments(3, false)]
+    [Arguments(3, true)]
+    public async Task PreCancelledAcknowledgementPreservesLeaseAsync(int protocol, bool nack)
+    {
+        await using var client = await ConnectAsync(protocol);
+        var queue = Queue(client);
+        var visibility = TimeSpan.FromMinutes(1);
+        await queue.SendAsync("payload");
+        var message = (await queue.ReceiveAsync(visibility)).Single();
+
+        var cancelled = new CancellationToken(canceled: true);
+        await Assert.That(async () => nack
+            ? await queue.NackAsync(message, TimeSpan.Zero, cancelled)
+            : await queue.AckAsync(message, cancelled)).Throws<OperationCanceledException>();
+
+        await Assert.That((await queue.ReceiveAsync(visibility)).Length).IsEqualTo(0);
+        await Assert.That(await queue.AckAsync(message)).IsTrue();
+        await Assert.That((await queue.ReceiveAsync(visibility)).Length).IsEqualTo(0);
+        await Assert.That(await client.Streams.CountAsync(queue.StreamKey)).IsEqualTo(0);
+    }
+
+    [Test]
     [Arguments(2)]
     [Arguments(3)]
     public async Task DelayedNackRevokesReceiptAndSchedulesUsingServerTime(int protocol)
