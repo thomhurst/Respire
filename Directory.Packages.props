@@ -79,7 +79,7 @@
     <PackageVersion Include="Microsoft.Extensions.Resilience" Version="11.1.0" />
     <PackageVersion Include="Reservoir" Version="1.11.0" />
     <PackageVersion Include="ModularPipelines.GitHub" Version="4.2.0" />
-    <PackageVersion Include="StackExchange.Redis" Version="3.5.0" />
+    <PackageVersion Include="StackExchange.Redis" Version="3.5.15" />
     <PackageVersion Include="Valkey.Glide" Version="1.3.0" />
     <PackageVersion Include="Hangfire.Redis.StackExchange" Version="1.14.0" />
     <PackageVersion Include="Microsoft.Orleans.Clustering.Redis" Version="10.4.2" />
