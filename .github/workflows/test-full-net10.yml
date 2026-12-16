@@ -23,6 +23,9 @@ jobs:
       group: full-net10-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: true
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 60
     env:
       RESPIRE_TEST_PROTOCOL: '3'
@@ -39,6 +42,8 @@ jobs:
         run: dotnet build .github/ci/net10-full.slnf -c Release -f net10.0
       - name: Run every .NET 10 test project
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           for project in \
@@ -76,10 +81,12 @@ jobs:
           done
       - name: Run integration tests with RESP2
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESPIRE_TEST_PROTOCOL: '2'
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f net10.0 --no-build --
           --treenode-filter '/*/*/*/*[Category!=ProtocolIndependent]'
+          --report-html-filename TestResults/Respire.IntegrationTests-resp2-report.html
       - name: Run telemetry and direct response regressions without tracing
         env:
           TUNIT_DISABLE_HTML_REPORTER: 'true'

@@ -674,6 +674,9 @@ jobs:
     needs: impact
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-integration')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 30
     env:
       RESPIRE_TEST_PROTOCOL: '3'
@@ -697,6 +700,8 @@ jobs:
         run: dotnet build tests/Respire.IntegrationTests -c Release -f net11.0 $TEST_BUILD_ARGS
 
       - name: Run Integration Tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f net11.0 --no-build --
           --results-directory "$GITHUB_WORKSPACE/TestResults/integration"
@@ -739,6 +744,9 @@ jobs:
     needs: impact
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-components')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 30
     env:
       PROJECTS: ${{ needs.impact.outputs.projects }}
@@ -768,6 +776,8 @@ jobs:
       # The suites are independent processes with their own containers, so they run concurrently.
       # Each one's output is printed as a group once all of them finish.
       - name: Run component tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           selected=$(jq -er 'join(" ")' <<< "$PROJECTS")
           source .github/ci/parallel-suites.sh
@@ -838,6 +848,9 @@ jobs:
     needs: impact
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'net11-analyzers')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 20
 
     steps:
@@ -853,6 +866,8 @@ jobs:
         run: dotnet build tests/Respire.Analyzers.Tests -c Release -f net11.0 $TEST_BUILD_ARGS
 
       - name: Run Analyzer Tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
           dotnet run --project tests/Respire.Analyzers.Tests -c Release -f net11.0 --no-build --
           --results-directory "$GITHUB_WORKSPACE/TestResults/analyzers"
@@ -937,6 +952,9 @@ jobs:
     needs: impact
     if: (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && contains(fromJSON(needs.impact.outputs.jobs), 'integration-tests-resp2')
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 30
     env:
       RESPIRE_TEST_PROTOCOL: '2'
@@ -962,6 +980,8 @@ jobs:
       # Classes tagged ProtocolIndependent pin their protocol or never read RESPIRE_TEST_PROTOCOL,
       # so the RESP3 job already covers them.
       - name: Run Integration Tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f net11.0 --no-build --
           --treenode-filter '/*/*/*/*[Category!=ProtocolIndependent]'
