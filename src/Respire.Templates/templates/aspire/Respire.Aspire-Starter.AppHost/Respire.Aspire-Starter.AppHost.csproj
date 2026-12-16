@@ -9,9 +9,9 @@
     <AspireUseCliBundle>true</AspireUseCliBundle>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.1" />
-    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.1" />
-    <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.1" />
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.2" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.2" />
+    <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.2" />
     <!-- Aspire's StreamJsonRpc dependency uses pre-v4 MessagePack formatter APIs.
          Verify-Templates.ps1 builds and runs the generated AppHost to check compatibility. -->
     <PackageReference Include="MessagePack" Version="3.1.12" />
