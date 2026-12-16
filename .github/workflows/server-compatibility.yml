@@ -20,6 +20,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.label.name == 'run-server-compatibility'
     name: ${{ matrix.server }} (net11.0)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write # TUnit publishes its HTML report to the pull request
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -54,6 +57,8 @@ jobs:
         run: dotnet build tests/Respire.IntegrationTests -c Release -f net11.0
       - name: Run compatibility tests
         shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           mkdir -p TestResults/compatibility
@@ -62,27 +67,32 @@ jobs:
             --minimum-expected-tests ${{ matrix.minimum-tests }} \
             --results-directory "$GITHUB_WORKSPACE/TestResults/compatibility" \
             --report-trx --report-trx-filename "${RESPIRE_COMPATIBILITY_SERVER}.trx" \
+            --report-html-filename "TestResults/compatibility/${RESPIRE_COMPATIBILITY_SERVER}-report.html" \
             --hangdump --hangdump-timeout 5m \
             2>&1 | tee "TestResults/compatibility/${RESPIRE_COMPATIBILITY_SERVER}.log"
       - name: Run full integration suite with Valkey 9.2
         if: matrix.server == 'valkey92'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESPIRE_TEST_REDIS_IMAGE: valkey/valkey:9.2.0-rc1-alpine
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f net11.0 --no-build --
           --minimum-expected-tests 100
           --results-directory "$GITHUB_WORKSPACE/TestResults/compatibility"
           --report-trx --report-trx-filename valkey92-full.trx
+          --report-html-filename TestResults/compatibility/valkey92-full-report.html
           --hangdump --hangdump-timeout 5m
       - name: Run full integration suite with Garnet
         if: matrix.server == 'garnet'
         env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RESPIRE_TEST_REDIS_IMAGE: ghcr.io/microsoft/garnet:2.2.12
         run: >-
           dotnet run --project tests/Respire.IntegrationTests -c Release -f net11.0 --no-build --
           --minimum-expected-tests 100
           --results-directory "$GITHUB_WORKSPACE/TestResults/compatibility"
           --report-trx --report-trx-filename garnet-full.trx
+          --report-html-filename TestResults/compatibility/garnet-full-report.html
           --hangdump --hangdump-timeout 5m
       - name: Upload compatibility evidence
         if: always()
