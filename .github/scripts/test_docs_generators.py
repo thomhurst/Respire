@@ -98,9 +98,42 @@ class BenchmarkDocsTests(unittest.TestCase):
                 [report], root, "abc", "now", "https://example.test/run"
             )
 
-        self.assertIn("has no built-in server-assisted client cache", document)
+        self.assertIn("with its client cache off", document)
         self.assertIn('respireLabel="Respire cache hit"', document)
         self.assertIn('"respireServer":145000.0', document)
+
+    def test_cache_hit_comparison_chart_groups_by_missing_parameter(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            report = (
+                root
+                / "comparison-benchmarks-net11.0"
+                / "results"
+                / "Respire.ComparisonBenchmarks.ClientCacheComparisonBenchmarks-report-github.md"
+            )
+            report.parent.mkdir(parents=True)
+            report.write_text(
+                "| Method | Missing | Mean | Ratio |\n"
+                "|---|---|---:|---:|\n"
+                "| StackExchange_Get_ClientCacheHit | False | 300 ns | 1.00 |\n"
+                "| Respire_Get_ClientCacheHit | False | 100 ns | 0.33 |\n"
+                "| | | | |\n"
+                "| StackExchange_Get_ClientCacheHit | True | 250 ns | 1.00 |\n"
+                "| Respire_Get_ClientCacheHit | True | 90 ns | 0.36 |",
+                encoding="utf-8",
+            )
+
+            document = benchmark_docs.build_document(
+                [report], root, "abc", "now", "https://example.test/run"
+            )
+
+        self.assertIn("Client-cache hit time, both clients — net11.0", document)
+        self.assertIn('otherLabel="StackExchange.Redis cache hit"', document)
+        self.assertIn(
+            'data={[{"label":"GET hit","other":300.0,"respire":100.0},'
+            '{"label":"GET missing hit","other":250.0,"respire":90.0}]}',
+            document,
+        )
 
     def test_multiple_runs_publish_median_ratio(self) -> None:
         run_means = {1: ("100 μs", "110 μs"), 2: ("100 μs", "95 μs"), 3: ("100 μs", "101 μs")}

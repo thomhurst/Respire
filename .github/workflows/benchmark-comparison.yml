@@ -6,13 +6,13 @@ on:
   workflow_dispatch:
     inputs:
       stackexchange-version:
-        description: 'Pinned comparison dependency (repository uses the normal weekly baseline)'
+        description: 'StackExchange.Redis version (default is the suite pin, 4.0.0-rc1; repository is the libraries'' stable 3.x dependency)'
         required: false
-        default: repository
+        default: default
         type: choice
         options:
+          - default
           - repository
-          - '4.0.196-alpha'
       filter:
         description: 'BenchmarkDotNet filter (e.g. *Get* to run only GET benchmarks)'
         required: false
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubicloud-standard-8
     timeout-minutes: 60
     env:
-      STACKEXCHANGE_REDIS_BENCHMARK_VERSION: ${{ inputs.stackexchange-version || 'repository' }}
+      STACKEXCHANGE_REDIS_BENCHMARK_VERSION: ${{ inputs.stackexchange-version || 'default' }}
       REDIS_IMAGE: mirror.gcr.io/library/redis:8.12@sha256:e490f9a6ba3361161b216cfd6f2fc4126c6e41d63b4c3611fb36dd3f14757030
 
     strategy:
@@ -137,10 +137,13 @@ jobs:
           artifacts=benchmarks/Respire.ComparisonBenchmarks/BenchmarkDotNet.Artifacts
           mkdir -p "$artifacts"
           cp benchmarks/Respire.ComparisonBenchmarks/obj/project.assets.json "$artifacts/project.assets.json"
+          resolved=$(python3 -c 'import json; a=json.load(open("benchmarks/Respire.ComparisonBenchmarks/obj/project.assets.json")); print(next(k.split("/", 1)[1] for k in a["libraries"] if k.startswith("StackExchange.Redis/")))')
+          echo "STACKEXCHANGE_REDIS_RESOLVED_VERSION=$resolved" >> "$GITHUB_ENV"
           {
             echo "Commit: $GITHUB_SHA"
             echo "Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             echo "Requested StackExchange.Redis: $STACKEXCHANGE_REDIS_BENCHMARK_VERSION"
+            echo "Resolved StackExchange.Redis: $resolved"
             echo "Runner: ubicloud-standard-8 (${RUNNER_NAME:-unknown})"
             echo "Runner OS: $(. /etc/os-release 2>/dev/null && printf '%s' "${PRETTY_NAME:-unknown}" || printf '%s' "${ImageOS:-unknown} ${ImageVersion:-}")"
             echo "Server CPUs: ${SERVER_CPUS:-unpinned}"
@@ -183,7 +186,7 @@ jobs:
       - name: Publish results to job summary
         if: always()
         run: |
-          echo "## Respire vs StackExchange.Redis $STACKEXCHANGE_REDIS_BENCHMARK_VERSION (${{ matrix.framework }}, run ${{ matrix.round }})" >> $GITHUB_STEP_SUMMARY
+          echo "## Respire vs StackExchange.Redis ${STACKEXCHANGE_REDIS_RESOLVED_VERSION:-$STACKEXCHANGE_REDIS_BENCHMARK_VERSION} (${{ matrix.framework }}, run ${{ matrix.round }})" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "Baseline is StackExchange.Redis — a Ratio below 1.00 means Respire is faster." >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
@@ -207,7 +210,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: comparison-benchmarks-${{ matrix.framework }}-round-${{ matrix.round }}${{ inputs.stackexchange-version && inputs.stackexchange-version != 'repository' && format('-seredis-{0}', inputs.stackexchange-version) || '' }}
+          name: comparison-benchmarks-${{ matrix.framework }}-round-${{ matrix.round }}${{ inputs.stackexchange-version && inputs.stackexchange-version != 'default' && format('-seredis-{0}', inputs.stackexchange-version) || '' }}
           path: benchmarks/Respire.ComparisonBenchmarks/BenchmarkDotNet.Artifacts/
           retention-days: 90
 
@@ -219,14 +222,14 @@ jobs:
     name: Publish benchmark documentation
     needs: comparison-benchmarks
     # Docs are refreshed only from full, higher-iteration runs: the weekly scheduled run,
-    # or a manual dispatch using the repository baseline, default filter and a
+    # or a manual dispatch using the default StackExchange.Redis version, default filter and a
     # measurement job longer than short. Version-specific runs are reviewed separately.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' &&
         github.event.inputs.filter == '*' &&
-        (inputs.stackexchange-version == 'repository' || inputs.stackexchange-version == '') &&
+        (inputs.stackexchange-version == 'default' || inputs.stackexchange-version == '') &&
         github.event.inputs.job != 'dry' &&
         github.event.inputs.job != 'short'))
     runs-on: ubuntu-latest

@@ -43,10 +43,12 @@ public class ClientCacheComparisonBenchmarks
         }
 
         // Both caches use bounded storage, RESP3 broadcast tracking and a long local
-        // lifetime so this measures steady hits rather than periodic expiration.
+        // lifetime so this measures steady hits rather than periodic expiration. Since
+        // 4.0.0-rc1, prefixes alone select per-client tracking, so name the mode.
         var options = _server.CreateStackExchangeOptions();
         options.ClientCache = new CacheOptions
         {
+            TrackingMode = CacheTrackingMode.Broadcast,
             Prefixes = [_prefix],
             MaxBytes = 64L * 1024 * 1024,
             MaxEntries = 10_000,

@@ -1,8 +1,15 @@
 <Project>
   <Import Project="../../Directory.Packages.props" />
-  <!-- Environment variables survive BenchmarkDotNet's generated-project builds. Keep
-       this override local to the comparison suite, including those child projects. -->
-  <ItemGroup Condition="'$(STACKEXCHANGE_REDIS_BENCHMARK_VERSION)' != '' And '$(STACKEXCHANGE_REDIS_BENCHMARK_VERSION)' != 'repository'">
-    <PackageVersion Update="StackExchange.Redis" Version="$(STACKEXCHANGE_REDIS_BENCHMARK_VERSION)" />
+  <!-- The comparison suite measures StackExchange.Redis 4.0 by default, while the libraries keep
+       the stable central version. STACKEXCHANGE_REDIS_BENCHMARK_VERSION selects another version,
+       or 'repository' for the central one. Environment variables survive BenchmarkDotNet's
+       generated-project builds, so keep this override local to the comparison suite, including
+       those child projects. -->
+  <PropertyGroup>
+    <StackExchangeRedisBenchmarkVersion>$(STACKEXCHANGE_REDIS_BENCHMARK_VERSION)</StackExchangeRedisBenchmarkVersion>
+    <StackExchangeRedisBenchmarkVersion Condition="'$(StackExchangeRedisBenchmarkVersion)' == '' Or '$(StackExchangeRedisBenchmarkVersion)' == 'default'">4.0.0-rc1</StackExchangeRedisBenchmarkVersion>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StackExchangeRedisBenchmarkVersion)' != 'repository'">
+    <PackageVersion Update="StackExchange.Redis" Version="$(StackExchangeRedisBenchmarkVersion)" />
   </ItemGroup>
 </Project>

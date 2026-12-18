@@ -464,8 +464,8 @@ where the application owns the factory; do not point those integrations at its h
 
 ## Why this is different
 
-StackExchange.Redis 3.x has no built-in server-assisted local cache (its 4.0 previews add an
-opt-in one). Its
+StackExchange.Redis 3.x has no built-in server-assisted local cache (4.0, from its 4.0.0-rc1
+release candidate, adds an opt-in one). Its 3.x
 [keyspace-notification documentation](https://stackexchange.github.io/StackExchange.Redis/KeyspaceNotifications.html)
 presents notifications as a building block for your own invalidation strategy, which leaves you to
 handle server configuration, storage, subscriptions, node coverage, bounds, command eligibility,

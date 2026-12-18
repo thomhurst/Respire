@@ -3,24 +3,28 @@
 The `benchmark-comparison.yml` workflow runs on `ubicloud-standard-8` (8 vCPUs /
 4 physical AMD EPYC cores) with .NET 11 and a pinned Redis 8.12 container on
 `127.0.0.1:6379` (`--network host`, persistence disabled, pinned to a dedicated
-physical core while the client runs on the remaining cores). The weekly run uses
-the repository's StackExchange.Redis version and BenchmarkDotNet's `default` job.
-Manual runs can select pinned `3.4.5` or `4.0.127-alpha` baselines:
+physical core while the client runs on the remaining cores). The suite measures
+StackExchange.Redis 4.0.0-rc1 by default, pinned in this directory's
+`Directory.Packages.props`; the libraries keep the stable 3.x version from the
+repository's central `Directory.Packages.props`. The weekly run uses the suite's
+version and BenchmarkDotNet's `default` job. Manual runs can select the
+repository's 3.x version instead:
 
 ```sh
-gh workflow run benchmark-comparison.yml -f stackexchange-version=3.4.5 -f job=default -f filter='*'
-gh workflow run benchmark-comparison.yml -f stackexchange-version=4.0.127-alpha -f job=default -f filter='*'
+gh workflow run benchmark-comparison.yml -f job=default -f filter='*'
+gh workflow run benchmark-comparison.yml -f stackexchange-version=repository -f job=default -f filter='*'
 ```
 
 Use `--ref <branch>` to measure benchmark changes before merging. Start runs and
 return to their artifacts later; the issue/PR loop must not wait for them.
 Use `job=dry` with a focused filter to validate setup without producing meaningful
-measurements. Custom-version and dry runs never overwrite the weekly docs page.
+measurements. Runs on the `repository` version and dry runs never overwrite the
+weekly docs page.
 
 Each artifact includes BenchmarkDotNet reports, `project.assets.json` with resolved
-dependency versions, and `rig.txt` with the commit, run URL, runner image, CPU, OS,
-.NET SDK/runtime and Redis image identity. Custom-version artifact names include
-the selected version. Compare Respire with StackExchange.Redis measured in the
+dependency versions, and `rig.txt` with the commit, run URL, resolved
+StackExchange.Redis version, runner image, CPU, OS, .NET SDK/runtime and Redis image
+identity. Artifact names for the `repository` version end in `-seredis-repository`. Compare Respire with StackExchange.Redis measured in the
 same job; separate hosted runners need not have identical hardware.
 
 Runs default to a single dedicated runner (`runs`, default `1`) to keep paid
@@ -46,10 +50,11 @@ it across 100 operations.
 | --- | --- |
 | `CommonOperationsBenchmarks` | Single operations, 1/10 KB writes, 100 sequential operations, 50 concurrent GETs, 200 auto-pipelined GETs (individually issued, overlapping calls) and 200 GETs in an explicit batch (`IDatabase.CreateBatch()` and `RespireClient.CreateBatch()`). StackExchange uses the established `IDatabase` Task API as the baseline; on 4.0, `GET` and `GET x100 sequential` also measure its `Strings.GetAsync` ValueTask API. |
 | `PubSubComparisonBenchmarks` | One publish through consumption of its message by one subscriber, including UTF-8 string decoding; both clients use separate command/subscription connections. |
-| `ClientSideCachingBenchmarks` | Respire local hits and both clients' uncached server reads. StackExchange caching is deliberately disabled here, including on 4.0. |
-| `ClientCacheComparisonBenchmarks` | 4.0 only: both clients' local GET hits, for existing and missing keys. StackExchange uses `Strings.GetAsync` (ValueTask); both return strings. |
+| `ClientSideCachingBenchmarks` | Respire local hits and both clients' uncached server reads. StackExchange caching is deliberately disabled here. |
+| `ClientCacheComparisonBenchmarks` | 4.0 only (not built for 3.x): both clients' local GET hits, for existing and missing keys. StackExchange uses `Strings.GetAsync` (ValueTask); both return strings. |
 
-The 4.0 cache comparison uses RESP3 broadcast tracking, isolated prefixes, 64 MiB /
+The 4.0 cache comparison uses RESP3 broadcast tracking (named explicitly on
+StackExchange.Redis, whose prefixes otherwise select per-client tracking), isolated prefixes, 64 MiB /
 10,000-entry bounds and one-day local lifetimes so expiry does not interrupt steady
 hits. Setup warms the default admission policy and checks Redis GET counters with
 an uncached positive control on a short-lived connection from the same library, then verifies that repeated reads on both clients
@@ -57,13 +62,13 @@ produce the expected value without reaching Redis. Use an isolated Redis instanc
 other GET traffic makes that check fail. These cases measure hot hits, not cache
 admission, invalidation or expiration cost.
 
-For local validation, set `STACKEXCHANGE_REDIS_BENCHMARK_VERSION` before **both**
+To measure another version locally, set `STACKEXCHANGE_REDIS_BENCHMARK_VERSION` to a
+package version, or to `repository` for the central 3.x dependency, before **both**
 building and running. It is inherited by BenchmarkDotNet's generated builds. The
 override lives in this benchmark directory and does not upgrade library packages.
-Omit the variable (or set `repository`) to use the normal central dependency.
+Omit the variable (or set `default`) to use the suite's 4.0.0-rc1 pin.
 
 ```sh
-export STACKEXCHANGE_REDIS_BENCHMARK_VERSION=4.0.127-alpha
 dotnet build benchmarks/Respire.ComparisonBenchmarks -c Release -f net11.0
 dotnet run --project benchmarks/Respire.ComparisonBenchmarks -c Release -f net11.0 --no-build -- \
   --filter '*ClientCacheComparisonBenchmarks.*' '*PubSubComparisonBenchmarks.*' --job Dry
