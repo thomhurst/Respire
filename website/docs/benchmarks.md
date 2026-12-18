@@ -8,14 +8,14 @@ import ComparisonBarChart from '@site/src/components/ComparisonBarChart';
 # Benchmarks
 
 :::info Automated results
-Generated 2026-12-13 17:16 UTC from commit `9039d6195810`. These results are refreshed weekly.
+Generated 2026-12-18 23:57 UTC from commit `6ad361c887e3`. These results are refreshed weekly.
 :::
 
 StackExchange.Redis is the baseline. A ratio below `1.00` means Respire completed the operation faster.
 
 ## Visual comparison
 
-StackExchange.Redis has no built-in server-assisted client cache, so its values are ordinary server reads. Respire server reads are included for a like-for-like uncached comparison.
+StackExchange.Redis values here are ordinary server reads, with its client cache off. Respire server reads are included for a like-for-like uncached comparison.
 
 <ComparisonBarChart
   title="Client-cache hit time — net11.0"
@@ -24,7 +24,7 @@ StackExchange.Redis has no built-in server-assisted client cache, so its values 
   respireLabel="Respire cache hit"
   scale="group"
   showRatio
-  data={[{"label":"EXISTS hot","other":20035.45,"respire":211.91,"respireServer":17677.39},{"label":"GET hot","other":20391.17,"respire":99.36,"respireServer":18290.34},{"label":"GET missing hot","other":20180.47,"respire":101.66,"respireServer":18120.23},{"label":"HGET hot","other":21468.77,"respire":259.57,"respireServer":18270.66}]}
+  data={[{"label":"EXISTS hot","other":19746.4,"respire":215.7,"respireServer":17917.5},{"label":"GET hot","other":20054.3,"respire":102.9,"respireServer":17778.2},{"label":"GET missing hot","other":19795.7,"respire":105.3,"respireServer":17781.4},{"label":"HGET hot","other":20728.4,"respire":274.7,"respireServer":18413.9}]}
 />
 
 <ComparisonBarChart
@@ -33,10 +33,31 @@ StackExchange.Redis has no built-in server-assisted client cache, so its values 
   format="duration-ns"
   scale="group"
   showRatio
-  data={[{"label":"GET","other":20506.7,"respire":17560.7},{"label":"GET x200 auto-pipelined","other":759.2,"respire":630.7},{"label":"GET x200 batch","other":835.8,"respire":711.7},{"label":"GET x50 concurrent","other":1255.7,"respire":1190.9},{"label":"HGET","other":20583.9,"respire":17187.1},{"label":"HSET","other":20794.6,"respire":17754.7},{"label":"LPUSH+LPOP","other":41607.3,"respire":38312.2},{"label":"SET 1KB","other":22208.3,"respire":18993.1}]}
+  data={[{"label":"GET","other":20413.3,"respire":18660.7},{"label":"GET x200 auto-pipelined","other":982.6,"respire":704.9},{"label":"GET x200 batch","other":1117.7,"respire":889.6},{"label":"GET x50 concurrent","other":1676.7,"respire":1280.3},{"label":"HGET","other":21042.4,"respire":18086.2},{"label":"HSET","other":20790.4,"respire":18699.8},{"label":"LPUSH+LPOP","other":42688.5,"respire":37862.2},{"label":"SET 1KB","other":21079.5,"respire":18529.1}]}
 />
 
 ## net11.0
+
+### ClientCacheComparisonBenchmarks
+
+```
+
+BenchmarkDotNet v0.16.0-preview.2, Linux Ubuntu 24.04.5 LTS (Noble Numbat)
+AMD Ryzen 9 7950X3D 4.19GHz, 1 CPU, 8 logical and 4 physical cores
+Memory: 31.34 GB Total, 27.3 GB Available
+.NET SDK 11.0.101
+  [Host]     : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
+  DefaultJob : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
+
+
+```
+| Method                           | Missing | Mean      | Error    | StdDev   | Ratio | MannWhitney(5%) | Gen0   | Allocated | Alloc Ratio |
+|--------------------------------- |-------- |----------:|---------:|---------:|------:|---------------- |-------:|----------:|------------:|
+| **StackExchange_Get_ClientCacheHit** | **False**   | **152.67 ns** | **0.322 ns** | **0.302 ns** |  **1.00** | **Baseline**        | **0.0021** |     **112 B** |        **1.00** |
+| Respire_Get_ClientCacheHit       | False   |  96.83 ns | 0.286 ns | 0.254 ns |  0.63 | Faster          |      - |         - |        0.00 |
+|                                  |         |           |          |          |       |                 |        |           |             |
+| **StackExchange_Get_ClientCacheHit** | **True**    | **114.83 ns** | **0.132 ns** | **0.117 ns** |  **1.00** | **Baseline**        |      **-** |         **-** |          **NA** |
+| Respire_Get_ClientCacheHit       | True    |  95.47 ns | 0.043 ns | 0.040 ns |  0.83 | Faster          |      - |         - |          NA |
 
 ### ClientSideCachingBenchmarks
 
@@ -44,30 +65,30 @@ StackExchange.Redis has no built-in server-assisted client cache, so its values 
 
 BenchmarkDotNet v0.16.0-preview.2, Linux Ubuntu 24.04.5 LTS (Noble Numbat)
 AMD Ryzen 9 7950X3D 4.19GHz, 1 CPU, 8 logical and 4 physical cores
-Memory: 31.34 GB Total, 27.42 GB Available
+Memory: 31.34 GB Total, 27.3 GB Available
 .NET SDK 11.0.101
   [Host]     : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
   DefaultJob : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
 
 
 ```
-| Method                              | Categories      | Mean         | Error      | StdDev     | Op/s         | Ratio | MannWhitney(5%) | RatioSD | Allocated | Alloc Ratio |
-|------------------------------------ |---------------- |-------------:|-----------:|-----------:|-------------:|------:|---------------- |--------:|----------:|------------:|
-| StackExchange_Exists_ServerRead     | EXISTS hot      | 20,035.45 ns | 396.557 ns | 472.073 ns |     49,911.5 |  1.00 | Baseline        |    0.00 |     232 B |        1.00 |
-| Respire_Exists_ServerRead           | EXISTS hot      | 17,677.39 ns | 338.030 ns | 402.400 ns |     56,569.5 |  0.88 | Faster          |    0.03 |         - |        0.00 |
-| Respire_Exists_ClientCacheHit       | EXISTS hot      |    211.91 ns |   1.683 ns |   1.574 ns |  4,719,069.4 |  0.01 | Faster          |    0.00 |         - |        0.00 |
-|                                     |                 |              |            |            |              |       |                 |         |           |             |
-| StackExchange_Get_ServerRead        | GET hot         | 20,391.17 ns | 118.237 ns | 110.599 ns |     49,040.8 | 1.000 | Baseline        |    0.00 |     472 B |        1.00 |
-| Respire_Get_ServerRead              | GET hot         | 18,290.34 ns | 244.146 ns | 228.374 ns |     54,673.7 | 0.897 | Faster          |    0.01 |     192 B |        0.41 |
-| Respire_Get_ClientCacheHit          | GET hot         |     99.36 ns |   0.638 ns |   0.597 ns | 10,064,212.4 | 0.005 | Faster          |    0.00 |         - |        0.00 |
-|                                     |                 |              |            |            |              |       |                 |         |           |             |
-| StackExchange_GetMissing_ServerRead | GET missing hot | 20,180.47 ns | 394.959 ns | 670.670 ns |     49,552.9 | 1.000 | Baseline        |    0.00 |     360 B |        1.00 |
-| Respire_GetMissing_ServerRead       | GET missing hot | 18,120.23 ns | 362.327 ns | 444.970 ns |     55,186.9 | 0.899 | Faster          |    0.04 |     128 B |        0.36 |
-| Respire_GetMissing_ClientCacheHit   | GET missing hot |    101.66 ns |   0.395 ns |   0.309 ns |  9,837,093.9 | 0.005 | Faster          |    0.00 |         - |        0.00 |
-|                                     |                 |              |            |            |              |       |                 |         |           |             |
-| StackExchange_HGet_ServerRead       | HGET hot        | 21,468.77 ns | 329.305 ns | 308.032 ns |     46,579.3 |  1.00 | Baseline        |    0.00 |     488 B |        1.00 |
-| Respire_HGet_ServerRead             | HGET hot        | 18,270.66 ns | 342.043 ns | 351.253 ns |     54,732.6 |  0.85 | Faster          |    0.02 |     192 B |        0.39 |
-| Respire_HGet_ClientCacheHit         | HGET hot        |    259.57 ns |   4.059 ns |   3.797 ns |  3,852,589.0 |  0.01 | Faster          |    0.00 |         - |        0.00 |
+| Method                              | Categories      | Mean        | Error     | StdDev    | Op/s        | Ratio | MannWhitney(5%) | RatioSD | Allocated | Alloc Ratio |
+|------------------------------------ |---------------- |------------:|----------:|----------:|------------:|------:|---------------- |--------:|----------:|------------:|
+| StackExchange_Exists_ServerRead     | EXISTS hot      | 19,746.4 ns | 374.92 ns | 350.70 ns |    50,642.1 |  1.00 | Baseline        |    0.00 |     112 B |        1.00 |
+| Respire_Exists_ServerRead           | EXISTS hot      | 17,917.5 ns | 347.48 ns | 400.15 ns |    55,811.4 |  0.91 | Faster          |    0.03 |         - |        0.00 |
+| Respire_Exists_ClientCacheHit       | EXISTS hot      |    215.7 ns |   0.10 ns |   0.09 ns | 4,636,346.0 |  0.01 | Faster          |    0.00 |         - |        0.00 |
+|                                     |                 |             |           |           |             |       |                 |         |           |             |
+| StackExchange_Get_ServerRead        | GET hot         | 20,054.3 ns | 323.91 ns | 302.99 ns |    49,864.6 | 1.000 | Baseline        |    0.00 |     344 B |        1.00 |
+| Respire_Get_ServerRead              | GET hot         | 17,778.2 ns | 336.39 ns | 387.39 ns |    56,248.7 | 0.887 | Faster          |    0.02 |     192 B |        0.56 |
+| Respire_Get_ClientCacheHit          | GET hot         |    102.9 ns |   0.05 ns |   0.04 ns | 9,720,007.5 | 0.005 | Faster          |    0.00 |         - |        0.00 |
+|                                     |                 |             |           |           |             |       |                 |         |           |             |
+| StackExchange_GetMissing_ServerRead | GET missing hot | 19,795.7 ns | 393.27 ns | 497.36 ns |    50,516.0 | 1.000 | Baseline        |    0.00 |     232 B |        1.00 |
+| Respire_GetMissing_ServerRead       | GET missing hot | 17,781.4 ns | 271.48 ns | 253.94 ns |    56,238.6 | 0.899 | Faster          |    0.03 |     128 B |        0.55 |
+| Respire_GetMissing_ClientCacheHit   | GET missing hot |    105.3 ns |   0.56 ns |   0.52 ns | 9,493,688.7 | 0.005 | Faster          |    0.00 |         - |        0.00 |
+|                                     |                 |             |           |           |             |       |                 |         |           |             |
+| StackExchange_HGet_ServerRead       | HGET hot        | 20,728.4 ns | 296.68 ns | 277.51 ns |    48,243.1 |  1.00 | Baseline        |    0.00 |     344 B |        1.00 |
+| Respire_HGet_ServerRead             | HGET hot        | 18,413.9 ns | 359.44 ns | 369.12 ns |    54,306.8 |  0.89 | Faster          |    0.02 |     192 B |        0.56 |
+| Respire_HGet_ClientCacheHit         | HGET hot        |    274.7 ns |   1.42 ns |   1.33 ns | 3,640,881.8 |  0.01 | Faster          |    0.00 |         - |        0.00 |
 
 ### CommonOperationsBenchmarks
 
@@ -75,74 +96,76 @@ Memory: 31.34 GB Total, 27.42 GB Available
 
 BenchmarkDotNet v0.16.0-preview.2, Linux Ubuntu 24.04.5 LTS (Noble Numbat)
 AMD Ryzen 9 7950X3D 4.19GHz, 1 CPU, 8 logical and 4 physical cores
-Memory: 31.34 GB Total, 27.42 GB Available
+Memory: 31.34 GB Total, 27.3 GB Available
 .NET SDK 11.0.101
   [Host]     : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
   DefaultJob : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
 
 
 ```
-| Method                         | Categories              | Mean        | Error     | StdDev      | Median      | Ratio | MannWhitney(5%) | RatioSD | Gen0   | Gen1   | Allocated | Alloc Ratio |
-|------------------------------- |------------------------ |------------:|----------:|------------:|------------:|------:|---------------- |--------:|-------:|-------:|----------:|------------:|
-| StackExchange_Exists           | EXISTS                  | 20,122.4 ns | 389.12 ns |   416.35 ns | 20,288.7 ns |  1.00 | Baseline        |    0.00 |      - |      - |     232 B |        1.00 |
-| Respire_Exists                 | EXISTS                  | 18,088.2 ns | 346.73 ns |   588.77 ns | 18,189.2 ns |  0.90 | Faster          |    0.03 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Get              | GET                     | 20,506.7 ns | 393.99 ns |   469.02 ns | 20,683.6 ns |  1.00 | Baseline        |    0.00 |      - |      - |     448 B |        1.00 |
-| Respire_Get                    | GET                     | 17,560.7 ns | 343.27 ns |   446.35 ns | 17,516.4 ns |  0.86 | Faster          |    0.03 |      - |      - |     176 B |        0.39 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_GetLong          | GET long                | 19,647.3 ns | 354.38 ns |   331.49 ns | 19,712.5 ns |  1.00 | Baseline        |    0.00 |      - |      - |     360 B |        1.00 |
-| Respire_GetLong                | GET long                | 17,715.2 ns | 309.79 ns |   289.77 ns | 17,803.0 ns |  0.90 | Faster          |    0.02 |      - |      - |     128 B |        0.36 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Get_SteadyState  | GET x100 sequential     | 19,631.6 ns | 133.11 ns |   124.51 ns | 19,637.1 ns |  1.00 | Baseline        |    0.00 |      - |      - |     337 B |        1.00 |
-| Respire_Get_SteadyState        | GET x100 sequential     | 17,388.4 ns | 206.22 ns |   192.89 ns | 17,455.1 ns |  0.89 | Faster          |    0.01 |      - |      - |      49 B |        0.15 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Get_Pipelined    | GET x200 auto-pipelined |    759.2 ns |   3.99 ns |     3.74 ns |    758.6 ns |  1.00 | Baseline        |    0.00 | 0.0195 | 0.0024 |     337 B |        1.00 |
-| Respire_Get_Pipelined          | GET x200 auto-pipelined |    630.7 ns |   5.84 ns |     5.18 ns |    631.6 ns |  0.83 | Faster          |    0.01 | 0.0024 |      - |      49 B |        0.15 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Get_Batch        | GET x200 batch          |    835.8 ns |  13.00 ns |    12.16 ns |    838.2 ns |  1.00 | Baseline        |    0.00 | 0.0220 | 0.0024 |     380 B |        1.00 |
-| Respire_Get_Batch              | GET x200 batch          |    711.7 ns |  13.88 ns |    17.55 ns |    713.0 ns |  0.85 | Faster          |    0.02 | 0.0195 | 0.0049 |     337 B |        0.89 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Get_Concurrent   | GET x50 concurrent      |  1,255.7 ns |  19.93 ns |    18.64 ns |  1,264.7 ns |  1.00 | Baseline        |    0.00 | 0.0195 |      - |     338 B |        1.00 |
-| Respire_Get_Concurrent         | GET x50 concurrent      |  1,190.9 ns |  24.78 ns |    21.97 ns |  1,195.8 ns |  0.95 | Same            |    0.02 | 0.0024 |      - |      50 B |        0.15 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_HGet             | HGET                    | 20,583.9 ns | 411.20 ns |   548.93 ns | 20,749.1 ns |  1.00 | Baseline        |    0.00 |      - |      - |     464 B |        1.00 |
-| Respire_HGet                   | HGET                    | 17,187.1 ns | 334.41 ns |   398.09 ns | 17,241.4 ns |  0.84 | Faster          |    0.03 |      - |      - |     176 B |        0.38 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_HSet             | HSET                    | 20,794.6 ns | 213.06 ns |   199.30 ns | 20,844.6 ns |  1.00 | Baseline        |    0.00 |      - |      - |     264 B |        1.00 |
-| Respire_HSet                   | HSET                    | 17,754.7 ns | 343.46 ns |   337.32 ns | 17,783.9 ns |  0.85 | Faster          |    0.02 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Incr             | INCR                    | 19,497.6 ns | 354.88 ns |   331.96 ns | 19,615.7 ns |  1.00 | Baseline        |    0.00 |      - |      - |     232 B |        1.00 |
-| Respire_Incr                   | INCR                    | 18,032.8 ns | 357.34 ns |   616.40 ns | 18,089.8 ns |  0.93 | Same            |    0.03 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_LPushLPop        | LPUSH+LPOP              | 41,607.3 ns | 826.82 ns | 1,426.22 ns | 42,096.2 ns |  1.00 | Baseline        |    0.00 |      - |      - |     696 B |        1.00 |
-| Respire_LPushLPop              | LPUSH+LPOP              | 38,312.2 ns | 700.37 ns | 1,244.90 ns | 38,703.1 ns |  0.92 | Faster          |    0.04 |      - |      - |     192 B |        0.28 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Ping             | PING                    | 20,364.0 ns | 360.24 ns |   336.97 ns | 20,227.9 ns |  1.00 | Baseline        |    0.00 |      - |      - |     240 B |        1.00 |
-| Respire_Ping                   | PING                    | 17,688.1 ns | 317.96 ns |   620.15 ns | 17,661.5 ns |  0.87 | Faster          |    0.03 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Ping_SteadyState | PING x100 sequential    | 19,421.0 ns | 383.05 ns |   680.88 ns | 19,731.9 ns |  1.00 | Baseline        |    0.00 |      - |      - |     241 B |       1.000 |
-| Respire_Ping_SteadyState       | PING x100 sequential    | 18,202.2 ns | 353.65 ns |   581.05 ns | 18,343.9 ns |  0.94 | Same            |    0.04 |      - |      - |       1 B |       0.004 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_SAdd             | SADD                    | 21,146.6 ns | 267.71 ns |   237.31 ns | 21,165.5 ns |  1.00 | Baseline        |    0.00 |      - |      - |     248 B |        1.00 |
-| Respire_SAdd                   | SADD                    | 18,414.5 ns | 347.92 ns |   627.37 ns | 18,421.3 ns |  0.87 | Faster          |    0.03 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Set_10KB         | SET 10KB                | 25,565.0 ns | 128.91 ns |   120.59 ns | 25,579.4 ns |  1.00 | Baseline        |    0.00 |      - |      - |     248 B |        1.00 |
-| Respire_Set_10KB               | SET 10KB                | 20,994.6 ns | 284.59 ns |   252.28 ns | 21,064.7 ns |  0.82 | Faster          |    0.01 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Set_Small        | SET 13B                 | 21,283.3 ns | 337.01 ns |   315.24 ns | 21,415.9 ns |  1.00 | Baseline        |    0.00 |      - |      - |     248 B |        1.00 |
-| Respire_Set_Small              | SET 13B                 | 18,327.6 ns | 215.52 ns |   201.60 ns | 18,376.8 ns |  0.86 | Faster          |    0.02 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Set_1KB          | SET 1KB                 | 22,208.3 ns | 155.46 ns |   137.81 ns | 22,234.4 ns |  1.00 | Baseline        |    0.00 |      - |      - |     248 B |        1.00 |
-| Respire_Set_1KB                | SET 1KB                 | 18,993.1 ns | 373.68 ns |   430.33 ns | 19,112.0 ns |  0.86 | Faster          |    0.02 |      - |      - |         - |        0.00 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_Set_SteadyState  | SET x100 sequential     | 20,993.2 ns | 400.35 ns |   374.49 ns | 21,066.9 ns |  1.00 | Baseline        |    0.00 |      - |      - |     249 B |       1.000 |
-| Respire_Set_SteadyState        | SET x100 sequential     | 18,190.0 ns | 320.06 ns |   299.38 ns | 18,321.9 ns |  0.87 | Faster          |    0.02 |      - |      - |       1 B |       0.004 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_SetDel           | SET+DEL                 | 43,047.6 ns | 185.69 ns |   164.60 ns | 43,021.4 ns |  1.00 | Baseline        |    0.00 |      - |      - |     584 B |        1.00 |
-| Respire_SetDel                 | SET+DEL                 | 37,749.5 ns | 743.56 ns | 1,432.59 ns | 37,877.9 ns |  0.88 | Faster          |    0.03 |      - |      - |     136 B |        0.23 |
-|                                |                         |             |           |             |             |       |                 |         |        |        |           |             |
-| StackExchange_SIsMember        | SISMEMBER               | 21,596.3 ns | 123.10 ns |    96.10 ns | 21,594.8 ns |  1.00 | Baseline        |    0.00 |      - |      - |     248 B |        1.00 |
-| Respire_SIsMember              | SISMEMBER               | 18,151.7 ns | 357.55 ns |   501.24 ns | 18,351.1 ns |  0.84 | Faster          |    0.02 |      - |      - |         - |        0.00 |
+| Method                                     | Categories              | Mean        | Error     | StdDev      | Ratio | MannWhitney(5%) | RatioSD | Gen0   | Gen1   | Allocated | Alloc Ratio |
+|------------------------------------------- |------------------------ |------------:|----------:|------------:|------:|---------------- |--------:|-------:|-------:|----------:|------------:|
+| StackExchange_Exists                       | EXISTS                  | 20,073.5 ns | 396.85 ns |   581.70 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_Exists                             | EXISTS                  | 18,450.1 ns | 360.80 ns |   456.30 ns |  0.92 | Same            |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Get                          | GET                     | 20,413.3 ns | 406.85 ns |   529.03 ns |  1.00 | Baseline        |    0.00 |      - |      - |     320 B |        1.00 |
+| Respire_Get                                | GET                     | 18,660.7 ns | 364.77 ns |   486.95 ns |  0.91 | Faster          |    0.03 |      - |      - |     176 B |        0.55 |
+| StackExchange_Get_ValueTaskApi             | GET                     | 20,593.7 ns | 407.52 ns |   381.20 ns |  1.01 | Same            |    0.03 |      - |      - |     264 B |        0.82 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_GetLong                      | GET long                | 20,349.4 ns | 358.28 ns |   335.14 ns |  1.00 | Baseline        |    0.00 |      - |      - |     232 B |        1.00 |
+| Respire_GetLong                            | GET long                | 17,665.2 ns | 272.36 ns |   254.76 ns |  0.87 | Faster          |    0.02 |      - |      - |     128 B |        0.55 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Get_SteadyState              | GET x100 sequential     | 20,124.7 ns | 386.06 ns |   444.59 ns |  1.00 | Baseline        |    0.00 |      - |      - |     209 B |        1.00 |
+| Respire_Get_SteadyState                    | GET x100 sequential     | 18,214.6 ns | 360.16 ns |   492.99 ns |  0.91 | Faster          |    0.03 |      - |      - |      49 B |        0.23 |
+| StackExchange_Get_SteadyState_ValueTaskApi | GET x100 sequential     | 20,618.1 ns | 294.15 ns |   275.14 ns |  1.03 | Same            |    0.03 |      - |      - |     129 B |        0.62 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Get_Pipelined                | GET x200 auto-pipelined |    982.6 ns |  10.76 ns |     8.98 ns |  1.00 | Baseline        |    0.00 | 0.0085 | 0.0037 |     465 B |        1.00 |
+| Respire_Get_Pipelined                      | GET x200 auto-pipelined |    704.9 ns |  11.94 ns |    11.17 ns |  0.72 | Faster          |    0.01 |      - |      - |      49 B |        0.11 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Get_Batch                    | GET x200 batch          |  1,117.7 ns |  22.21 ns |    28.88 ns |  1.00 | Baseline        |    0.00 | 0.0085 | 0.0037 |     466 B |        1.00 |
+| Respire_Get_Batch                          | GET x200 batch          |    889.6 ns |  23.53 ns |    69.38 ns |  0.80 | Faster          |    0.07 | 0.0061 | 0.0012 |     337 B |        0.72 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Get_Concurrent               | GET x50 concurrent      |  1,676.7 ns |  32.47 ns |    36.08 ns |  1.00 | Baseline        |    0.00 | 0.0049 |      - |     292 B |        1.00 |
+| Respire_Get_Concurrent                     | GET x50 concurrent      |  1,280.3 ns |   5.86 ns |     4.58 ns |  0.76 | Faster          |    0.02 |      - |      - |      50 B |        0.17 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_HGet                         | HGET                    | 21,042.4 ns | 418.10 ns |   464.71 ns |  1.00 | Baseline        |    0.00 |      - |      - |     320 B |        1.00 |
+| Respire_HGet                               | HGET                    | 18,086.2 ns | 330.57 ns |   309.21 ns |  0.86 | Faster          |    0.02 |      - |      - |     176 B |        0.55 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_HSet                         | HSET                    | 20,790.4 ns | 412.27 ns |   577.94 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_HSet                               | HSET                    | 18,699.8 ns | 256.23 ns |   239.68 ns |  0.90 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Incr                         | INCR                    | 20,434.1 ns | 316.98 ns |   296.50 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_Incr                               | INCR                    | 18,763.0 ns | 361.82 ns |   530.36 ns |  0.92 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_LPushLPop                    | LPUSH+LPOP              | 42,688.5 ns | 479.00 ns |   448.06 ns |  1.00 | Baseline        |    0.00 |      - |      - |     443 B |        1.00 |
+| Respire_LPushLPop                          | LPUSH+LPOP              | 37,862.2 ns | 734.80 ns |   687.33 ns |  0.89 | Faster          |    0.02 |      - |      - |     192 B |        0.43 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Ping                         | PING                    | 20,381.3 ns | 402.69 ns |   463.74 ns |  1.00 | Baseline        |    0.00 |      - |      - |     136 B |        1.00 |
+| Respire_Ping                               | PING                    | 17,840.0 ns | 325.96 ns |   320.14 ns |  0.88 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Ping_SteadyState             | PING x100 sequential    | 20,044.1 ns | 336.39 ns |   314.66 ns |  1.00 | Baseline        |    0.00 |      - |      - |     137 B |       1.000 |
+| Respire_Ping_SteadyState                   | PING x100 sequential    | 17,680.2 ns | 352.06 ns |   516.05 ns |  0.88 | Faster          |    0.03 |      - |      - |       1 B |       0.007 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_SAdd                         | SADD                    | 20,172.7 ns | 397.83 ns |   408.54 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_SAdd                               | SADD                    | 17,633.1 ns | 344.12 ns |   321.89 ns |  0.87 | Faster          |    0.02 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Set_10KB                     | SET 10KB                | 23,714.9 ns | 470.98 ns |   560.67 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_Set_10KB                           | SET 10KB                | 20,666.6 ns | 408.64 ns |   516.80 ns |  0.87 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Set_Small                    | SET 13B                 | 20,555.8 ns | 294.45 ns |   275.43 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_Set_Small                          | SET 13B                 | 17,774.5 ns | 345.52 ns |   557.95 ns |  0.86 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Set_1KB                      | SET 1KB                 | 21,079.5 ns | 361.68 ns |   338.32 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_Set_1KB                            | SET 1KB                 | 18,529.1 ns | 364.58 ns |   499.04 ns |  0.88 | Faster          |    0.03 |      - |      - |         - |        0.00 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_Set_SteadyState              | SET x100 sequential     | 20,255.6 ns | 389.83 ns |   464.06 ns |  1.00 | Baseline        |    0.00 |      - |      - |     113 B |       1.000 |
+| Respire_Set_SteadyState                    | SET x100 sequential     | 18,899.7 ns | 372.02 ns |   365.38 ns |  0.93 | Same            |    0.03 |      - |      - |       1 B |       0.009 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_SetDel                       | SET+DEL                 | 42,133.4 ns | 761.70 ns |   712.49 ns |  1.00 | Baseline        |    0.00 |      - |      - |     328 B |        1.00 |
+| Respire_SetDel                             | SET+DEL                 | 36,710.9 ns | 729.14 ns | 1,257.74 ns |  0.87 | Faster          |    0.03 |      - |      - |     136 B |        0.41 |
+|                                            |                         |             |           |             |       |                 |         |        |        |           |             |
+| StackExchange_SIsMember                    | SISMEMBER               | 20,729.8 ns | 332.15 ns |   310.69 ns |  1.00 | Baseline        |    0.00 |      - |      - |     112 B |        1.00 |
+| Respire_SIsMember                          | SISMEMBER               | 18,378.8 ns | 358.75 ns |   599.39 ns |  0.89 | Faster          |    0.03 |      - |      - |         - |        0.00 |
 
 ### PubSubComparisonBenchmarks
 
@@ -150,17 +173,17 @@ Memory: 31.34 GB Total, 27.42 GB Available
 
 BenchmarkDotNet v0.16.0-preview.2, Linux Ubuntu 24.04.5 LTS (Noble Numbat)
 AMD Ryzen 9 7950X3D 4.19GHz, 1 CPU, 8 logical and 4 physical cores
-Memory: 31.34 GB Total, 27.42 GB Available
+Memory: 31.34 GB Total, 27.3 GB Available
 .NET SDK 11.0.101
   [Host]     : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
   DefaultJob : .NET 11.0.1 (11.0.1, 11.0.126.57004), X64 RyuJIT x86-64-v4
 
 
 ```
-| Method                          | Mean     | Error    | StdDev   | Median   | Ratio | MannWhitney(5%) | RatioSD | Allocated | Alloc Ratio |
-|-------------------------------- |---------:|---------:|---------:|---------:|------:|---------------- |--------:|----------:|------------:|
-| StackExchange_PublishAndConsume | 31.50 μs | 0.448 μs | 0.419 μs | 31.60 μs |  1.00 | Baseline        |    0.00 |     608 B |        1.00 |
-| Respire_PublishAndConsume       | 29.17 μs | 0.843 μs | 2.486 μs | 30.71 μs |  0.93 | Same            |    0.08 |     336 B |        0.55 |
+| Method                          | Mean     | Error    | StdDev   | Ratio | MannWhitney(5%) | RatioSD | Allocated | Alloc Ratio |
+|-------------------------------- |---------:|---------:|---------:|------:|---------------- |--------:|----------:|------------:|
+| StackExchange_PublishAndConsume | 30.84 μs | 0.563 μs | 0.527 μs |  1.00 | Baseline        |    0.00 |     606 B |        1.00 |
+| Respire_PublishAndConsume       | 26.54 μs | 0.785 μs | 2.314 μs |  0.86 | Faster          |    0.08 |     336 B |        0.55 |
 
 ## Reading the results
 
