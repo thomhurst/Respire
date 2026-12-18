@@ -102,6 +102,21 @@ class BenchmarkDocsTests(unittest.TestCase):
         self.assertIn('respireLabel="Respire cache hit"', document)
         self.assertIn('"respireServer":145000.0', document)
 
+    def test_api_variant_does_not_replace_the_baseline(self) -> None:
+        rows = (
+            "| Method | Categories | Mean | Ratio |\n"
+            "|---|---|---:|---:|\n"
+            "| StackExchange_Get | GET | 200 μs | 1.00 |\n"
+            "| StackExchange_Get_ValueTaskApi | GET | 400 μs | 2.00 |\n"
+            "| Respire_Get | GET | 100 μs | 0.50 |"
+        )
+
+        chart_rows = benchmark_docs._chart_rows("CommonOperationsBenchmarks", rows)
+        ratios = benchmark_docs._ratios(rows)
+
+        self.assertEqual([{"label": "GET", "other": 200_000.0, "respire": 100_000.0}], chart_rows)
+        self.assertEqual({("Respire_Get", "GET"): 0.5}, ratios)
+
     def test_cache_hit_comparison_chart_groups_by_missing_parameter(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

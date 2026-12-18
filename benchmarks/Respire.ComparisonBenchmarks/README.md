@@ -24,8 +24,9 @@ weekly docs page.
 Each artifact includes BenchmarkDotNet reports, `project.assets.json` with resolved
 dependency versions, and `rig.txt` with the commit, run URL, resolved
 StackExchange.Redis version, runner image, CPU, OS, .NET SDK/runtime and Redis image
-identity. Artifact names for the `repository` version end in `-seredis-repository`. Compare Respire with StackExchange.Redis measured in the
-same job; separate hosted runners need not have identical hardware.
+identity. Artifact names for the `repository` version end in `-seredis-repository`.
+Compare Respire with StackExchange.Redis measured in the same job; separate hosted
+runners need not have identical hardware.
 
 Runs default to a single dedicated runner (`runs`, default `1`) to keep paid
 runner time short; manual dispatches can select `runs=3` or `runs=5` across
@@ -54,11 +55,12 @@ it across 100 operations.
 | `ClientCacheComparisonBenchmarks` | 4.0 only (not built for 3.x): both clients' local GET hits, for existing and missing keys. StackExchange uses `Strings.GetAsync` (ValueTask); both return strings. |
 
 The 4.0 cache comparison uses RESP3 broadcast tracking (named explicitly on
-StackExchange.Redis, whose prefixes otherwise select per-client tracking), isolated prefixes, 64 MiB /
-10,000-entry bounds and one-day local lifetimes so expiry does not interrupt steady
-hits. Setup warms the default admission policy and checks Redis GET counters with
-an uncached positive control on a short-lived connection from the same library, then verifies that repeated reads on both clients
-produce the expected value without reaching Redis. Use an isolated Redis instance:
+StackExchange.Redis, whose prefixes otherwise select per-client tracking), isolated
+prefixes, 64 MiB / 10,000-entry bounds and one-day local lifetimes so expiry does not
+interrupt steady hits. Setup warms the default admission policy and checks Redis GET
+counters with an uncached positive control on a short-lived connection from the same
+library, then verifies that repeated reads on both clients produce the expected value
+without reaching Redis. Use an isolated Redis instance:
 other GET traffic makes that check fail. These cases measure hot hits, not cache
 admission, invalidation or expiration cost.
 

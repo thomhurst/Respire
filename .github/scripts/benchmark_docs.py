@@ -23,6 +23,7 @@ CACHE_HIT_COMPARISON_NOTE = (
     "answered from local memory on each client."
 )
 CACHE_HIT_LABELS = {"False": "GET hit", "True": "GET missing hit"}
+NON_BASELINE_SUFFIXES = ("_ValueTaskApi",)
 COMMON_OPERATION_CATEGORIES = {
     "GET",
     "GET x200 auto-pipelined",
@@ -108,18 +109,35 @@ def _group_key(row: dict[str, str]) -> str:
     return row.get("Categories") or row.get("Missing", "")
 
 
+def _is_baseline(method: str) -> bool:
+    """Whether a method is the StackExchange.Redis baseline of its group.
+
+    Some groups also measure a StackExchange.Redis API variant (the 4.0 ValueTask API) that
+    BenchmarkDotNet compares with the baseline but that is not the baseline itself.
+    """
+    return method.startswith("StackExchange_") and not method.endswith(NON_BASELINE_SUFFIXES)
+
+
+def _baselines(rows: list[dict[str, str]]) -> dict[str, float]:
+    """The mean of each group's StackExchange.Redis baseline, keyed by group."""
+    baselines: dict[str, float] = {}
+    for row in rows:
+        duration = _duration_ns(row.get("Mean", ""))
+        if duration is not None and _is_baseline(row.get("Method", "")):
+            baselines.setdefault(_group_key(row), duration)
+    return baselines
+
+
 def _chart_rows(report_name: str, report: str) -> list[dict[str, str | float]]:
     rows = _table_rows(report)
-    baselines: dict[str, float] = {}
+    baselines = _baselines(rows)
     respire_server_reads: dict[str, float] = {}
     for row in rows:
         method = row.get("Method", "")
         duration = _duration_ns(row.get("Mean", ""))
         if duration is None:
             continue
-        if method.startswith("StackExchange_"):
-            baselines[_group_key(row)] = duration
-        elif method.startswith("Respire_") and method.endswith("_ServerRead"):
+        if method.startswith("Respire_") and method.endswith("_ServerRead"):
             respire_server_reads[_group_key(row)] = duration
 
     chart_rows: list[dict[str, str | float]] = []
@@ -217,11 +235,7 @@ def _runner_cpu(report: str) -> str | None:
 
 def _ratios(report: str) -> dict[tuple[str, str], float]:
     rows = _table_rows(report)
-    baselines: dict[str, float] = {}
-    for row in rows:
-        duration = _duration_ns(row.get("Mean", ""))
-        if duration is not None and row.get("Method", "").startswith("StackExchange_"):
-            baselines[_group_key(row)] = duration
+    baselines = _baselines(rows)
 
     ratios: dict[tuple[str, str], float] = {}
     for row in rows:
