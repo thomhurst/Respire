@@ -39,13 +39,13 @@ use [`Respire.SignalR`](./integrations/signalr) instead of Microsoft's StackExch
 If you use RedLock.net or DistributedLock.Redis, see
 [migrating Redis coordination libraries](./guides/coordination-migration.md).
 
-The comparison below uses StackExchange.Redis 3.5.0 and the 4.0.196-alpha preview. The 4.0 column
-describes that preview, not a final 4.0 API. See the [experimental API policy](./experimental-apis)
+The comparison below uses StackExchange.Redis 3.5.0 and the 4.0.0-rc1 release candidate. The 4.0
+column describes that release candidate, not a final 4.0 API. See the [experimental API policy](./experimental-apis)
 for Respire's own compatibility guarantees.
 
 ## Feature comparison
 
-| Capability | StackExchange.Redis 3.x (3.5.0) | StackExchange.Redis 4.0.196-alpha | Respire |
+| Capability | StackExchange.Redis 3.x (3.5.0) | StackExchange.Redis 4.0.0-rc1 | Respire |
 | --- | --- | --- | --- |
 | Target frameworks | .NET Framework 4.6.1/4.7.2, `netstandard2.0`, .NET 8/10 | Same targets | .NET 10 and .NET 11 |
 | API style | Sync methods and async `Task` methods | New command groups return `ValueTask`; legacy sync/`Task` methods remain supported | Asynchronous only (`ValueTask`) |
@@ -55,7 +55,7 @@ for Respire's own compatibility guarantees.
 | Automatic pipelining | Yes | Yes | Yes |
 | Protocol | RESP3 attempted when `HELLO` is enabled and configured server version is 6+; RESP2 fallback/override | Same negotiation; client-side caching requires RESP3 | RESP3 preferred, with RESP2 fallback |
 | Server-assisted client-side cache | No built-in cache | Opt-in `ClientCache`; covers both legacy calls and groups | Opt-in `ClientSideCache` |
-| Blocking Redis commands (`BLPOP`, `BLMOVE`, ...) | No typed APIs | No typed APIs in this preview | Typed APIs on dedicated pooled connections |
+| Blocking Redis commands (`BLPOP`, `BLMOVE`, ...) | No typed APIs | No typed APIs in this release candidate | Typed APIs on dedicated pooled connections |
 | Pub/sub | Handlers or `ChannelMessageQueue`; separate pub/sub connection by default under RESP3 since 3.4 | Same subscription API and connection default | `IAsyncEnumerable` subscriptions with delivery-gap markers |
 | Sharded pub/sub (Redis 7) | Yes | Yes | Yes |
 | Transactions | `AddCondition` checks | Same checks; batches and transactions also expose groups | `WATCH`-based optimistic concurrency |
@@ -67,14 +67,14 @@ for Respire's own compatibility guarantees.
 | Smart client handoffs | Maintenance notifications and endpoint handoff; on by default for Redis Cloud and Azure Managed Redis hostnames, opt-in (`defaults=enterprise`) for self-managed Redis Enterprise; disabled inside connection groups | Same availability and group restriction | Opt-in [maintenance handoff](./fundamentals/connections#maintenance-notifications), including [failover group candidates](./guides/failover-groups#maintenance-notifications) |
 | Command retry policy | Async `WithRetry(...)` wrapper with `RetryPolicy` and `CommandRetry*` categories | `WithRetry(...)` also exposes groups; configurable connection/group policy | [`RetryPolicy`](./guides/command-retries) with category limits, plus whole-unit batch and transaction retries |
 | Diagnostics | `RegisterProfiler` profiling sessions | Same profiling API | OpenTelemetry `ActivitySource` and `Meter` |
-| Analyzers | Transaction rewrite suggestions (`SER300`–`SER304`), correctness checks including sync-over-async (`SER305`–`SER308`), and a source-generator check (`SER350`) | The 3.x rules, plus checks for literal text in RESP commands (`SER309`), unforwarded `CancellationToken` (`SER310`), and `[Resp]` declarations (`SER351`) | Pooled-result and batch-read checks (`RESP001`, `RESP002`); source-generator checks (`RESP003`–`RESP006`); sync-over-async (`RESP009`); client lifetime, unbounded reads, blocking subscription consumers, run-time script source, and raw Redis syntax in lex range bounds (`RESP010`–`RESP014`) |
+| Analyzers | Transaction rewrite suggestions (`SER300`–`SER304`), correctness checks including sync-over-async (`SER305`–`SER308`), and a source-generator check (`SER350`) | The 3.x rules, plus checks for unforwarded `CancellationToken` (`SER310`), literal text in RESP commands (`SER311`), and `[Resp]` declarations (`SER351`) | Pooled-result and batch-read checks (`RESP001`, `RESP002`); source-generator checks (`RESP003`–`RESP006`); sync-over-async (`RESP009`); client lifetime, unbounded reads, blocking subscription consumers, run-time script source, and raw Redis syntax in lex range bounds (`RESP010`–`RESP014`) |
 | `IDistributedCache` | `Microsoft.Extensions.Caching.StackExchangeRedis` | Legacy `IConnectionMultiplexer` / `IDatabase` API remains available for adapters | [`Respire.Caching`](./integrations/caching); entries interchangeable while `ValueCodec` is unset |
 | Module/custom commands | Raw `Execute` | Raw commands plus extensible groups and `Context.SendAsync<T>` | Typed `Json`, `Search`, `TimeSeries`, and `Probabilistic` packages |
 | In-memory test server | None shipped in the client package | None shipped in the client package | [`Respire.Testing`](./guides/in-memory-testing) |
 
 The 3.x entries use the tagged [configuration][ser3-config], [failover/retry][ser3-failover],
 [maintenance][ser3-maintenance], and [sync/async][ser3-async] documentation. For 4.0, see the
-preview's [command groups][ser4-groups], [legacy API mapping][ser4-legacy],
+release candidate's [command groups][ser4-groups], [legacy API mapping][ser4-legacy],
 [client-side cache][ser4-cache], [protocol][ser4-protocol], and [failover/retry][ser4-failover]
 documentation. These links are pinned to the compared versions.
 
@@ -84,7 +84,7 @@ traffic off the global thread pool; see the [3.x][ser3-async] and [4.0][ser4-asy
 ### What changes when coming from 4.0
 
 Async command groups, `ValueTask`, cancellation, and client-side caching are also available in
-the 4.0 preview. Compare their behavior and configuration before choosing a client. Its legacy
+the 4.0 release candidate. Compare their behavior and configuration before choosing a client. Its legacy
 `IDatabase` methods are still supported; upgrading StackExchange.Redis does not require a
 migration to Respire or a rewrite to groups.
 
@@ -106,12 +106,12 @@ then check the Respire result and options rather than applying a mechanical rena
 [ser3-failover]: https://github.com/seredis/StackExchange.Redis/blob/3.5.0/docs/Failover.md
 [ser3-maintenance]: https://github.com/seredis/StackExchange.Redis/blob/3.5.0/docs/ServerMaintenanceEvent.md
 [ser3-async]: https://github.com/seredis/StackExchange.Redis/blob/3.5.0/docs/SyncOverAsync.md
-[ser4-groups]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/Groups.md
-[ser4-legacy]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/LegacyApi.md
-[ser4-cache]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/ClientSideCaching.md
-[ser4-protocol]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/Resp3.md
-[ser4-failover]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/Failover.md
-[ser4-async]: https://github.com/seredis/StackExchange.Redis/blob/4.0.196-alpha/docs/SyncOverAsync.md
+[ser4-groups]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/Groups.md
+[ser4-legacy]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/LegacyApi.md
+[ser4-cache]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/ClientSideCaching.md
+[ser4-protocol]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/Resp3.md
+[ser4-failover]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/Failover.md
+[ser4-async]: https://github.com/seredis/StackExchange.Redis/blob/4.0.0-rc1/docs/SyncOverAsync.md
 
 ## Behavior differences
 

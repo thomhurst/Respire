@@ -15,10 +15,15 @@ ARTIFACT_PREFIX = "comparison-benchmarks-"
 REPORT_SUFFIX = "-report-github.md"
 CHART_IMPORT = "import ComparisonBarChart from '@site/src/components/ComparisonBarChart';"
 CACHE_COMPARISON_NOTE = (
-    "StackExchange.Redis has no built-in server-assisted client cache, so its values are "
-    "ordinary server reads. Respire server reads are included for a like-for-like "
-    "uncached comparison."
+    "StackExchange.Redis values here are ordinary server reads, with its client cache off. "
+    "Respire server reads are included for a like-for-like uncached comparison."
 )
+CACHE_HIT_COMPARISON_NOTE = (
+    "Both clients' client-side caches enabled, with RESP3 broadcast tracking: a repeated GET "
+    "answered from local memory on each client."
+)
+CACHE_HIT_LABELS = {"False": "GET hit", "True": "GET missing hit"}
+NON_BASELINE_SUFFIXES = ("_ValueTaskApi",)
 COMMON_OPERATION_CATEGORIES = {
     "GET",
     "GET x200 auto-pipelined",
@@ -99,24 +104,46 @@ def _duration_ns(value: str) -> float | None:
         return None
 
 
+def _group_key(row: dict[str, str]) -> str:
+    """The comparison group of a row: its category, or its parameter when it has none."""
+    return row.get("Categories") or row.get("Missing", "")
+
+
+def _is_baseline(method: str) -> bool:
+    """Whether a method is the StackExchange.Redis baseline of its group.
+
+    Some groups also measure a StackExchange.Redis API variant (the 4.0 ValueTask API) that
+    BenchmarkDotNet compares with the baseline but that is not the baseline itself.
+    """
+    return method.startswith("StackExchange_") and not method.endswith(NON_BASELINE_SUFFIXES)
+
+
+def _baselines(rows: list[dict[str, str]]) -> dict[str, float]:
+    """The mean of each group's StackExchange.Redis baseline, keyed by group."""
+    baselines: dict[str, float] = {}
+    for row in rows:
+        duration = _duration_ns(row.get("Mean", ""))
+        if duration is not None and _is_baseline(row.get("Method", "")):
+            baselines.setdefault(_group_key(row), duration)
+    return baselines
+
+
 def _chart_rows(report_name: str, report: str) -> list[dict[str, str | float]]:
     rows = _table_rows(report)
-    baselines: dict[str, float] = {}
+    baselines = _baselines(rows)
     respire_server_reads: dict[str, float] = {}
     for row in rows:
         method = row.get("Method", "")
         duration = _duration_ns(row.get("Mean", ""))
         if duration is None:
             continue
-        if method.startswith("StackExchange_"):
-            baselines[row.get("Categories", "")] = duration
-        elif method.startswith("Respire_") and method.endswith("_ServerRead"):
-            respire_server_reads[row.get("Categories", "")] = duration
+        if method.startswith("Respire_") and method.endswith("_ServerRead"):
+            respire_server_reads[_group_key(row)] = duration
 
     chart_rows: list[dict[str, str | float]] = []
     for row in rows:
         method = row.get("Method", "")
-        category = row.get("Categories", "")
+        category = _group_key(row)
         mean = _duration_ns(row.get("Mean", ""))
         baseline = baselines.get(category)
         if not method.startswith("Respire_") or mean is None or baseline is None:
@@ -134,6 +161,10 @@ def _chart_rows(report_name: str, report: str) -> list[dict[str, str | float]]:
             if category not in COMMON_OPERATION_CATEGORIES:
                 continue
             label = category
+        elif report_name == "ClientCacheComparisonBenchmarks":
+            if category not in CACHE_HIT_LABELS:
+                continue
+            label = CACHE_HIT_LABELS[category]
         else:
             continue
 
@@ -204,16 +235,12 @@ def _runner_cpu(report: str) -> str | None:
 
 def _ratios(report: str) -> dict[tuple[str, str], float]:
     rows = _table_rows(report)
-    baselines: dict[str, float] = {}
-    for row in rows:
-        duration = _duration_ns(row.get("Mean", ""))
-        if duration is not None and row.get("Method", "").startswith("StackExchange_"):
-            baselines[row.get("Categories", "")] = duration
+    baselines = _baselines(rows)
 
     ratios: dict[tuple[str, str], float] = {}
     for row in rows:
         method = row.get("Method", "")
-        category = row.get("Categories", "")
+        category = _group_key(row)
         mean = _duration_ns(row.get("Mean", ""))
         baseline = baselines.get(category)
         if method.startswith("Respire_") and mean is not None and baseline:
@@ -282,6 +309,15 @@ def _summary_charts(framework: str, by_report: dict[str, list[tuple[int, Path]]]
                     "",
                 ]
             )
+        elif report_name == "ClientCacheComparisonBenchmarks":
+            title = f"Client-cache hit time, both clients — {framework}"
+            description = "StackExchange.Redis and Respire client-cache hits. Shorter bars are faster."
+            charts.extend(
+                [
+                    CACHE_HIT_COMPARISON_NOTE,
+                    "",
+                ]
+            )
         else:
             title = f"Selected operation time — {framework}"
             description = "Mean time. Shorter bars are faster."
@@ -294,6 +330,9 @@ def _summary_charts(framework: str, by_report: dict[str, list[tuple[int, Path]]]
             '  format="duration-ns"',
         ]
         if report_name == "ClientSideCachingBenchmarks":
+            chart.append('  respireLabel="Respire cache hit"')
+        elif report_name == "ClientCacheComparisonBenchmarks":
+            chart.append('  otherLabel="StackExchange.Redis cache hit"')
             chart.append('  respireLabel="Respire cache hit"')
         chart.extend(
             [
