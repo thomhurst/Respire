@@ -455,6 +455,14 @@ public class ClientSideCacheCoalescingTests
         var token = cache.BeginRead(in key);
         using var cached = RespValue.BulkString("cached"u8.ToArray());
         cache.CompleteRead(in token, in cached, allowInsert: true);
+        // Invalidation of a GET-only store skips the dependency gate, so publish an unrelated
+        // query entry to make Invalidate take the gate this test holds.
+        var lengthCommand = new Respire.Commands.Cmd1(Respire.Commands.Verbs.StrLen, "other");
+        await Assert.That(ClientSideCacheCoordinator.TryCreateQuery("STRLEN", in lengthCommand, out var lengthQuery)).IsTrue();
+        var queryToken = cache.BeginRead("STRLEN", in lengthQuery);
+        using var length = RespValue.Integer(5);
+        cache.CompleteRead(in queryToken, in length, allowInsert: true);
+        await Assert.That(cache.Count).IsEqualTo(2);
         var identity = new ClientCacheCommandKey("GET", "key");
         var finishReads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var calls = 0;
@@ -489,7 +497,7 @@ public class ClientSideCacheCoalescingTests
             await gateHeld.Task.WaitAsync(Timeout);
             reads.Add(cache.CoalesceReadAsync(identity, 0, Read, default).AsTask());
             invalidating = Task.Run(() => cache.Invalidate(in key));
-            await WaitUntilAsync(() => cache.Count == 0);
+            await WaitUntilAsync(() => cache.Count == 1);
             reads.Add(cache.CoalesceReadAsync(identity, 0, Read, default).AsTask());
             reads.Add(cache.CoalesceReadAsync(identity, 0, Read, default).AsTask());
             releaseGate.TrySetResult();
