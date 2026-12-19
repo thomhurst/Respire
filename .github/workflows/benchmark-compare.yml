@@ -266,6 +266,19 @@ jobs:
           save ""
           CONF
           docker exec "$REDIS_CONTAINER" redis-server /tmp/retry-cluster.conf --daemonize yes
+          # --daemonize returns before the node accepts connections; assign slots only once it answers.
+          cluster_node_ready=false
+          for attempt in {1..30}; do
+            if docker exec "$REDIS_CONTAINER" redis-cli -p 6380 ping 2>/dev/null | tr -d '\r' | grep -qx PONG; then
+              cluster_node_ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [[ "$cluster_node_ready" != true ]]; then
+            echo 'Retry comparison topologies did not become ready.' >&2
+            exit 1
+          fi
           docker exec "$REDIS_CONTAINER" redis-cli -p 6380 CLUSTER ADDSLOTSRANGE 0 16383
           for attempt in {1..30}; do
             if docker exec "$REDIS_CONTAINER" redis-cli -p 26379 ping | grep -qx PONG && \
