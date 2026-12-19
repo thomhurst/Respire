@@ -679,6 +679,7 @@ public class ClientSideCacheCoordinatorTests
         var key = new RespireKey("key");
 
         await Assert.That(cache.TryGet(in key, out _)).IsTrue();
+        await Assert.That(TryReadQuery(cache, "length")).IsTrue();
         await Assert.That(cache.Count).IsEqualTo(2);
 
         await Task.Delay(400);
