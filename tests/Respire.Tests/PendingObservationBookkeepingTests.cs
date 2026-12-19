@@ -65,6 +65,85 @@ public class PendingObservationBookkeepingTests
         pending.ReportError();
     }
 
+    [Test]
+    public async Task SucceededPendingClosesWithoutRecordingLaterObservation()
+    {
+        var pending = new RespirePending<int>();
+        var observation = pending.Observation;
+        pending.Succeed(42);
+
+        await Assert.That(pending.TryCloseSucceeded()).IsTrue();
+        await Assert.That(observation.IsOpen).IsFalse();
+        await Assert.That(pending.ReportError()).IsFalse();
+        observation.UseEndpoint(new RespireEndpoint("late", 6379));
+        observation.SetAttempts(5);
+        await Assert.That(observation.Endpoint).IsNull();
+        await Assert.That(observation.Attempts).IsEqualTo(0);
+        await Assert.That(pending.Result).IsEqualTo(42);
+    }
+
+    [Test]
+    [MatrixDataSource]
+    public async Task OnlyRetryFreeSucceededPendingsCloseWithoutTheGate([Matrix(false, true)] bool handled, [Matrix(false, true)] bool faulted)
+    {
+        var pending = new RespirePending<int>();
+
+        if (handled)
+        {
+            pending.Observation.Handled(new IOException("recovered"));
+        }
+
+        if (faulted)
+        {
+            pending.Fail(new IOException("terminal"));
+        }
+        else
+        {
+            pending.Succeed(42);
+        }
+
+        await Assert.That(pending.TryCloseSucceeded()).IsEqualTo(!handled && !faulted);
+        await Assert.That(pending.ReportError()).IsEqualTo(faulted);
+        await Assert.That(pending.Observation.IsOpen).IsFalse();
+    }
+
+    [NotInParallel]
+    [Test]
+    public async Task SharedCompletionStampsOnlyFailedOperations()
+    {
+        using var configuration = new MetricConfigurationScope(new() { Groups = RespireMetricGroups.Resiliency });
+        using var capture = new Capture();
+        var source = new RespirePending<int>();
+        var succeeded = new RespirePending<int>();
+        var recovered = new RespirePending<int>();
+        var failed = new RespirePending<int>();
+        var operations = new List<PendingOperation> { new(source), new(succeeded), new(recovered), new(failed) };
+        var endpoint = new RespireEndpoint("shared", 6379);
+        source.Observation.UseEndpoint(endpoint);
+        source.Succeed(1);
+        succeeded.Succeed(2);
+        recovered.Observation.Handled(new IOException("recovered"));
+        recovered.Succeed(3);
+        var error = new RespireConnectionException("terminal");
+        failed.Fail(error);
+
+        DeferredOperation.ShareEndpoint(operations, source.Observation);
+
+        await Assert.That(succeeded.Observation.Endpoint).IsNull();
+        await Assert.That(failed.Observation.Endpoint).IsEqualTo(endpoint);
+        await Assert.That(DeferredOperation.ReportErrors(operations, sharedAttempts: 3)).IsEqualTo(1);
+        await Assert.That(succeeded.Observation.Attempts).IsEqualTo(0);
+        await Assert.That(recovered.Observation.Attempts).IsEqualTo(3);
+        await Assert.That(failed.Observation.Attempts).IsEqualTo(3);
+        await Assert.That(capture.Items.Where(item => !item.Internal).Select(item => item.Attempts).ToArray())
+            .IsEquivalentTo(new[] { 3 });
+
+        foreach (var operation in operations)
+        {
+            await Assert.That(operation.Observation.IsOpen).IsFalse();
+        }
+    }
+
     [NotInParallel]
     [Test]
     [MatrixDataSource]
@@ -180,6 +259,23 @@ public class PendingObservationBookkeepingTests
         }
 
         return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    private sealed class PendingOperation(RespirePending<int> pending) : DeferredOperation("GET")
+    {
+        public override bool IsCompleted => pending.IsCompleted;
+
+        public override Exception? Error => pending.Error;
+
+        public override void Fail(Exception error) => pending.Fail(error);
+
+        public override bool TryCloseSucceeded() => pending.TryCloseSucceeded();
+
+        public override bool ReportError() => pending.ReportError();
+
+        public override void AllowErrorInspection() => pending.AllowErrorInspection();
+
+        public override RespireTelemetry.ErrorObservation Observation => pending.Observation;
     }
 
     private sealed class Capture : IDisposable

@@ -25,7 +25,14 @@ internal abstract class DeferredOperation(string operation)
 
     public abstract void Fail(Exception error);
 
+    // Closes a succeeded, retry-free operation without touching failure attribution.
+    // Returns false when ReportError must still run.
+    public abstract bool TryCloseSucceeded();
+
     public abstract bool ReportError();
+
+    // A succeeded operation never reads its endpoint or attempts again.
+    private bool Succeeded => IsCompleted && !IsAborted && Error is null;
 
     public abstract void AllowErrorInspection();
 
@@ -58,7 +65,7 @@ internal abstract class DeferredOperation(string operation)
 
         foreach (var operation in operations)
         {
-            if (operation.Observation.Endpoint is null)
+            if (!operation.Succeeded && operation.Observation.Endpoint is null)
             {
                 operation.Observation.UseEndpoint(endpoint);
             }
@@ -72,6 +79,11 @@ internal abstract class DeferredOperation(string operation)
 
         foreach (var operation in operations)
         {
+            if (operation.TryCloseSucceeded())
+            {
+                continue;
+            }
+
             if (sharedAttempts is { } attempts)
             {
                 operation.Observation.SetAttempts(attempts);
