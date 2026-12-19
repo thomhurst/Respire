@@ -10,11 +10,17 @@ namespace Respire.Internal;
 /// </summary>
 internal sealed class ClientCacheRequestCounters
 {
-    // One slot per thread: a thread that alternates between caches finds its cell in the owner's
-    // snapshot instead of allocating another, so only the first lookup per thread and cache allocates.
+    // Each thread remembers its two most recent cells, so a thread that alternates between two caches
+    // swaps slots instead of searching. With more caches it finds its cell in the owner's snapshot, so
+    // only the first lookup per thread and cache allocates. A cell refers to its owner through a separate
+    // identity, so an idle thread's slots keep only its own cells alive, never a released cache's counters.
     [ThreadStatic]
     private static Cell? t_cell;
 
+    [ThreadStatic]
+    private static Cell? t_previousCell;
+
+    private readonly object _identity = new();
     private readonly Lock _gate = new();
     private Cell[] _cells = [];
     private long _retiredHits;
@@ -25,9 +31,9 @@ internal sealed class ClientCacheRequestCounters
     {
         var cell = t_cell;
 
-        if (cell is null || !ReferenceEquals(cell.Owner, this))
+        if (cell is null || !ReferenceEquals(cell.Owner, _identity))
         {
-            cell = Attach();
+            cell = Switch(cell);
         }
 
         // Only the owning thread writes its cell. The volatile write publishes each count to Read.
@@ -61,6 +67,20 @@ internal sealed class ClientCacheRequestCounters
     internal int CellCount => Volatile.Read(ref _cells).Length;
 
     [MethodImpl(MethodImplOptions.NoInlining)]
+    private Cell Switch(Cell? current)
+    {
+        var previous = t_previousCell;
+
+        if (previous is null || !ReferenceEquals(previous.Owner, _identity))
+        {
+            previous = Attach();
+        }
+
+        t_previousCell = current;
+        t_cell = previous;
+        return previous;
+    }
+
     private Cell Attach()
     {
         var thread = Thread.CurrentThread;
@@ -69,12 +89,11 @@ internal sealed class ClientCacheRequestCounters
         {
             if (ReferenceEquals(existing.Thread, thread))
             {
-                t_cell = existing;
                 return existing;
             }
         }
 
-        var cell = new Cell(this, thread);
+        var cell = new Cell(_identity, thread);
 
         lock (_gate)
         {
@@ -99,13 +118,12 @@ internal sealed class ClientCacheRequestCounters
             Volatile.Write(ref _cells, live.ToArray());
         }
 
-        t_cell = cell;
         return cell;
     }
 
-    private sealed class Cell(ClientCacheRequestCounters owner, Thread thread)
+    private sealed class Cell(object owner, Thread thread)
     {
-        internal readonly ClientCacheRequestCounters Owner = owner;
+        internal readonly object Owner = owner;
         internal readonly Thread Thread = thread;
         internal PaddedCounts Counts;
     }

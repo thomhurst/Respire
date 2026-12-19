@@ -146,6 +146,42 @@ public class ClientCacheHitAllocationTests
     }
 
     [Test]
+    public async Task IdleThreadDoesNotKeepReleasedCacheCountersAlive()
+    {
+        WeakReference[] released = [];
+        using var recorded = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            released = RecordAgainstTwoCounters();
+            recorded.Set();
+            finish.Wait();
+        });
+        thread.Start();
+        recorded.Wait();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var alive = released.Count(reference => reference.IsAlive);
+
+        finish.Set();
+        thread.Join();
+        await Assert.That(alive).IsEqualTo(0);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] RecordAgainstTwoCounters()
+    {
+        var first = new ClientCacheRequestCounters();
+        var second = new ClientCacheRequestCounters();
+        first.Record(hit: true);
+        second.Record(hit: false);
+
+        return [new(first), new(second)];
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task StringMemoizationPreservesNullBinaryCopiesAndInvalidation(bool isNull)
