@@ -1571,6 +1571,8 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
         public override void Fail(Exception error) => pending.Fail(error);
 
+        public override bool TryCloseSucceeded() => pending.TryCloseSucceeded();
+
         public override bool ReportError() => pending.ReportError();
 
         public override void AllowErrorInspection() => pending.AllowErrorInspection();
