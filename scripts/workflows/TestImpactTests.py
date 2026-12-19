@@ -59,6 +59,29 @@ class ImpactTests(unittest.TestCase):
         for entry in [row("Respire.Tests"), source | {"runAll": True}]:
             self.assertEqual(impact.plan("pull_request", [entry])[0], {"net11-unit", "net10-smoke"})
 
+    def test_workflow_inputs_only_start_their_own_regressions(self):
+        for job in impact.REGRESSIONS:
+            component = f"{job}-workflow"
+            entry = row("Respire.Tests", "declared", [component], run_all=False)
+            self.assertEqual(impact.plan("pull_request", [entry]), ({job}, set()))
+            self.assertIn(f".github/workflows/{job}.yml", impact.CONFIG["components"][component]["files"])
+        sentinel = ["sentinel-routing-regressions-workflow"]
+        hosts = [row(name, "declared", sentinel, run_all=False)
+                 for name in ("Respire.Tests", "Respire.IntegrationTests")]
+        self.assertEqual(impact.plan("pull_request", hosts), ({"sentinel-routing-regressions"}, set()))
+        entries = [row("Respire.Tests", "declared", ["source-contracts", "retirement-regressions-workflow",
+                                                    "writer-invariants-workflow"], run_all=False)]
+        self.assertEqual(impact.plan("pull_request", entries),
+                         ({"source-contracts", "retirement-regressions", "writer-invariants"}, set()))
+
+    def test_shared_inputs_and_project_changes_keep_regular_shards(self):
+        workflow = "retirement-regressions-workflow"
+        for entry in [row("Respire.Tests", "declared", [workflow], run_all=True),
+                      row("Respire.Tests", "project", [workflow], run_all=False),
+                      row("Respire.Tests", "declared", [workflow, "retirement-regressions"], run_all=False)]:
+            self.assertEqual(impact.plan("pull_request", [entry]),
+                             ({"net10-smoke", "net11-unit", "retirement-regressions"}, {"Respire.Tests"}))
+
     def test_mixed_regressions_survive_full_project_selection(self):
         entry = row("Respire.Tests", active=["source-contracts", "writer-invariants", "aggregate-progress"])
         self.assertEqual(impact.plan("pull_request", [entry])[0],

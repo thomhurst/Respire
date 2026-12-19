@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FILTERS = ROOT / ".github/ci"
 CONFIG = json.loads((ROOT / "tunit.impact.json").read_text())
 REGRESSIONS = set(CONFIG["deployments"])
+WORKFLOW_INPUTS = {link for links in CONFIG["deployments"].values() for link in links if link.endswith("-workflow")}
 
 
 def filter_projects(job):
@@ -55,11 +56,13 @@ def plan(event, rows=None):
                 or not isinstance(row["runAll"], bool)):
             raise ValueError(f"Invalid Impact components for {path}")
         active.update(components)
-        # Only narrow an explicit component-only decision. A real project edge, a
-        # test edit or any other active link retains all shards and Debug checks.
-        if (path.stem == "Respire.Tests" and row["confidence"] == "declared"
-                and not row["runAll"] and components == ["source-contracts"]):
-            source_checks.add("source-contracts")
+        # Dedicated workflow inputs are covered by their deployment jobs. Shared
+        # filters, build inputs and project changes still need the regular suites.
+        if (path.stem in {"Respire.Tests", "Respire.IntegrationTests"}
+                and row["confidence"] == "declared" and not row["runAll"] and components
+                and set(components) <= WORKFLOW_INPUTS | {"source-contracts"}):
+            if "source-contracts" in components:
+                source_checks.add("source-contracts")
         elif path.stem in ALL:
             projects.add(path.stem)
         elif row["isTest"] and path.stem != "Respire.Pipeline.Tests":

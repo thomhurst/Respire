@@ -115,8 +115,10 @@ integration host. The xUnit VectorData conformance suite participates at project
 PR CI evaluates the merge result against the event's base SHA. The **Select test projects**
 summary lists jobs and build roots. The conservative plan follows project references, linked
 sources and evaluated inputs across target frameworks. It keeps complete selected suites,
-including both protocols, listener isolation, test minima and image variants. When the only
-link to the core unit suite is the source audit, CI runs its three classes separately.
+including both protocols, listener isolation, test minima and image variants.
+Changes confined to regression workflows or their private scripts run the corresponding
+regression jobs. A source audit can run alongside them as three separate test classes.
+Shared filters and test minima still select the regular suites that consume them.
 Unmapped files can trigger a full plan. Invalid plans fail CI. Main retains full coverage
 runs. Dispatch CI manually for all suites including the extra regression jobs. The Modular
 Pipeline still builds every package and checks the pipeline, templates and documentation.
