@@ -18,12 +18,12 @@ public class CompletionBufferRetentionTests
 
         if (largeBatchesFirst)
         {
-            var initial = Enumerable.Range(0, 4 * 255).Select(_ => new PendingResponseSource()).ToArray();
+            var initial = Enumerable.Range(0, 4 * 255).Select(_ => new Consumer()).ToArray();
 
             for (var index = 0; index < initial.Length; index++)
             {
-                initial[index].PrepareForUse();
-                scheduler.Add(initial[index], RespValue.Integer(index));
+                initial[index].Await();
+                scheduler.Add(initial[index].Source, RespValue.Integer(index));
 
                 if ((index + 1) % 255 == 0)
                 {
@@ -32,18 +32,14 @@ public class CompletionBufferRetentionTests
             }
 
             scheduler.Execute();
-
-            foreach (var source in initial)
-            {
-                using var reply = source.Task.GetAwaiter().GetResult();
-            }
+            await Assert.That(initial.Sum(consumer => consumer.Consumed)).IsEqualTo(initial.Length);
 
             var cached = scheduler.InspectSpareStorageForTests().BufferLengths;
             await Assert.That(cached.Length).IsEqualTo(4);
             await Assert.That(cached.All(length => length == 256)).IsTrue();
         }
 
-        var sources = Enumerable.Range(0, 12).Select(_ => new PendingResponseSource()).ToArray();
+        var sources = Enumerable.Range(0, 12).Select(_ => new Consumer()).ToArray();
         _ = MeasureDrains(scheduler, sources, false);
         _ = MeasureDrains(scheduler, sources, true);
         var measured = AllocationMeasurement.WithoutConcurrentGc(() => MeasureDrains(scheduler, sources, false));
@@ -56,7 +52,7 @@ public class CompletionBufferRetentionTests
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static (long Bytes, long Sum) MeasureDrains(CompletionScheduler scheduler, PendingResponseSource[] sources, bool allocate)
+    private static (long Bytes, long Sum) MeasureDrains(CompletionScheduler scheduler, Consumer[] sources, bool allocate)
     {
         var before = GC.GetAllocatedBytesForCurrentThread();
         long sum = 0;
@@ -65,8 +61,8 @@ public class CompletionBufferRetentionTests
         {
             for (var index = 0; index < sources.Length; index++)
             {
-                sources[index].PrepareForUse();
-                scheduler.Add(sources[index], RespValue.Integer(index));
+                sources[index].Await();
+                scheduler.Add(sources[index].Source, RespValue.Integer(index));
                 _ = scheduler.FlushDeferred(); // The test owns the runner; no pool dispatch.
             }
 
@@ -74,8 +70,7 @@ public class CompletionBufferRetentionTests
 
             foreach (var source in sources)
             {
-                using var reply = source.Task.GetAwaiter().GetResult();
-                sum += reply.AsInteger();
+                sum += source.TakeLast();
             }
 
             if (allocate)
@@ -97,13 +92,13 @@ public class CompletionBufferRetentionTests
 
         for (var cycle = 0; cycle < 2; cycle++)
         {
-            var sources = new PendingResponseSource[repliesPerBatch * batches];
+            var sources = new Consumer[repliesPerBatch * batches];
 
             for (var index = 0; index < sources.Length; index++)
             {
-                var source = sources[index] = new PendingResponseSource();
-                source.PrepareForUse();
-                scheduler.Add(source, RespValue.Integer(index));
+                var source = sources[index] = new Consumer();
+                source.Await();
+                scheduler.Add(source.Source, RespValue.Integer(index));
 
                 if ((index + 1) % repliesPerBatch == 0)
                 {
@@ -116,8 +111,7 @@ public class CompletionBufferRetentionTests
 
             for (var index = 0; index < sources.Length; index++)
             {
-                using var reply = sources[index].Task.GetAwaiter().GetResult();
-                await Assert.That(reply.AsInteger()).IsEqualTo((long)index);
+                await Assert.That(sources[index].TakeLast()).IsEqualTo((long)index);
             }
 
             await Assert.That(scheduler.WaitForIdleAsync().IsCompletedSuccessfully).IsTrue();
@@ -221,6 +215,9 @@ public class CompletionBufferRetentionTests
             catch (Exception error) { finished.TrySetException(error); }
         });
 
+        // Only replies whose callers already wait queue behind the runner.
+        var replies = sources.Select((source, index) => index == 0 ? Task.FromResult(default(RespValue)) : source.Task.AsTask()).ToArray();
+
         for (var index = 0; index < sources.Length; index++)
         {
             scheduler.Add(sources[index], RespValue.Integer(index));
@@ -247,16 +244,18 @@ public class CompletionBufferRetentionTests
 
             for (var index = 1; index < sources.Length; index++)
             {
-                using var value = await sources[index].Task;
+                using var value = await replies[index];
                 await Assert.That(value.AsInteger()).IsEqualTo((long)index);
             }
 
             await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
             await AssertClearedAndBoundedAsync(scheduler);
             var seed = new PendingResponsePool(1).Rent();
+            var seedReply = seed.Task.AsTask();
             scheduler.Add(seed, RespValue.Integer(1));
             _ = scheduler.FlushDeferred(); // Pops the cleared 127-entry rescued tail.
             var growth = Enumerable.Range(0, 255).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+            var growthReplies = growth.Select(source => source.Task.AsTask()).ToArray();
 
             foreach (var source in growth)
             {
@@ -265,11 +264,11 @@ public class CompletionBufferRetentionTests
 
             _ = scheduler.FlushDeferred();
             scheduler.Execute();
-            using var seedValue = await seed.Task;
+            using var seedValue = await seedReply;
 
-            foreach (var source in growth)
+            foreach (var reply in growthReplies)
             {
-                using var value = await source.Task;
+                using var value = await reply;
             }
 
             await AssertClearedAndBoundedAsync(scheduler);
@@ -282,5 +281,43 @@ public class CompletionBufferRetentionTests
 
         await finished.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await AssertClearedAndBoundedAsync(scheduler);
+    }
+
+    /// <summary>
+    /// A reusable source with a caller that is already waiting, so its reply queues for the
+    /// runner. The continuation is created once, so registering it again allocates nothing.
+    /// </summary>
+    private sealed class Consumer
+    {
+        private readonly Action _continuation;
+        private long _last;
+
+        public Consumer() => _continuation = Consume;
+
+        public PendingResponseSource Source
+        {
+            get;
+        } = new();
+
+        public int Consumed
+        {
+            get; private set;
+        }
+
+        /// <summary>Starts a new command on the source and registers its caller continuation.</summary>
+        public void Await()
+        {
+            Source.PrepareForUse();
+            Source.Task.ConfigureAwait(false).GetAwaiter().UnsafeOnCompleted(_continuation);
+        }
+
+        public long TakeLast() => _last;
+
+        private void Consume()
+        {
+            using var reply = Source.Task.GetAwaiter().GetResult();
+            _last = reply.AsInteger();
+            Consumed++;
+        }
     }
 }
