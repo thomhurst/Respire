@@ -1633,6 +1633,10 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // every entry instead of restarting at bucket 0 and evicting the same keys each time.
         // Each sweep snapshots one map's keys, never its values, and clears every slot it visits,
         // so the hand keeps no evicted or invalidated payload reachable between trims.
+        // Removals the hand did not make can leave their keys in a snapshot's unvisited slots.
+        // _staleSweepKeys counts them; once they reach the live entry count, the next trim drops
+        // both snapshots (see Trim), so stale keys stay below the entries the store accounts for
+        // and are all released when the store empties.
         private RespireKey[] _entrySweep = [];
         private int _entrySweepCount;
         private int _entrySweepIndex;
@@ -1640,6 +1644,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private int _querySweepCount;
         private int _querySweepIndex;
         private bool _sweepingQueries;
+        private int _staleSweepKeys;
         // Read and transition only under _removalLock; Retire is the only transition.
         private StoreState _state;
 
@@ -2047,9 +2052,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 reportRemoval = entry is not null && AccountRemoval(entry.Size);
             }
 
-            if (reportRemoval)
+            if (entry is not null)
             {
-                removed++;
+                NoteRemovalOutsideSweep(1);
+
+                if (reportRemoval)
+                {
+                    removed++;
+                }
             }
 
             // A GET-only store has no dependencies. The coordinator holds _queryLock for both
@@ -2058,6 +2068,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             {
                 return removed;
             }
+
+            var removedQueries = 0;
 
             lock (_dependencyLock)
             {
@@ -2078,6 +2090,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                     if (queryEntry is not null)
                     {
+                        removedQueries++;
                         RemoveDependencies(in query, queryEntry.Dependencies);
 
                         if (reportRemoval)
@@ -2088,7 +2101,19 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
             }
 
+            if (removedQueries != 0)
+            {
+                NoteRemovalOutsideSweep(removedQueries);
+            }
+
             return removed;
+        }
+
+        // Call outside every store lock after removing entries the eviction hand did not remove.
+        private void NoteRemovalOutsideSweep(int removed)
+        {
+            Interlocked.Add(ref _staleSweepKeys, removed);
+            Trim();
         }
 
         private bool Remove(in RespireKey key, CacheEntry expected, CacheRemoval reason)
@@ -2107,6 +2132,12 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             RecordRemoval(reason, reportRemoval);
+
+            if (reason != CacheRemoval.Capacity)
+            {
+                NoteRemovalOutsideSweep(1);
+            }
+
             return true;
         }
 
@@ -2151,6 +2182,12 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             RecordRemoval(reason, reportRemoval);
+
+            if (reason != CacheRemoval.Capacity)
+            {
+                NoteRemovalOutsideSweep(1);
+            }
+
             return true;
         }
 
@@ -2192,7 +2229,9 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         internal void Trim()
         {
-            while (IsOverCapacity)
+            // A caller that loses the race returns after publishing its change; the owner's
+            // full-fence release below re-reads both conditions, so neither change is missed.
+            while (IsOverCapacity || HasStaleSweepKeys)
             {
                 if (Interlocked.CompareExchange(ref _trimming, 1, 0) != 0)
                 {
@@ -2201,17 +2240,46 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                 try
                 {
+                    if (HasStaleSweepKeys)
+                    {
+                        ReleaseSweepSnapshots();
+                    }
+
                     TrimToCapacity();
                 }
                 finally
                 {
-                    Volatile.Write(ref _trimming, 0);
+                    Interlocked.Exchange(ref _trimming, 0);
                 }
             }
         }
 
         private bool IsOverCapacity
             => Count > _options.MaxEntries || SizeBytes > _options.MaxSizeBytes;
+
+        // Dropping the snapshots costs the next sweep one copy of the live keys; waiting for at
+        // least that many stale keys keeps the copy amortised over the removals that caused it.
+        private bool HasStaleSweepKeys
+        {
+            get
+            {
+                var stale = Volatile.Read(ref _staleSweepKeys);
+                return stale > 0 && stale >= Count;
+            }
+        }
+
+        // Owned by the trimmer. Any stale key sits in an unvisited slot, so clearing those
+        // releases all of them; the next sweep of each map starts from a fresh snapshot.
+        private void ReleaseSweepSnapshots()
+        {
+            Volatile.Write(ref _staleSweepKeys, 0);
+            Array.Clear(_entrySweep, _entrySweepIndex, _entrySweepCount - _entrySweepIndex);
+            _entrySweepCount = 0;
+            _entrySweepIndex = 0;
+            Array.Clear(_querySweep, _querySweepIndex, _querySweepCount - _querySweepIndex);
+            _querySweepCount = 0;
+            _querySweepIndex = 0;
+        }
 
         private void TrimToCapacity()
         {
@@ -2222,6 +2290,16 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 if (_sweepingQueries ? TryEvictNextQuery() : TryEvictNextEntry())
                 {
                     idleSweeps = 0;
+
+                    // An eviction that used up this map's snapshot ends its sweep: move the hand
+                    // to the other map before snapshotting this one again, so both maps rotate.
+                    if (_sweepingQueries
+                        ? _querySweepIndex == _querySweepCount
+                        : _entrySweepIndex == _entrySweepCount)
+                    {
+                        _sweepingQueries = !_sweepingQueries;
+                    }
+
                     continue;
                 }
 

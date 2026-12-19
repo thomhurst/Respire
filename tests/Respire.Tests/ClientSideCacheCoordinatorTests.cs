@@ -709,6 +709,88 @@ public class ClientSideCacheCoordinatorTests
         return segment.Array;
     }
 
+    [Test]
+    public async Task CapacityEviction_RotatesBetweenGetAndQueryEntries()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 4,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        InsertQuery(cache, "query:0", RespValue.Integer(1));
+        InsertQuery(cache, "query:1", RespValue.Integer(1));
+        Insert(cache, "get:0", "value");
+        Insert(cache, "get:1", "value");
+
+        // Only GET inserts follow. Once a sweep of the GET entries ends, the hand must move to
+        // the query entries instead of snapshotting the GET entries again.
+        for (var index = 2; index < 10; index++)
+        {
+            Insert(cache, "get:" + index, "value");
+        }
+
+        var cachedQueries = (HasQuery(cache, "query:0") ? 1 : 0) + (HasQuery(cache, "query:1") ? 1 : 0);
+
+        await Assert.That(cache.Count).IsEqualTo(4);
+        await Assert.That(cachedQueries).IsLessThan(2);
+    }
+
+    [Test]
+    public async Task CapacityEviction_DoesNotRetainInvalidatedKeysFromAnUnfinishedSweep()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 2,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        var keys = InsertPastCapacityAndInvalidate(cache);
+        CollectUnreachableObjects();
+
+        // The third insert snapshots three keys and evicts one. The other two stay in the
+        // snapshot's unvisited slots and must be released once their entries are invalidated.
+        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(keys.Count(key => key.IsAlive)).IsEqualTo(0);
+        GC.KeepAlive(cache);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<WeakReference> InsertPastCapacityAndInvalidate(ClientSideCacheCoordinator cache)
+    {
+        List<string> names = [];
+        List<WeakReference> keys = [];
+
+        for (var index = 0; index < 3; index++)
+        {
+            var name = new string('k', 1024) + index;
+            names.Add(name);
+            keys.Add(new WeakReference(name));
+            Insert(cache, name, "value");
+        }
+
+        foreach (var name in names)
+        {
+            cache.Invalidate(new RespireKey(name));
+        }
+
+        return keys;
+    }
+
+    private static bool HasQuery(ClientSideCacheCoordinator cache, string key)
+    {
+        var command = new Cmd1(Verbs.StrLen, key);
+
+        if (!ClientSideCacheCoordinator.TryCreateQuery("STRLEN", in command, out var request))
+        {
+            throw new InvalidOperationException("Expected a cacheable query.");
+        }
+
+        return cache.TryGet(in request, out _);
+    }
+
     private static void CollectUnreachableObjects()
     {
         GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
