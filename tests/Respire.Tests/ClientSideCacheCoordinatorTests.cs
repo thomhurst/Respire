@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Protocol;
@@ -616,6 +618,204 @@ public class ClientSideCacheCoordinatorTests
 
         await Assert.That(cache.Count).IsLessThanOrEqualTo(2);
         await Assert.That(cache.GetStatistics().Evictions).IsGreaterThanOrEqualTo(1);
+    }
+
+    [Test]
+    public async Task CapacityEviction_MovesPastTheEvictedEntry()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 4,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+        string[] keys = ["key:0", "key:1", "key:2", "key:3", "key:4"];
+
+        foreach (var key in keys)
+        {
+            Insert(cache, key, "value");
+        }
+
+        var evicted = keys.Single(key => !cache.TryGet(new RespireKey(key), out _));
+
+        // A reinserted key returns to the same bucket. Restarting eviction at the first bucket
+        // would evict it again; the eviction hand must move on to another entry instead.
+        Insert(cache, evicted, "value");
+
+        await Assert.That(cache.TryGet(new RespireKey(evicted), out _)).IsTrue();
+        await Assert.That(cache.Count).IsEqualTo(4);
+        await Assert.That(cache.GetStatistics().Evictions).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task CapacityEviction_DoesNotRetainEvictedPayloads()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 1,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        var evicted = EvictPayloadAndInvalidateTheRest(cache);
+        CollectUnreachableObjects();
+
+        // The eviction hand must not keep a removed entry's payload alive until the next trim.
+        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(evicted.IsAlive).IsFalse();
+        GC.KeepAlive(cache);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference EvictPayloadAndInvalidateTheRest(ClientSideCacheCoordinator cache)
+    {
+        var tracked = new RespireKey("payload:tracked");
+        Insert(cache, tracked, new string('a', 4096));
+        var evicted = new WeakReference(StoredPayload(cache, tracked));
+        List<RespireKey> others = [];
+
+        // Eviction follows bucket order, so insert until the tracked entry is the one evicted and
+        // stop there, leaving the hand where that eviction left it.
+        while (cache.TryGet(in tracked, out _))
+        {
+            if (others.Count == 64)
+            {
+                throw new InvalidOperationException("Expected the tracked entry to be evicted.");
+            }
+
+            var other = new RespireKey("payload:" + others.Count);
+            Insert(cache, other, new string('b', 4096));
+            others.Add(other);
+        }
+
+        foreach (var other in others)
+        {
+            cache.Invalidate(other);
+        }
+
+        return evicted;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[] StoredPayload(ClientSideCacheCoordinator cache, RespireKey key)
+    {
+        if (!cache.TryGet(in key, out var response)
+            || !MemoryMarshal.TryGetArray(response.AsMemory(), out var segment)
+            || segment.Array is null)
+        {
+            throw new InvalidOperationException("Expected a cached array payload.");
+        }
+
+        return segment.Array;
+    }
+
+    [Test]
+    public async Task CapacityEviction_RotatesBetweenGetAndQueryEntries()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 4,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        InsertQuery(cache, "query:0", RespValue.Integer(1));
+        InsertQuery(cache, "query:1", RespValue.Integer(1));
+        Insert(cache, "get:0", "value");
+        Insert(cache, "get:1", "value");
+
+        // Only GET inserts follow. Once a sweep of the GET entries ends, the hand must move to
+        // the query entries instead of snapshotting the GET entries again.
+        for (var index = 2; index < 10; index++)
+        {
+            Insert(cache, "get:" + index, "value");
+        }
+
+        var cachedQueries = (HasQuery(cache, "query:0") ? 1 : 0) + (HasQuery(cache, "query:1") ? 1 : 0);
+
+        await Assert.That(cache.Count).IsEqualTo(4);
+        await Assert.That(cachedQueries).IsLessThan(2);
+    }
+
+    [Test]
+    public async Task CapacityEviction_DoesNotRetainInvalidatedKeysFromAnUnfinishedSweep()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 2,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        var keys = InsertPastCapacityAndInvalidate(cache);
+        CollectUnreachableObjects();
+
+        // The third insert snapshots three keys and evicts one. The other two stay in the
+        // snapshot's unvisited slots and must be released once their entries are invalidated.
+        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(keys.Count(key => key.IsAlive)).IsEqualTo(0);
+        GC.KeepAlive(cache);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static List<WeakReference> InsertPastCapacityAndInvalidate(ClientSideCacheCoordinator cache)
+    {
+        List<string> names = [];
+        List<WeakReference> keys = [];
+
+        for (var index = 0; index < 3; index++)
+        {
+            var name = new string('k', 1024) + index;
+            names.Add(name);
+            keys.Add(new WeakReference(name));
+            Insert(cache, name, "value");
+        }
+
+        foreach (var name in names)
+        {
+            cache.Invalidate(new RespireKey(name));
+        }
+
+        return keys;
+    }
+
+    private static bool HasQuery(ClientSideCacheCoordinator cache, string key)
+    {
+        var command = new Cmd1(Verbs.StrLen, key);
+
+        if (!ClientSideCacheCoordinator.TryCreateQuery("STRLEN", in command, out var request))
+        {
+            throw new InvalidOperationException("Expected a cacheable query.");
+        }
+
+        return cache.TryGet(in request, out _);
+    }
+
+    private static void CollectUnreachableObjects()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+    }
+
+    [Test]
+    public async Task Count_TracksInsertsReplacementsAndInvalidations()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions { LocalExpiration = null });
+
+        Insert(cache, "value", "one");
+        Insert(cache, "value", "two");
+        await Assert.That(cache.Count).IsEqualTo(1);
+
+        InsertQuery(cache, "length", RespValue.Integer(3));
+        InsertQuery(cache, "length", RespValue.Integer(4));
+        await Assert.That(cache.Count).IsEqualTo(2);
+
+        cache.Invalidate(new RespireKey("value"));
+        await Assert.That(cache.Count).IsEqualTo(1);
+
+        cache.Invalidate(new RespireKey("length"));
+        await Assert.That(cache.Count).IsEqualTo(0);
     }
 
     [Test]

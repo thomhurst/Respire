@@ -262,12 +262,15 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     private long _invalidations;
     private long _evictions;
     private long _continuityFlushes;
+    // Cached so full flushes do not allocate a new delegate for each replacement store.
+    private readonly Action<CacheRemoval> _recordRemoval;
 
     public ClientSideCacheCoordinator(RespireClientSideCacheOptions options)
     {
         _options = options;
         _keyPrefixes = ClientCachePrefixSet.Create(options.KeyPrefixes);
-        _store = new CacheStore(options, RecordRemoval);
+        _recordRemoval = RecordRemoval;
+        _store = new CacheStore(options, _recordRemoval);
     }
 
     public int Count => Volatile.Read(ref _store).Count;
@@ -1207,6 +1210,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     {
         BeginSharedReadInvalidation();
         int removed;
+        // The replacement is unpublished until the exchange below, so build it outside _queryLock.
+        var replacement = new CacheStore(_options, _recordRemoval);
 
         try
         {
@@ -1219,7 +1224,6 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                 Interlocked.Increment(ref _continuityEpoch);
                 Interlocked.Increment(ref _queryEpoch);
-                var replacement = new CacheStore(_options, RecordRemoval);
                 // Retirement takes the old store's _removalLock while _queryLock is held;
                 // preserve this query-then-removal order for publication and full flushes.
                 removed = Interlocked.Exchange(ref _store, replacement).Retire();
@@ -1617,7 +1621,30 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // Publish before the first insertion and never reset after removals. A zero value
         // lets write-only clients skip store gates; the coordinator still fences pending reads.
         private int _hasPublishedEntries;
+        // Like _hasPublishedEntries, but only for query entries, so GET-only stores skip the
+        // dependency gate on invalidation.
+        private int _hasQueryEntries;
+        // Entries in both maps. ConcurrentDictionary.Count takes every bucket lock, so trimming
+        // reads this instead. Written only under _removalLock, next to the map change it counts.
+        private int _count;
         private long _sizeBytes;
+        // Eviction hand, owned by the single trimmer (_trimming). It resumes where the previous
+        // eviction stopped and sweeps _entries then _queries, so capacity pressure rotates through
+        // every entry instead of restarting at bucket 0 and evicting the same keys each time.
+        // Each sweep snapshots one map's keys, never its values, and clears every slot it visits,
+        // so the hand keeps no evicted or invalidated payload reachable between trims.
+        // Removals the hand did not make can leave their keys in a snapshot's unvisited slots.
+        // _staleSweepKeys counts them; once they reach the live entry count, the next trim drops
+        // both snapshots (see Trim), so stale keys stay below the entries the store accounts for
+        // and are all released when the store empties.
+        private RespireKey[] _entrySweep = [];
+        private int _entrySweepCount;
+        private int _entrySweepIndex;
+        private ClientCacheCommandKey[] _querySweep = [];
+        private int _querySweepCount;
+        private int _querySweepIndex;
+        private bool _sweepingQueries;
+        private int _staleSweepKeys;
         // Read and transition only under _removalLock; Retire is the only transition.
         private StoreState _state;
 
@@ -1633,7 +1660,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             _recordRemoval = recordRemoval;
         }
 
-        public int Count => _entries.Count + _queries.Count;
+        public int Count => Volatile.Read(ref _count);
 
         public long SizeBytes => Interlocked.Read(ref _sizeBytes);
 
@@ -1898,6 +1925,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
                 else if (_entries.TryAdd(key, entry))
                 {
+                    Volatile.Write(ref _count, _count + 1);
                     Interlocked.Add(ref _sizeBytes, size);
                 }
             }
@@ -1959,6 +1987,11 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                         Volatile.Write(ref _hasPublishedEntries, 1);
                     }
 
+                    if (_hasQueryEntries == 0)
+                    {
+                        Volatile.Write(ref _hasQueryEntries, 1);
+                    }
+
                     if (_queries.TryGetValue(query, out var previous))
                     {
                         if (!_queries.TryUpdate(query, entry, previous))
@@ -1971,6 +2004,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                     }
                     else if (_queries.TryAdd(query, entry))
                     {
+                        Volatile.Write(ref _count, _count + 1);
                         Interlocked.Add(ref _sizeBytes, entry.Size);
                     }
                     else
@@ -2018,10 +2052,24 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 reportRemoval = entry is not null && AccountRemoval(entry.Size);
             }
 
-            if (reportRemoval)
+            if (entry is not null)
             {
-                removed++;
+                NoteRemovalOutsideSweep(1);
+
+                if (reportRemoval)
+                {
+                    removed++;
+                }
             }
+
+            // A GET-only store has no dependencies. The coordinator holds _queryLock for both
+            // query publication and invalidation, so this read cannot miss a racing publication.
+            if (Volatile.Read(ref _hasQueryEntries) == 0)
+            {
+                return removed;
+            }
+
+            var removedQueries = 0;
 
             lock (_dependencyLock)
             {
@@ -2042,6 +2090,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                     if (queryEntry is not null)
                     {
+                        removedQueries++;
                         RemoveDependencies(in query, queryEntry.Dependencies);
 
                         if (reportRemoval)
@@ -2052,7 +2101,19 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
             }
 
+            if (removedQueries != 0)
+            {
+                NoteRemovalOutsideSweep(removedQueries);
+            }
+
             return removed;
+        }
+
+        // Call outside every store lock after removing entries the eviction hand did not remove.
+        private void NoteRemovalOutsideSweep(int removed)
+        {
+            Interlocked.Add(ref _staleSweepKeys, removed);
+            Trim();
         }
 
         private bool Remove(in RespireKey key, CacheEntry expected, CacheRemoval reason)
@@ -2071,6 +2132,12 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             RecordRemoval(reason, reportRemoval);
+
+            if (reason != CacheRemoval.Capacity)
+            {
+                NoteRemovalOutsideSweep(1);
+            }
+
             return true;
         }
 
@@ -2086,6 +2153,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // against stale bytes. Reporting stays outside the gates and excludes retired stores.
         private bool AccountRemoval(long size)
         {
+            Volatile.Write(ref _count, _count - 1);
             Interlocked.Add(ref _sizeBytes, -size);
             return _state == StoreState.Active;
         }
@@ -2114,6 +2182,12 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             RecordRemoval(reason, reportRemoval);
+
+            if (reason != CacheRemoval.Capacity)
+            {
+                NoteRemovalOutsideSweep(1);
+            }
+
             return true;
         }
 
@@ -2155,7 +2229,9 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         internal void Trim()
         {
-            while (IsOverCapacity)
+            // A caller that loses the race returns after publishing its change; the owner's
+            // full-fence release below re-reads both conditions, so neither change is missed.
+            while (IsOverCapacity || HasStaleSweepKeys)
             {
                 if (Interlocked.CompareExchange(ref _trimming, 1, 0) != 0)
                 {
@@ -2164,11 +2240,16 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                 try
                 {
+                    if (HasStaleSweepKeys)
+                    {
+                        ReleaseSweepSnapshots();
+                    }
+
                     TrimToCapacity();
                 }
                 finally
                 {
-                    Volatile.Write(ref _trimming, 0);
+                    Interlocked.Exchange(ref _trimming, 0);
                 }
             }
         }
@@ -2176,42 +2257,130 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private bool IsOverCapacity
             => Count > _options.MaxEntries || SizeBytes > _options.MaxSizeBytes;
 
+        // Dropping the snapshots costs the next sweep one copy of the live keys; waiting for at
+        // least that many stale keys keeps the copy amortised over the removals that caused it.
+        private bool HasStaleSweepKeys
+        {
+            get
+            {
+                var stale = Volatile.Read(ref _staleSweepKeys);
+                return stale > 0 && stale >= Count;
+            }
+        }
+
+        // Owned by the trimmer. Any stale key sits in an unvisited slot, so clearing those
+        // releases all of them; the next sweep of each map starts from a fresh snapshot.
+        private void ReleaseSweepSnapshots()
+        {
+            Volatile.Write(ref _staleSweepKeys, 0);
+            Array.Clear(_entrySweep, _entrySweepIndex, _entrySweepCount - _entrySweepIndex);
+            _entrySweepCount = 0;
+            _entrySweepIndex = 0;
+            Array.Clear(_querySweep, _querySweepIndex, _querySweepCount - _querySweepIndex);
+            _querySweepCount = 0;
+            _querySweepIndex = 0;
+        }
+
         private void TrimToCapacity()
         {
+            var idleSweeps = 0;
+
             while (IsOverCapacity)
             {
-                var removed = false;
-
-                foreach (var pair in _entries)
+                if (_sweepingQueries ? TryEvictNextQuery() : TryEvictNextEntry())
                 {
-                    var key = pair.Key;
-                    removed |= Remove(in key, pair.Value, CacheRemoval.Capacity);
+                    idleSweeps = 0;
 
-                    if (!IsOverCapacity)
+                    // An eviction that used up this map's snapshot ends its sweep: move the hand
+                    // to the other map before snapshotting this one again, so both maps rotate.
+                    if (_sweepingQueries
+                        ? _querySweepIndex == _querySweepCount
+                        : _entrySweepIndex == _entrySweepCount)
                     {
-                        break;
+                        _sweepingQueries = !_sweepingQueries;
                     }
+
+                    continue;
                 }
 
-                if (IsOverCapacity)
-                {
-                    foreach (var pair in _queries)
-                    {
-                        var query = pair.Key;
-                        removed |= Remove(in query, pair.Value, CacheRemoval.Capacity);
+                // The hand reached the end of one map's snapshot without a removal. Only the
+                // first such sweep can resume a snapshot taken by an earlier trim, so three
+                // idle sweeps include a fresh, complete pass over both maps: stop when
+                // concurrent removals leave nothing to evict in either.
+                _sweepingQueries = !_sweepingQueries;
 
-                        if (!IsOverCapacity)
-                        {
-                            break;
-                        }
-                    }
-                }
-
-                if (!removed)
+                if (++idleSweeps == 3)
                 {
                     return;
                 }
             }
+        }
+
+        private bool TryEvictNextEntry()
+        {
+            if (_entrySweepIndex == _entrySweepCount)
+            {
+                _entrySweepCount = SnapshotKeys(_entries, ref _entrySweep);
+                _entrySweepIndex = 0;
+            }
+
+            while (_entrySweepIndex < _entrySweepCount)
+            {
+                var key = _entrySweep[_entrySweepIndex];
+                _entrySweep[_entrySweepIndex++] = default;
+
+                if (_entries.TryGetValue(key, out var entry)
+                    && Remove(in key, entry, CacheRemoval.Capacity))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool TryEvictNextQuery()
+        {
+            if (_querySweepIndex == _querySweepCount)
+            {
+                _querySweepCount = SnapshotKeys(_queries, ref _querySweep);
+                _querySweepIndex = 0;
+            }
+
+            while (_querySweepIndex < _querySweepCount)
+            {
+                var query = _querySweep[_querySweepIndex];
+                _querySweep[_querySweepIndex++] = default;
+
+                if (_queries.TryGetValue(query, out var entry)
+                    && Remove(in query, entry, CacheRemoval.Capacity))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        // Copies keys into the reused buffer with one short-lived, lock-free enumeration per sweep.
+        private static int SnapshotKeys<TKey, TValue>(
+            ConcurrentDictionary<TKey, TValue> map,
+            ref TKey[] buffer)
+            where TKey : notnull
+        {
+            var count = 0;
+
+            foreach (var pair in map)
+            {
+                if (count == buffer.Length)
+                {
+                    Array.Resize(ref buffer, Math.Max(16, buffer.Length * 2));
+                }
+
+                buffer[count++] = pair.Key;
+            }
+
+            return count;
         }
     }
 

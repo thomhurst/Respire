@@ -572,7 +572,9 @@ public class TransactionDeadlineTests
 
         var measured = await measurement;
         Console.WriteLine($"Transaction admission allocations (32 commits): timed={measured.Timed}, untimed={measured.Untimed}, control={measured.Control}.");
-        await Assert.That(measured.Timed).IsEqualTo(measured.Untimed);
+        // A timeout must add nothing to admission. The untimed run can include a one-off
+        // allocation unrelated to timeouts (32 bytes on Windows net10.0), so compare one way.
+        await Assert.That(measured.Timed).IsLessThanOrEqualTo(measured.Untimed);
         await Assert.That(measured.Control).IsGreaterThanOrEqualTo(measured.Timed + 32 * 37);
     }
 
