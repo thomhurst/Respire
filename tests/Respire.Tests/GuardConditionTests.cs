@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Respire.Testing;
+using Respire.Tests.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -185,6 +186,102 @@ public class GuardConditionTests
             .Throws<RespireServerException>();
         await Assert.That(pending.Status).IsEqualTo(RespirePendingStatus.Faulted);
         await Assert.That(await client.ExistsAsync("output")).IsFalse();
+    }
+
+    [Test]
+    public async Task ConditionReadsAreSentBeforeAnyReadReplies()
+    {
+        const int guardCount = 3;
+        var readsReceived = 0;
+        var allReadsReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new FakeRespServer(8, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "EXEC" => "*1\r\n+OK\r\n"u8.ToArray(),
+                _ when command.StartsWith("SET ", StringComparison.Ordinal) => "+QUEUED\r\n"u8.ToArray(),
+                _ => null,
+            },
+            // Condition reads get no reply until the test answers them, so a later read reaches
+            // the server only when the client sent it without waiting for the earlier reply.
+            SuppressReply = command =>
+            {
+                if (!command.StartsWith("GET counter:", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                if (Interlocked.Increment(ref readsReceived) == guardCount)
+                {
+                    allReadsReceived.TrySetResult();
+                }
+
+                return true;
+            },
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        await using var transaction = await client.CreateTransactionAsync("output");
+        var pending = transaction.Set("output", "written");
+        var conditions = Enumerable.Range(0, guardCount)
+            .Select(index => RespireCondition.NumberIs("counter:" + index, RespireComparison.LessThan, 10))
+            .ToArray();
+
+        var commit = transaction.CommitAsync(conditions).AsTask();
+        await allReadsReceived.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var commands = server.ReceivedCommands;
+        var connectionIds = server.ReceivedConnectionIds;
+        var firstRead = commands.ToList().IndexOf("GET counter:0");
+        await Assert.That(string.Join(" | ", commands.Skip(firstRead - 1).Take(guardCount + 1)))
+            .IsEqualTo("WATCH counter:0 counter:1 counter:2 | GET counter:0 | GET counter:1 | GET counter:2");
+        await Assert.That(commit.IsCompleted).IsFalse();
+
+        for (var index = 0; index < guardCount; index++)
+        {
+            await server.SendRawAsync("$1\r\n5\r\n"u8.ToArray(), connectionIds[firstRead]);
+        }
+
+        await Assert.That(await commit.WaitAsync(TimeSpan.FromSeconds(10))).IsTrue();
+        await Assert.That(pending.Status).IsEqualTo(RespirePendingStatus.Succeeded);
+        await Assert.That(string.Join(" | ", server.ReceivedCommands.Skip(firstRead + guardCount)))
+            .IsEqualTo("MULTI | SET output written | EXEC");
+    }
+
+    [Test]
+    public async Task FirstDecisiveConditionInGuardOrderDecidesTheCommit()
+    {
+        await using var server = new RespireFakeServer();
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
+        await client.SetAsync("low", "1");
+        await client.SetAsync("high", "9");
+        await client.Lists.LeftPushAsync("list", "item", CancellationToken.None);
+        var low = RespireCondition.NumberIs("low", RespireComparison.LessThan, 5);
+        var high = RespireCondition.NumberIs("high", RespireComparison.LessThan, 5);
+        var missing = RespireCondition.NumberIs("absent", RespireComparison.LessThan, 5);
+        var wrongType = RespireCondition.NumberIs("list", RespireComparison.LessThan, 5);
+
+        // A condition that does not match aborts the commit, wherever it sits among the reads.
+        await Assert.That(await CommitAsync([low, high, low])).IsEqualTo(RespirePendingStatus.Aborted);
+        await Assert.That(await CommitAsync([low, low, missing])).IsEqualTo(RespirePendingStatus.Aborted);
+
+        // A failed read faults the commit unless an earlier condition already did not match.
+        await Assert.That(async () => await CommitAsync([low, wrongType, low])).Throws<RespireServerException>();
+        await Assert.That(async () => await CommitAsync([wrongType, high])).Throws<RespireServerException>();
+        await Assert.That(await CommitAsync([high, wrongType])).IsEqualTo(RespirePendingStatus.Aborted);
+        await Assert.That(await client.ExistsAsync("output")).IsFalse();
+
+        // Every earlier commit settled all its reads, so the watched connections stay usable.
+        await Assert.That(await CommitAsync([low, low, low])).IsEqualTo(RespirePendingStatus.Succeeded);
+        await Assert.That(await client.GetStringAsync("output")).IsEqualTo("written");
+
+        async Task<RespirePendingStatus> CommitAsync(RespireCondition[] conditions)
+        {
+            await using var transaction = await client.CreateTransactionAsync("output");
+            var pending = transaction.Set("output", "written");
+            var committed = await transaction.CommitAsync(conditions);
+            await Assert.That(committed).IsEqualTo(pending.Status == RespirePendingStatus.Succeeded);
+            return pending.Status;
+        }
     }
 
     [Test]
