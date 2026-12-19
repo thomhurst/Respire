@@ -48,6 +48,28 @@ public class ReplicaHealthTests
     }
 
     [Test]
+    public async Task LatestRecordDoesNotHideOrOutliveOtherConnections()
+    {
+        var health = new ReplicaHealth<object>();
+        var older = new object();
+        var latest = new object();
+        await Assert.That(health.Record(older, Ago(1.5), Parse(LinkedReplica))).IsTrue();
+        await Assert.That(health.Record(latest, Stopwatch.GetTimestamp(), Parse(LinkedReplica))).IsTrue();
+
+        await Assert.That(health.Check(latest, Interval)).IsEqualTo(ReplicaValidation.Fresh);
+        await Assert.That(health.Check(older, Interval)).IsEqualTo(ReplicaValidation.Stale);
+
+        await Assert.That(health.Record(latest, Stopwatch.GetTimestamp(), isReplica: false, linkUp: false)).IsFalse();
+        await Assert.That(health.Check(latest, Interval)).IsEqualTo(ReplicaValidation.Required);
+        await Assert.That(health.WasValidated(latest)).IsFalse();
+        await Assert.That(health.Check(older, Interval)).IsEqualTo(ReplicaValidation.Stale);
+
+        // A later record for the same connection replaces its earlier timestamp.
+        await Assert.That(health.Record(older, Stopwatch.GetTimestamp(), Parse(LinkedReplica))).IsTrue();
+        await Assert.That(health.Check(older, Interval)).IsEqualTo(ReplicaValidation.Fresh);
+    }
+
+    [Test]
     public async Task ReplicationLinkStateFollowsTheLatestRoleCheck()
     {
         var health = new ReplicaHealth<object>();

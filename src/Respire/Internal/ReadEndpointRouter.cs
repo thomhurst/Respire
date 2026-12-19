@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Respire.Commands;
 using Respire.Infrastructure;
@@ -29,8 +30,8 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
     private RespireEndpoint[] _replicas = string.IsNullOrWhiteSpace(core.Options.SentinelPrimaryName)
         ? Order(core.Options.ReplicaEndpoints)
         : [];
-    private int _nextReplica;
-    private ReadyReplica? _readyReplica;
+    private readonly SelectionCursor _nextReplica = new();
+    private ReadyTopology? _readyTopology;
     private int _disposed;
     private int _backgroundRefresh;
     // Consecutive failed Sentinel discoveries; grows the retry delay during an outage.
@@ -135,7 +136,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
                 return;
             }
 
-            Volatile.Write(ref _readyReplica, null);
+            InvalidateReadyTopology();
             Interlocked.Exchange(ref _replicas, endpoints);
             core.Circuits?.InvalidateMembership();
         }
@@ -156,10 +157,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         lock (_entriesGate)
         {
             // Removal and retirement ownership must be atomic with the disposal snapshot.
-            if (ReferenceEquals(Volatile.Read(ref _readyReplica)?.Entry, pair.Value))
-            {
-                Volatile.Write(ref _readyReplica, null);
-            }
+            InvalidateReadyTopology();
 
             if (_disposed != 0 || !_entries.TryGetValue(pair.Key, out var current)
                 || !ReferenceEquals(current, pair.Value))
@@ -290,7 +288,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         }
     }
 
-    /// <summary>Observes a fresh, published single-replica route without starting asynchronous selection.</summary>
+    /// <summary>Observes a fresh, published replica route without starting asynchronous selection.</summary>
     internal RespireConnection? TryAcquireReadyConnection(RespireReadFrom readFrom, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
@@ -298,64 +296,113 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         // GetConnectionAsync and direct callers also enter here. Check before
         // an ineligible snapshot can return null and bypass caller cancellation.
         cancellationToken.ThrowIfCancellationRequested();
-        // Multi-endpoint/socket rotation, zone ranking and Nearest keep their existing selectors.
+        // Zone ranking and Nearest keep their existing selectors.
         // Sentinel discovery must still run on schedule, even when this connection is healthy.
         if (readFrom is not (RespireReadFrom.Replica or RespireReadFrom.ReplicaPreferred)
             || core.Options.ReplicaLatencyTolerance is not null
-            || core.Options.Connections != 1 || core.Sentinel is not null && IsSentinelRefreshDue())
+            || core.Sentinel is not null && IsSentinelRefreshDue())
         {
             return null;
         }
 
-        var publication = Volatile.Read(ref _readyReplica);
+        var publication = Volatile.Read(ref _readyTopology);
 
-        if (publication is null || !IsReadyReplicaCurrent(publication))
+        if (publication is null || !IsReadyTopologyCurrent(publication))
         {
-            publication = CaptureReadyReplica();
+            publication = CaptureReadyTopology();
+
+            if (publication is null)
+            {
+                return null;
+            }
         }
 
-        if (publication is null || publication.Entry.IsCoolingDown || publication.Entry.IsReplicationLinkDown)
+        var entries = publication.Entries;
+        Entry entry;
+        var ticket = 0u;
+
+        if (entries.Length == 1)
         {
-            return null;
+            // One replica: the shared cursor cannot change the choice, so skip the atomic.
+            entry = entries[0];
+        }
+        else
+        {
+            // Same ticket and first candidate as GetReplicaFromEndpointsAsync's round-robin.
+            ticket = (uint)Interlocked.Increment(ref _nextReplica.Value);
+            entry = entries[(int)(ticket % (uint)entries.Length)];
         }
 
-        var connection = publication.Entry.TryGetReadyConnection(publication);
+        uint? rotation = null;
+        var connection = entry.IsCoolingDown || entry.IsReplicationLinkDown
+            ? null
+            : entry.TryGetReadyConnection(publication, out rotation);
         // An optimistic snapshot miss always falls back to the full asynchronous selector.
-        if (connection is null || !IsReadyReplicaCurrent(publication))
+        if (connection is null || !IsReadyTopologyCurrent(publication))
         {
+            if (rotation is { } socketTicket)
+            {
+                connection!.Multiplexer?.RestoreReadSelectionRotation(socketTicket);
+            }
+
+            if (entries.Length != 1)
+            {
+                // Return this still-current ticket so the selector starts at the same replica and
+                // then visits the rest in random order. Never rewind a concurrent selector.
+                Interlocked.CompareExchange(ref _nextReplica.Value, unchecked((int)ticket - 1), unchecked((int)ticket));
+            }
+
             return null;
         }
 
         ThrowIfDisposed();
         ObjectDisposedException.ThrowIf(core.Disposed, core);
         cancellationToken.ThrowIfCancellationRequested();
-        // Preserve the selector's shared cursor when a later publication adds replicas.
-        Interlocked.Increment(ref _nextReplica);
         RecordSelection(replica: true);
         return connection;
     }
 
     // The entry dictionary changes only under _entriesGate. Invalidate this identity before
-    // publication/removal, so a warm read can prove membership without hashing the endpoint twice.
-    internal sealed class ReadyReplica(RespireEndpoint[] endpoints, Entry entry)
+    // publication/removal, so a warm read can prove membership without hashing any endpoint.
+    // Entries[i] is the current entry for Endpoints[i].
+    internal sealed class ReadyTopology(RespireEndpoint[] endpoints, Entry[] entries)
     {
         internal RespireEndpoint[] Endpoints
         {
             get;
         } = endpoints;
 
-        internal Entry Entry
+        internal Entry[] Entries
         {
             get;
-        } = entry;
+        } = entries;
     }
 
-    private ReadyReplica? CaptureReadyReplica()
+    // The replica round-robin cursor, on its own cache line: every multi-replica read increments
+    // it, and the topology fields beside it are read on the same path.
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    internal sealed class SelectionCursor
     {
-        // Ineligible multi-replica reads keep their lock-free miss before normal selection.
-        if (Volatile.Read(ref _replicas).Length != 1)
+        [FieldOffset(64)]
+        internal int Value;
+    }
+
+    private ReadyTopology? CaptureReadyTopology()
+    {
+        // Until the selector has created every entry, a read misses here without taking the gate.
+        var known = Volatile.Read(ref _replicas);
+
+        if (known.Length == 0)
         {
             return null;
+        }
+
+        foreach (var endpoint in known)
+        {
+            if (!_entries.ContainsKey(endpoint))
+            {
+                return null;
+            }
         }
 
         lock (_entriesGate)
@@ -366,28 +413,41 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
             }
 
             var endpoints = Volatile.Read(ref _replicas);
+            var current = Volatile.Read(ref _readyTopology);
 
-            if (endpoints.Length != 1 || !_entries.TryGetValue(endpoints[0], out var entry))
+            if (endpoints.Length == 0 || current is not null && ReferenceEquals(current.Endpoints, endpoints))
             {
-                return null;
-            }
-
-            var current = Volatile.Read(ref _readyReplica);
-
-            if (current is not null && ReferenceEquals(current.Endpoints, endpoints) && ReferenceEquals(current.Entry, entry))
-            {
+                // A current publication can only be replaced after the topology changes.
                 return current;
             }
 
-            var publication = new ReadyReplica(endpoints, entry);
-            Volatile.Write(ref _readyReplica, publication);
+            // Publish only when every replica has an entry: the round-robin must keep its full
+            // rotation. Until then, the selector creates the missing entries.
+            var entries = new Entry[endpoints.Length];
+
+            for (var i = 0; i < endpoints.Length; i++)
+            {
+                if (!_entries.TryGetValue(endpoints[i], out var entry))
+                {
+                    return null;
+                }
+
+                entries[i] = entry;
+            }
+
+            var publication = new ReadyTopology(endpoints, entries);
+            Volatile.Write(ref _readyTopology, publication);
             return publication;
         }
     }
 
-    private bool IsReadyReplicaCurrent(ReadyReplica publication)
-        => ReferenceEquals(publication, Volatile.Read(ref _readyReplica))
+    private bool IsReadyTopologyCurrent(ReadyTopology publication)
+        => ReferenceEquals(publication, Volatile.Read(ref _readyTopology))
             && ReferenceEquals(publication.Endpoints, Volatile.Read(ref _replicas));
+
+    // Called under _entriesGate before the replica set changes or an entry is removed. Adding an
+    // entry needs no call: a publication exists only once every current replica has its entry.
+    private void InvalidateReadyTopology() => Volatile.Write(ref _readyTopology, null);
 
     /// <summary>Selects a read endpoint, then rents a separate connection for a blocking read.</summary>
     internal async ValueTask<(DedicatedConnectionPool Pool, RespireConnection Connection, bool IsReplica)> RentDedicatedConnectionAsync(
@@ -725,7 +785,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
             throw new RespireConnectionException("No eligible read replicas are configured or known to Sentinel.");
         }
 
-        var start = (uint)Interlocked.Increment(ref _nextReplica);
+        var start = (uint)Interlocked.Increment(ref _nextReplica.Value);
         var deferredCandidate = false;
         Exception? lastError = null;
         var attempted = false;
@@ -845,7 +905,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         catch (BacklogSelectionRequiredException)
         {
             // Undo only this still-current ticket. Never rewind a concurrent selector.
-            Interlocked.CompareExchange(ref _nextReplica, unchecked((int)start - 1), unchecked((int)start));
+            Interlocked.CompareExchange(ref _nextReplica.Value, unchecked((int)start - 1), unchecked((int)start));
             throw;
         }
         finally { candidates.Dispose(); }
@@ -1005,7 +1065,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
         lock (_entriesGate)
         {
-            Volatile.Write(ref _readyReplica, null);
+            InvalidateReadyTopology();
             entries = _entries.Values.Concat(_retiring.Keys).Distinct().ToArray();
             failures = _retirementFailures?.Snapshot();
             _retirementFailures = null;
@@ -1086,21 +1146,54 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         /// <summary>True when the last ROLE check found the replica's link to its primary down.</summary>
         internal bool IsReplicationLinkDown => _health.IsReplicationLinkDown;
 
-        internal RespireConnection? TryGetReadyConnection(ReadyReplica? publication = null)
+        internal RespireConnection? TryGetReadyConnection(ReadyTopology? publication = null)
         {
+            var connection = TryGetReadyConnection(publication, out var rotation);
+
+            if (rotation is { } ticket)
+            {
+                // Callers without a dispatch keep the socket rotation unchanged.
+                connection!.Multiplexer?.RestoreReadSelectionRotation(ticket);
+            }
+
+            return connection;
+        }
+
+        /// <summary>
+        /// Takes the socket that normal selection would take next, when it is validated and
+        /// accepting commands. <paramref name="rotation"/> is the socket ticket it consumed, which a
+        /// caller that discards the connection hands back with
+        /// <see cref="RespireConnectionMultiplexer.RestoreReadSelectionRotation"/>. A caller passing
+        /// <paramref name="publication"/> took this entry from its <see cref="ReadyTopology.Entries"/>.
+        /// </summary>
+        internal RespireConnection? TryGetReadyConnection(ReadyTopology? publication, out uint? rotation)
+        {
+            rotation = null;
+
             if (_closed || Volatile.Read(ref _multiplexer) is not { IsInitialized: true, IsRetired: false } current)
             {
                 return null;
             }
             // Observation must not start recovery or throw before the normal selector can fall back.
-            var connection = current.GetExistingHealthConnection();
-            return connection is not null && !_closed && ReferenceEquals(current, Volatile.Read(ref _multiplexer))
+            var connection = current.TryGetReadySelectionConnection(out rotation);
+
+            if (connection is not null && !_closed && ReferenceEquals(current, Volatile.Read(ref _multiplexer))
                 && (publication is null
                     ? router.IsCurrent(this) && ContainsEndpoint(Volatile.Read(ref router._replicas), endpoint)
-                    : ReferenceEquals(publication.Entry, this) && router.IsReadyReplicaCurrent(publication))
+                    : router.IsReadyTopologyCurrent(publication))
                 && connection.IsAcceptingCommands
-                && _health.Check(connection, router.RoleRevalidationInterval) == ReplicaValidation.Fresh
-                ? connection : null;
+                && _health.Check(connection, router.RoleRevalidationInterval) == ReplicaValidation.Fresh)
+            {
+                return connection;
+            }
+
+            if (rotation is { } ticket)
+            {
+                current.RestoreReadSelectionRotation(ticket);
+                rotation = null;
+            }
+
+            return null;
         }
 
         internal void MarkFailed() => _health.MarkFailed();
