@@ -42,9 +42,22 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     private readonly RespireHashImportSession? _importSession;
 
     private QueuedConnectionPolicy ConnectionPolicy => new(_importSession);
-    private readonly List<Op> _ops = [];
+    // Execution-completed batches return their op list to this thread on disposal, so a
+    // reused list keeps the capacity of earlier batches instead of growing from empty.
+    private const int MaxCachedOpsCapacity = 1024;
+
+    [ThreadStatic]
+    private static List<Op>? t_cachedOps;
+
+    private static readonly List<Op> s_releasedOps = [];
+
+    private List<Op> _ops = TakeCachedOps();
+    private int _releasedCount;
+    // One fence covers every queued command, so ops read it from the batch instead of copying it.
+    private ClientSideCacheCoordinator.MutationFence _mutationFence;
     private bool _disposed;
     private bool _sent;
+    private bool _completed;
 
     private IRespireBatchStringCommands? _strings;
     private IRespireBatchKeyCommands? _keys;
@@ -96,7 +109,33 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     public bool IsSent => _sent;
 
     /// <summary>Gets the number of queued commands.</summary>
-    public int Count => _ops.Count;
+    public int Count => ReferenceEquals(_ops, s_releasedOps) ? _releasedCount : _ops.Count;
+
+    private static List<Op> TakeCachedOps()
+    {
+        var cached = t_cachedOps;
+
+        if (cached is null)
+        {
+            return [];
+        }
+
+        t_cachedOps = null;
+        return cached;
+    }
+
+    private void ReleaseOps()
+    {
+        var ops = _ops;
+        _releasedCount = ops.Count;
+        _ops = s_releasedOps;
+        ops.Clear();
+
+        if (ops.Capacity <= MaxCachedOpsCapacity)
+        {
+            t_cachedOps = ops;
+        }
+    }
 
     // Deferred command facets, grouped like the client's — synchronous names, same parameter
     // shapes, each returning a RespirePending instead of a ValueTask. Created on first use.
@@ -152,44 +191,82 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     // Root shortcuts, mirroring the client's.
 
     /// <inheritdoc cref="IRespireBatchStringCommands.GetString"/>
-    public RespirePending<string?> GetString(RespireKey key) => Strings.GetString(key);
+    public RespirePending<string?> GetString(RespireKey key)
+        => Add<Cmd1, string?>(
+            "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
+            static (c, v) => ResponseReader.StringOrNull(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Get{T}"/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    public RespirePending<T?> Get<T>(RespireKey key) => Strings.Get<T>(key);
+    public RespirePending<T?> Get<T>(RespireKey key)
+        => Add<Cmd1, T?>(
+            "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
+            static (c, v) => c.DeserializeBorrowed<T>(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.TryGet{T}"/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    public RespirePending<RespireGetResult<T>> TryGet<T>(RespireKey key) => Strings.TryGet<T>(key);
+    public RespirePending<RespireGetResult<T>> TryGet<T>(RespireKey key)
+        => Add<Cmd1, RespireGetResult<T>>(
+            "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
+            static (c, v) => c.TryDeserializeBorrowed<T>(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.GetBytes"/>
-    public RespirePending<byte[]?> GetBytes(RespireKey key) => Strings.GetBytes(key);
+    public RespirePending<byte[]?> GetBytes(RespireKey key)
+        => Add<Cmd1, byte[]?>(
+            "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
+            static (c, v) => ResponseReader.BytesOrNull(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Set(RespireKey, RespireValue, RespireExpiry, RespireSetWhen)"/>
     public RespirePending<bool> Set(
         RespireKey key, RespireValue value, RespireExpiry expiry = default, RespireSetWhen when = RespireSetWhen.Always)
-        => Strings.Set(key, value, expiry, when);
+    {
+        RespireValue.ThrowIfNull(value, nameof(value));
+        SetCommand.ValidateExpiry(expiry);
+        SetCommand.ValidateWhen(when);
+        return Add<SetCommand, bool>(
+            "SET",
+            new SetCommand(_client.Key(in key), value, expiry, when, returnOld: false),
+            static (c, v) => ResponseReader.OkOrNull(in v));
+    }
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Set{T}(RespireKey, T, RespireExpiry, RespireSetWhen)"/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public RespirePending<bool> Set<T>(
         RespireKey key, T value, RespireExpiry expiry = default, RespireSetWhen when = RespireSetWhen.Always)
-        => Strings.Set(key, value, expiry, when);
+    {
+        SetCommand.ValidateExpiry(expiry);
+        SetCommand.ValidateWhen(when);
+        return Add<SetCommand, bool>(
+            "SET",
+            new SetCommand(_client.Key(in key), _client.Serialize(value), expiry, when, returnOld: false),
+            static (c, v) => ResponseReader.OkOrNull(in v));
+    }
 
     /// <inheritdoc cref="IRespireBatchKeyCommands.Delete(ReadOnlySpan{RespireKey})"/>
     public RespirePending<long> Delete(params ReadOnlySpan<RespireKey> keys) => Keys.Delete(keys);
 
     /// <inheritdoc cref="IRespireBatchKeyCommands.Exists"/>
-    public RespirePending<bool> Exists(RespireKey key) => Keys.Exists(key);
+    public RespirePending<bool> Exists(RespireKey key)
+        => Add<Cmd1, bool>(
+            "EXISTS", new Cmd1(Verbs.Exists, _client.Key(in key)),
+            static (c, v) => ResponseReader.Flag(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Increment(RespireKey, long)"/>
-    public RespirePending<long> Increment(RespireKey key, long by = 1) => Strings.Increment(key, by);
+    public RespirePending<long> Increment(RespireKey key, long by = 1)
+        => Add<IncrementCommand, long>(
+            by == 1 ? "INCR" : "INCRBY",
+            new IncrementCommand(Verbs.Incr, Verbs.IncrBy, _client.Key(in key), by),
+            static (c, v) => ResponseReader.Integer(in v));
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Decrement"/>
-    public RespirePending<long> Decrement(RespireKey key, long by = 1) => Strings.Decrement(key, by);
+    public RespirePending<long> Decrement(RespireKey key, long by = 1)
+        => Add<IncrementCommand, long>(
+            by == 1 ? "DECR" : "DECRBY",
+            new IncrementCommand(Verbs.Decr, Verbs.DecrBy, _client.Key(in key), by),
+            static (c, v) => ResponseReader.Integer(in v));
 
     /// <inheritdoc cref="IRespireBatchKeyCommands.Expire"/>
     public RespirePending<bool> Expire(
@@ -238,6 +315,10 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     /// fails. Use <see cref="TryExecuteAsync"/> and <see cref="RespireBatchResult.Failures"/>
     /// to inspect every failure without rethrowing the first one.
     /// </summary>
+#if NET
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+#endif
     public async ValueTask<RespireBatchResult> ExecuteAsync(CancellationToken cancellationToken = default)
     {
         var result = await TryExecuteAsync(cancellationToken).ConfigureAwait(false);
@@ -261,10 +342,15 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             ? TryExecuteHookedAsync(_client.Core.Options.PipelineHook, cancellationToken)
             : TryExecuteCoreAsync(cancellationToken);
 
+#if NET
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+#endif
     private async ValueTask<RespireBatchResult> TryExecuteCoreAsync(CancellationToken cancellationToken, bool admitted = false)
     {
         using var importUsage = admitted ? null : EnterObservedOperation();
         _sent = true;
+        using var completion = new CompletionScope(this, admitted);
         var core = _client.Core;
         var telemetryOperation = "PIPELINE";
         var sentinelStarted = core.Sentinel is null ? default : RespireTelemetry.CaptureBatchStart("PIPELINE", _ops, static op => op.Operation);
@@ -318,10 +404,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         try
         {
-            foreach (var op in _ops)
-            {
-                op.MutationFence = mutationFence;
-            }
+            _mutationFence = mutationFence;
 
             if (core.Cluster is not null && ConnectionPolicy.CanReplayRejectedCommands)
             {
@@ -846,7 +929,12 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             for (var i = 0; i < _ops.Count; i++)
             {
-                _ = await _ops[i].CompleteSendAsync(_client, sends[i]).ConfigureAwait(false);
+                // Most replies have arrived by the time earlier ones are read; publish those
+                // without starting an asynchronous completion for each command.
+                if (!_ops[i].TryCompleteSent(_client, sends[i]))
+                {
+                    _ = await _ops[i].CompleteSendAsync(_client, sends[i]).ConfigureAwait(false);
+                }
             }
 
             return executingConnection;
@@ -911,6 +999,12 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         if (_sent)
         {
+            // An execution still in progress keeps reading its ops.
+            if (_completed)
+            {
+                ReleaseOps();
+            }
+
             return;
         }
 
@@ -921,6 +1015,14 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             operation.Fail(error);
             operation.AllowErrorInspection();
         }
+
+        ReleaseOps();
+    }
+
+    // Marks the outermost execution finished, so disposal may reuse the op list.
+    private readonly struct CompletionScope(RespireBatch batch, bool admitted) : IDisposable
+    {
+        public void Dispose() => batch._completed |= !admitted;
     }
 
     /// <summary>Discards an unsent batch or preserves completed results, using the same disposal pattern as transactions.</summary>
@@ -1236,26 +1338,44 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         ConnectionPolicy.ValidateQueuedCommand(operation);
         var pending = new RespirePending<T>();
-        _ops.Add(new Op<TCommand, T>(operation, command, pending, convert));
+        _ops.Add(new Op<TCommand, T>(this, operation, command, pending, convert));
         return pending;
     }
 
-    private abstract class Op(string operation) : DeferredOperation(operation), RespireConnection.IBatchCommand
+    private abstract class Op(RespireBatch batch, string operation) : DeferredOperation(operation), RespireConnection.IBatchCommand
     {
         internal abstract ClientSideCacheCoordinator.MutationScope ClassifyMutation();
 
-        internal ClientSideCacheCoordinator.MutationFence MutationFence;
-        // Only retry-enabled execution retains replies and snapshot state. Default batches
-        // keep their existing native reply completion path.
+        protected ClientSideCacheCoordinator.MutationFence MutationFence => batch._mutationFence;
+
+        // Retry and script state is rare, so it lives in one lazily allocated object. Only
+        // retry-enabled execution retains replies and snapshot state; default batches keep
+        // their existing native reply completion path.
         private RetryAttempt? _attempt;
 
         private sealed class RetryAttempt
         {
+            internal bool IsActive;
             internal RespValue Reply;
             internal bool HasReply;
             internal Exception? Error;
             internal ImmediateRetryState? Snapshot;
             internal Exception? SnapshotError;
+            // Set only when a script was sent by digest: resends its queued EVAL after NOSCRIPT.
+            internal Func<ValueTask<RespValue>>? SendScriptSource;
+        }
+
+        protected Func<ValueTask<RespValue>>? SendScriptSource
+        {
+            get => _attempt?.SendScriptSource;
+            set => (_attempt ??= new()).SendScriptSource = value;
+        }
+
+        private RetryAttempt ActiveAttempt()
+        {
+            var attempt = _attempt ??= new();
+            attempt.IsActive = true;
+            return attempt;
         }
 
         internal Exception? AttemptError => _attempt?.Error;
@@ -1275,40 +1395,51 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         internal void Snapshot()
         {
-            if (_attempt is not null)
+            if (_attempt is { IsActive: true })
             {
                 return;
             }
 
-            _attempt = new();
+            var attempt = ActiveAttempt();
 
             try
             {
-                _attempt.Snapshot = SnapshotArguments();
+                attempt.Snapshot = SnapshotArguments();
             }
-            catch (Exception error) { _attempt.SnapshotError = error; }
+            catch (Exception error) { attempt.SnapshotError = error; }
         }
 
         internal void ReleaseSnapshot()
         {
-            _attempt?.Snapshot?.Return();
-            _attempt = null;
+            if (_attempt is not { IsActive: true } attempt)
+            {
+                return;
+            }
+
+            attempt.Snapshot?.Return();
+            attempt.IsActive = false;
+            attempt.Reply = default;
+            attempt.HasReply = false;
+            attempt.Error = null;
+            attempt.Snapshot = null;
+            attempt.SnapshotError = null;
         }
 
         internal async ValueTask CaptureReplyAsync(ValueTask<RespValue> reply)
         {
             try
             {
-                _attempt!.Reply = await reply.ConfigureAwait(false);
-                _attempt.HasReply = true;
-                _attempt.Error = _attempt.Reply.IsError ? ResponseReader.ServerError(in _attempt.Reply, Operation) : null;
+                var attempt = ActiveAttempt();
+                attempt.Reply = await reply.ConfigureAwait(false);
+                attempt.HasReply = true;
+                attempt.Error = attempt.Reply.IsError ? ResponseReader.ServerError(in attempt.Reply, Operation) : null;
             }
-            catch (Exception error) { (_attempt ??= new()).Error = error; }
+            catch (Exception error) { ActiveAttempt().Error = error; }
         }
 
         internal void DiscardReply()
         {
-            if (_attempt is null)
+            if (_attempt is not { IsActive: true })
             {
                 return;
             }
@@ -1326,7 +1457,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         internal void CaptureFailure(Exception error)
         {
             DiscardReply();
-            (_attempt ??= new()).Error = error;
+            ActiveAttempt().Error = error;
         }
 
         internal void NormalizeCancellation(CancellationToken callerToken, CancellationToken token, TimeSpan? timeout)
@@ -1378,6 +1509,9 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         public abstract ValueTask<Exception?> CompleteSendAsync(RespireClient client, ValueTask<RespValue> reply);
 
+        // Publishes an already-successful reply synchronously; false leaves the reply unconsumed.
+        public abstract bool TryCompleteSent(RespireClient client, ValueTask<RespValue> reply);
+
         public abstract ValueTask<Task<Exception?>> StartImportAsync(
             RespireClient client, RespireConnection connection, CancellationToken cancellationToken);
 
@@ -1405,15 +1539,13 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     }
 
     private sealed class Op<TCommand, T>(
+        RespireBatch batch,
         string operation,
         TCommand command,
         RespirePending<T> pending,
-        Func<RespireClient, RespValue, T> convert) : Op(operation)
+        Func<RespireClient, RespValue, T> convert) : Op(batch, operation)
         where TCommand : struct, IRespCommand
     {
-        // Set only when a script was sent by digest: resends its queued EVAL after NOSCRIPT.
-        private Func<ValueTask<RespValue>>? _sendScriptSource;
-
         internal override ClientSideCacheCoordinator.MutationScope ClassifyMutation()
             => ClientSideCacheCoordinator.ClassifyMutation(Operation, in command);
 
@@ -1494,7 +1626,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             BatchScriptCommand digest, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
             CommandDeadline deadline)
         {
-            _sendScriptSource = () => client.SendOnConnectionAsync(Operation, connection,
+            SendScriptSource = () => client.SendOnConnectionAsync(Operation, connection,
                 new MutationCommand<TCommand>(command, MutationFence), cancellationToken,
                 observation: observation, commandDeadline: deadline);
             return client.SendOnConnectionAsync(digest.Script!.EvalShaOperation, connection,
@@ -1527,7 +1659,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         private void RetainScriptSource(RespireConnection connection, CancellationToken cancellationToken,
             RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
-            => _sendScriptSource = () => connection.SendAsync(new MutationCommand<TCommand>(command, MutationFence),
+            => SendScriptSource = () => connection.SendAsync(new MutationCommand<TCommand>(command, MutationFence),
                 cancellationToken, commandName: Operation, observation: observation, commandDeadline: deadline);
 
         // NOSCRIPT means Redis did not run the script, so resending its source cannot run it twice.
@@ -1571,7 +1703,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             {
                 RespValue value;
 
-                if (_sendScriptSource is { } sendScriptSource)
+                if (SendScriptSource is { } sendScriptSource)
                 {
                     send = FallBackToScriptSourceAsync(send, observation, sendScriptSource);
                 }
@@ -1747,7 +1879,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             try
             {
-                if (_sendScriptSource is { } sendScriptSource)
+                if (SendScriptSource is { } sendScriptSource)
                 {
                     reply = FallBackToScriptSourceAsync(reply, Observation, sendScriptSource);
                 }
@@ -1759,6 +1891,25 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                 Fail(ex);
                 return ex;
             }
+        }
+
+        public override bool TryCompleteSent(RespireClient client, ValueTask<RespValue> reply)
+        {
+            if (!reply.IsCompletedSuccessfully || SendScriptSource is not null)
+            {
+                return false;
+            }
+
+            try
+            {
+                Complete(client, reply.Result);
+            }
+            catch (Exception ex)
+            {
+                Fail(ex);
+            }
+
+            return true;
         }
 
         private Exception? Complete(RespireClient client, RespValue value)

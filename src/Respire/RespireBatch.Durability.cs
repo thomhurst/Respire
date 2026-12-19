@@ -116,6 +116,7 @@ public sealed partial class RespireBatch
         var core = _client.Core;
 
         _sent = true;
+        using var completion = new CompletionScope(this, admitted);
         var telemetryOperation = operation;
         var started = RespireTelemetry.CaptureBatchStart(operation, _ops, static op => op.Operation);
         RespireTelemetry.OperationScope telemetry = default;
@@ -132,10 +133,7 @@ public sealed partial class RespireBatch
         {
             mutationFence = BeginQueuedMutation(cache, requireAdmission: true);
 
-            foreach (var op in _ops)
-            {
-                op.MutationFence = mutationFence;
-            }
+            _mutationFence = mutationFence;
 
             pool = core.Cluster is { } cluster
                 ? await cluster.GetDedicatedPoolAsync(slot, cancellationToken, discovery: null, observation).ConfigureAwait(false)
