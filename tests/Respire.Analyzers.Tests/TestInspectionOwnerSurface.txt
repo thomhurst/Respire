@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 495 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 496 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 78
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -74,7 +74,7 @@ Respire.ClientSideCacheCoordinator | readonly record struct ReadToken(InflightRe
 Respire.ClientSideCacheCoordinator | readonly struct MutationReference(MutationLease?, long)
 # Operational protected cache-aside reads served from local entries; they expose no inspection state.
 Respire.ClientSideCacheCoordinator | class CacheAsideFreshness(long, double, string)
-Respire.ClientSideCacheCoordinator | class QueryCacheEntry(RespValue, RespireKey[], long, long, CacheAsideFreshness?)
+Respire.ClientSideCacheCoordinator | class QueryCacheEntry(RespValue, RespireKey[], long, long, bool, CacheAsideFreshness?)
 Respire.ClientSideCacheCoordinator | method BeginCacheAsideRead(in QueryRequest) : QueryReadToken
 Respire.ClientSideCacheCoordinator | method CompleteRead(in QueryReadToken, in RespValue, bool, CacheAsideFreshness?) : void
 Respire.ClientSideCacheCoordinator | method CreateCacheAsideRequest(in RespireKey) : QueryRequest
@@ -146,11 +146,12 @@ Respire.ClientSideCacheCoordinator.MutationScope | property All [internal; get] 
 # Count: Respire.ClientSideCacheCoordinator.QueuedMutations | 2
 Respire.ClientSideCacheCoordinator.QueuedMutations | method Add(MutationScope) : void
 Respire.ClientSideCacheCoordinator.QueuedMutations | method Begin(ClientSideCacheCoordinator, bool) : MutationFence
-# Count: Respire.ClientSideCacheCoordinator.QueryCacheEntry | 7
+# Count: Respire.ClientSideCacheCoordinator.QueryCacheEntry | 8
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Dependencies [public; get] : RespireKey[]
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | method SetDecodedText(string, long) : void
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property DecodedText [internal; get] : string?
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property ExpiresAt [public; get] : long
+Respire.ClientSideCacheCoordinator.QueryCacheEntry | property CoarseExpiry [internal; get] : bool
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Size [public; get] : long
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Value [public; get] : RespValue
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Freshness [internal; get] : CacheAsideFreshness?

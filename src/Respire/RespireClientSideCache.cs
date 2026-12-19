@@ -69,7 +69,9 @@ public sealed record RespireClientSideCacheOptions
     /// Defaults to five minutes. Null keeps entries until Redis invalidates them or they are evicted.
     /// </summary>
     /// <remarks>Redis invalidations normally remove changed entries immediately. This bound limits
-    /// staleness while a broken connection is still being detected.</remarks>
+    /// staleness while a broken connection is still being detected. Values of 100 ms or more are
+    /// checked against the system's millisecond tick count, which is cheaper on every hit, so an entry
+    /// can expire up to about 30 ms early but never later than this bound.</remarks>
     public TimeSpan? LocalExpiration
     {
         get; init;
@@ -1595,7 +1597,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     /// <summary>One generation of resident entries; a full flush replaces the whole store.</summary>
     /// <remarks>
     /// Hits are lock-free <see cref="ConcurrentDictionary{TKey, TValue}"/> probes with lazy monotonic
-    /// TTL checks (<see cref="Stopwatch.GetTimestamp"/>): no timer, linked-list mutation, queue growth,
+    /// TTL checks: no timer, linked-list mutation, queue growth,
     /// or global lock. <see cref="RespireClientSideCacheOptions.MaxEntries"/> and
     /// <see cref="RespireClientSideCacheOptions.MaxSizeBytes"/> are hard limits; the first exceeded
     /// triggers eviction, which enumerates only after a limit is crossed so auxiliary state stays
@@ -1604,6 +1606,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     /// </remarks>
     internal sealed class CacheStore
     {
+        // Environment.TickCount64 advances in steps of up to one system timer tick (15.6 ms by default on
+        // Windows, at most 10 ms on Linux). Coarse deadlines end this much early, so a reading that lags at
+        // insertion or at lookup never keeps an entry past its configured local expiration.
+        private const long CoarseClockResolutionMilliseconds = 16;
+
+        // The shortest local expiration that is checked against the coarse millisecond clock.
+        private static readonly TimeSpan CoarseExpiryThreshold = TimeSpan.FromMilliseconds(100);
+
         private readonly ConcurrentDictionary<RespireKey, CacheEntry> _entries = new();
         private readonly ConcurrentDictionary<ClientCacheCommandKey, QueryCacheEntry> _queries = new();
         private readonly Dictionary<RespireKey, HashSet<ClientCacheCommandKey>> _dependencies = new();
@@ -1613,6 +1623,9 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private readonly Lock _removalLock = new();
         private readonly RespireClientSideCacheOptions _options;
         private readonly Action<CacheRemoval> _recordRemoval;
+        // Local expirations of CoarseExpiryThreshold or more are checked against Environment.TickCount64,
+        // which is cheaper per hit than Stopwatch.GetTimestamp; shorter ones need the precise clock.
+        private readonly bool _coarseExpiry;
         private int _trimming;
         // Publish before the first insertion and never reset after removals. A zero value
         // lets write-only clients skip store gates; the coordinator still fences pending reads.
@@ -1631,6 +1644,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             _options = options;
             _recordRemoval = recordRemoval;
+            _coarseExpiry = options.LocalExpiration >= CoarseExpiryThreshold;
         }
 
         public int Count => _entries.Count + _queries.Count;
@@ -1745,7 +1759,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             while (_entries.TryGetValue(key, out var entry))
             {
-                if (entry.ExpiresAt == 0 || Stopwatch.GetTimestamp() < entry.ExpiresAt)
+                if (IsLive(entry.ExpiresAt, _coarseExpiry))
                 {
                     found = entry;
                     return true;
@@ -1765,7 +1779,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             while (_queries.TryGetValue(query, out var entry))
             {
-                if (entry.ExpiresAt == 0 || Stopwatch.GetTimestamp() < entry.ExpiresAt)
+                if (IsLive(entry.ExpiresAt, entry.CoarseExpiry))
                 {
                     value = entry.Value;
                     return true;
@@ -1785,7 +1799,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             while (_queries.TryGetValue(query, out var entry))
             {
-                if (entry.ExpiresAt == 0 || Stopwatch.GetTimestamp() < entry.ExpiresAt)
+                if (IsLive(entry.ExpiresAt, entry.CoarseExpiry))
                 {
                     found = entry;
                     return true;
@@ -1874,7 +1888,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             var payload = response.IsNull ? null : response.AsSpan().ToArray();
-            var expiresAt = ExpirationTimestamp(_options.LocalExpiration);
+            var expiresAt = ExpirationTimestamp(_options.LocalExpiration, _coarseExpiry);
             var entry = new CacheEntry(payload, size, expiresAt, decodedText);
 
             lock (_removalLock)
@@ -1932,14 +1946,17 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 return false;
             }
 
-            var expiresAt = ExpirationTimestamp(_options.LocalExpiration);
+            // A cache-aside freshness deadline is a Stopwatch timestamp that must not outlive the one Redis
+            // applies, so entries that carry one keep the precise clock.
+            var coarseExpiry = _coarseExpiry && freshness is null;
+            var expiresAt = ExpirationTimestamp(_options.LocalExpiration, coarseExpiry);
 
             if (freshness is not null && (expiresAt == 0 || freshness.Deadline < expiresAt))
             {
                 expiresAt = freshness.Deadline;
             }
 
-            entry = new QueryCacheEntry(response.ToOwned(), dependencies, size, expiresAt, freshness);
+            entry = new QueryCacheEntry(response.ToOwned(), dependencies, size, expiresAt, coarseExpiry, freshness);
             return true;
         }
 
@@ -1985,11 +2002,24 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             return true;
         }
 
-        private static long ExpirationTimestamp(TimeSpan? timeToLive)
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool IsLive(long expiresAt, bool coarse)
+            => expiresAt == 0 || (coarse ? Environment.TickCount64 : Stopwatch.GetTimestamp()) < expiresAt;
+
+        private static long ExpirationTimestamp(TimeSpan? timeToLive, bool coarse)
         {
             if (timeToLive is not { } ttl)
             {
                 return 0;
+            }
+
+            if (coarse)
+            {
+                var ticks = Environment.TickCount64;
+                var milliseconds = ttl.TotalMilliseconds - CoarseClockResolutionMilliseconds;
+                return milliseconds >= long.MaxValue - ticks
+                    ? long.MaxValue
+                    : ticks + (long)milliseconds;
             }
 
             var now = Stopwatch.GetTimestamp();
@@ -2249,6 +2279,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         RespireKey[] dependencies,
         long size,
         long expiresAt,
+        bool coarseExpiry,
         CacheAsideFreshness? freshness = null)
     {
         private string? _decodedText;
@@ -2270,6 +2301,10 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             get;
         } = expiresAt;
+
+        /// <summary>True when <see cref="ExpiresAt"/> is an <see cref="Environment.TickCount64"/> value
+        /// rather than a <see cref="Stopwatch.GetTimestamp"/> value.</summary>
+        internal bool CoarseExpiry => coarseExpiry;
 
         // Present only on protected cache-aside payloads.
         internal CacheAsideFreshness? Freshness => freshness;
