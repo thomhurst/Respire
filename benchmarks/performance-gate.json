@@ -769,11 +769,31 @@
       ]
     },
     {
-      "name": "unit-retry",
+      "name": "unit-retry-batch",
       "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
-      "filter": "*UnitRetryBenchmarks*",
-      "expected-case-count": 18,
-      "expected-methods": "Batch,Transaction",
+      "filter": "*UnitRetryBenchmarks.Batch*",
+      "expected-case-count": 9,
+      "expected-methods": "Batch",
+      "redis-server": true,
+      "retry-topologies": true,
+      "retained-memory": true,
+      "retained-memory-stages": "before-connect,connected-idle,after-churn,after-dispose",
+      "retained-memory-dimensions": "owner,policy,method",
+      "paths": [
+        "src/Respire/RespireRetryPolicy.cs",
+        "src/Respire/Internal/CommandRetryPolicy.cs",
+        "src/Respire/Internal/LogicalCommandRetry.cs",
+        "src/Respire/RespireBatch*.cs",
+        "src/Respire/RespireTransaction*.cs",
+        "src/Respire/Batching/*.cs"
+      ]
+    },
+    {
+      "name": "unit-retry-transaction",
+      "fixture": "benchmarks/Respire.Benchmarks/UnitRetryBenchmarks.cs",
+      "filter": "*UnitRetryBenchmarks.Transaction*",
+      "expected-case-count": 9,
+      "expected-methods": "Transaction",
       "redis-server": true,
       "retry-topologies": true,
       "retained-memory": true,
@@ -801,12 +821,40 @@
       ]
     },
     {
-      "name": "utf8-suffix",
+      "name": "utf8-suffix-serialize",
       "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
-      "filter": "*Utf8SuffixBenchmarks*",
-      "expected-case-count": 18,
-      "expected-methods": "Serialize,SerializePrefixed,Single,SinglePrefixed,Pipeline,PipelinePrefixed",
+      "filter": "*Utf8SuffixBenchmarks*Serialize*",
+      "expected-case-count": 6,
+      "expected-methods": "Serialize,SerializePrefixed",
       "zero-allocation-methods": "Serialize,SerializePrefixed",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "utf8-suffix-single",
+      "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
+      "filter": "*Utf8SuffixBenchmarks*Single*",
+      "expected-case-count": 6,
+      "expected-methods": "Single,SinglePrefixed",
+      "paths": [
+        "src/Respire/Protocol/RespWriter.cs",
+        "src/Respire/RespireKey*.cs",
+        "src/Respire/RespireValue*.cs",
+        "src/Respire/Internal/ArgumentFormatting.cs",
+        "src/Respire/Internal/KeyPrefix.cs"
+      ]
+    },
+    {
+      "name": "utf8-suffix-pipeline",
+      "fixture": "benchmarks/Respire.Benchmarks/Utf8SuffixBenchmarks.cs",
+      "filter": "*Utf8SuffixBenchmarks*Pipeline*",
+      "expected-case-count": 6,
+      "expected-methods": "Pipeline,PipelinePrefixed",
       "paths": [
         "src/Respire/Protocol/RespWriter.cs",
         "src/Respire/RespireKey*.cs",
