@@ -21,7 +21,9 @@ confidence interval sits above both baseline intervals and whose mean is slower 
 baseline by more than the class's `regression-threshold` percent, or whose allocation per
 operation exceeds the larger baseline by more than the baselines' spread (the difference between
 them) plus the class's `allocation-tolerance` bytes. The default tolerance is 0, so a case whose
-baselines allocate the same amount is still flagged for any growth. It writes a second matrix with
+baselines allocate the same amount is still flagged for any growth. A class can limit its tolerance
+to the cases whose BenchmarkDotNet parameters include one of its `allocation-tolerance-parameters`
+(for example `Scenario=CoalescedSingle`); its other cases keep a tolerance of 0. It writes a second matrix with
 only the suspected classes, which the workflow measures again. `verdict` turns the job results into
 one pass or fail, and fails on a suspected regression only when the repeat measurement shows it
 again.
@@ -64,7 +66,9 @@ REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-method
 # Class keys that configure the gate itself rather than a benchmark-compare.yml input.
 DEFAULT_THRESHOLD = 5.0
 DEFAULT_ALLOCATION_TOLERANCE = 0
-GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE}
+GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE,
+             "allocation-tolerance-parameters": ""}
+PARAMETER_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^,&=]+")
 PHASES = ("baseline-a", "candidate", "baseline-b")
 MEASURE_PREFIX = "performance-measure-"
 REPEAT_PREFIX = "performance-repeat-"
@@ -130,6 +134,12 @@ def validate(catalog, files=None):
             value = entry["allocation-tolerance"]
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 errors.append(f"{name}: allocation-tolerance must be a non-negative number of bytes")
+        if "allocation-tolerance-parameters" in entry:
+            value = entry["allocation-tolerance-parameters"]
+            if not isinstance(value, str) or not all(PARAMETER_ASSIGNMENT.fullmatch(item) for item in value.split(",")):
+                errors.append(f"{name}: allocation-tolerance-parameters must be comma-separated Name=Value parameters")
+            if not entry.get("allocation-tolerance"):
+                errors.append(f"{name}: allocation-tolerance-parameters needs a positive allocation-tolerance")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
@@ -254,10 +264,12 @@ def plan(arguments):
 
 
 def limits(catalog, name):
-    """Return the class's latency threshold in percent and allocation tolerance in bytes."""
+    """Return the class's latency threshold in percent, allocation tolerance in bytes, and the
+    parameters that scope the tolerance (empty when it applies to every case)."""
     entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
     return (float(entry.get("regression-threshold", DEFAULT_THRESHOLD)),
-            int(entry.get("allocation-tolerance", DEFAULT_ALLOCATION_TOLERANCE)))
+            int(entry.get("allocation-tolerance", DEFAULT_ALLOCATION_TOLERANCE)),
+            frozenset(filter(None, entry.get("allocation-tolerance-parameters", "").split(","))))
 
 
 def identity(case):
@@ -298,14 +310,15 @@ def class_directory(root, prefix, name, only):
     return matches[0]
 
 
-def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TOLERANCE):
+def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TOLERANCE, tolerance_parameters=frozenset()):
     """Return suspected regressions, one per case and kind, in case order.
 
     An allocation is suspected only when it exceeds the larger baseline by more than the spread
     between the two baselines plus `allocation_tolerance` bytes. Two baselines of the same code
     that differ show how much the case's allocation varies between runs; a candidate inside that
     band is noise. Equal baselines leave only the tolerance, so with the default of 0 any growth
-    of a fixed allocation is suspected.
+    of a fixed allocation is suspected. When `tolerance_parameters` is not empty, only a case whose
+    BenchmarkDotNet parameters include one of them gets the tolerance; every other case gets 0.
     """
     findings = []
     for key in sorted(phases["candidate"]):
@@ -323,11 +336,14 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
         allocated = [(case.get("Memory") or {}).get("BytesAllocatedPerOperation") for case in (a, candidate, b)]
         if None not in allocated:
             spread = abs(allocated[0] - allocated[2])
-            limit = max(allocated[0], allocated[2]) + spread + allocation_tolerance
+            tolerance = allocation_tolerance
+            if tolerance_parameters and tolerance_parameters.isdisjoint(candidate.get("Parameters", "").split("&")):
+                tolerance = 0
+            limit = max(allocated[0], allocated[2]) + spread + tolerance
             if allocated[1] > limit:
                 findings.append({"case": key, "label": label, "kind": "allocation",
                                  "detail": f"{allocated[1]} B per operation against {allocated[0]} B (A) and {allocated[2]} B (B); "
-                                           f"limit {limit} B (baseline spread {spread} B, tolerance {allocation_tolerance} B)"})
+                                           f"limit {limit} B (baseline spread {spread} B, tolerance {tolerance} B)"})
     return findings
 
 

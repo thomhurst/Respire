@@ -119,6 +119,7 @@
       "expected-methods": "HotGetOrSet,MissBurst",
       "redis-server": true,
       "allocation-tolerance": 128,
+      "allocation-tolerance-parameters": "Scenario=CoalescedSingle,Scenario=CoalescedBurst",
       "paths": [
         "src/Respire/RespireClient.CacheAside.cs",
         "src/Respire/RespireCacheAsideOptions.cs",
@@ -150,6 +151,7 @@
       "expected-methods": "GetMissBurst,GetManyMissBurst,HashGetMissBurst,HotGet",
       "redis-server": true,
       "allocation-tolerance": 128,
+      "allocation-tolerance-parameters": "Scenario=CoalescedSingle,Scenario=CoalescedBurst",
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/RespireClient.HashCache.cs",

@@ -130,10 +130,33 @@ class CatalogTests(unittest.TestCase):
 
     def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_zero(self):
         catalog = json.loads(json.dumps(SAMPLE))
-        self.assertEqual(limits(catalog, "parser"), (5.0, 0))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset()))
         catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
-        self.assertEqual(limits(catalog, "parser"), (10.0, 64))
+        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset()))
         self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
+
+    def test_allocation_tolerance_parameters_scope_the_tolerance(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0].update({"allocation-tolerance": 128,
+                                      "allocation-tolerance-parameters": "Scenario=CoalescedSingle,Scenario=CoalescedBurst"})
+        self.assertEqual([error for error in validate(catalog) if "allocation-tolerance" in error], [])
+        self.assertEqual(limits(catalog, "parser"),
+                         (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"})))
+        self.assertNotIn("allocation_tolerance_parameters", matrix(catalog, ["parser"])["include"][0])
+
+    def test_allocation_tolerance_parameters_must_be_assignments_beside_a_tolerance(self):
+        shape = "parser: allocation-tolerance-parameters must be comma-separated Name=Value parameters"
+        needs = "parser: allocation-tolerance-parameters needs a positive allocation-tolerance"
+        for options, expected in ((({"allocation-tolerance": 64, "allocation-tolerance-parameters": "Size=1"}), []),
+                                  (({"allocation-tolerance": 64, "allocation-tolerance-parameters": "Size"}), [shape]),
+                                  (({"allocation-tolerance": 64, "allocation-tolerance-parameters": "Size=1,"}), [shape]),
+                                  (({"allocation-tolerance": 64, "allocation-tolerance-parameters": ["Size=1"]}), [shape]),
+                                  (({"allocation-tolerance-parameters": "Size=1"}), [needs]),
+                                  (({"allocation-tolerance": 0, "allocation-tolerance-parameters": "Size=1"}), [needs])):
+            with self.subTest(options=options):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0].update(options)
+                self.assertEqual([error for error in validate(catalog) if "allocation-tolerance-parameters" in error], expected)
 
     def test_retry_topologies_must_be_a_boolean_beside_the_redis_server(self):
         for options, expected in (({"retry-topologies": True, "redis-server": True}, []),
@@ -340,6 +363,22 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(self.allocations(346720, 346863, 346706, tolerance=128), ["allocation"])
         self.assertEqual(self.allocations(0, 64, 0, tolerance=64), [])
         self.assertEqual(self.allocations(0, 65, 0, tolerance=64), ["allocation"])
+
+    def test_scoped_tolerance_applies_only_to_cases_with_a_listed_parameter(self):
+        scoped = frozenset({"Scenario=CoalescedSingle"})
+
+        def kinds(parameters, candidate):
+            cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (6890, candidate, 6890)]
+            return [finding["kind"] for finding in detect(phases(*cases), 5.0, 128, scoped)]
+
+        self.assertEqual(kinds("Scenario=CoalescedSingle", 7018), [])
+        self.assertEqual(kinds("Scenario=CoalescedSingle", 7019), ["allocation"])
+        self.assertEqual(kinds("Count=2&Scenario=CoalescedSingle", 7018), [])
+        self.assertEqual(kinds("Scenario=DefaultSingle", 6891), ["allocation"])
+        self.assertEqual(kinds("Scenario=CoalescedSingleton", 6891), ["allocation"])
+        findings = detect(phases(*(case(100, 98, 102, allocated, parameters="Scenario=DefaultSingle")
+                                   for allocated in (24, 48, 24))), 5.0, 128, scoped)
+        self.assertIn("tolerance 0 B", findings[0]["detail"])
 
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
