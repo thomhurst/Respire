@@ -868,6 +868,28 @@ public class ClientSideCacheCoordinatorTests
     }
 
     [Test]
+    public async Task CoarseExpiry_KeepsEntryUntilLocalExpirationThenEvictsIt()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            LocalExpiration = TimeSpan.FromMilliseconds(250),
+        });
+        Insert(cache, "key", "value");
+        InsertQuery(cache, "length", RespValue.Integer(5));
+        var key = new RespireKey("key");
+
+        await Assert.That(cache.TryGet(in key, out _)).IsTrue();
+        await Assert.That(TryReadQuery(cache, "length")).IsTrue();
+        await Assert.That(cache.Count).IsEqualTo(2);
+
+        await Task.Delay(400);
+
+        await Assert.That(cache.TryGet(in key, out _)).IsFalse();
+        await Assert.That(TryReadQuery(cache, "length")).IsFalse();
+        await Assert.That(cache.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task BinaryKeys_DoNotCollide()
     {
         var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions());
@@ -1121,6 +1143,18 @@ public class ClientSideCacheCoordinatorTests
         }
 
         return response.AsString();
+    }
+
+    private static bool TryReadQuery(ClientSideCacheCoordinator cache, RespireValue key)
+    {
+        var command = new Cmd1(Verbs.StrLen, key);
+
+        if (!ClientSideCacheCoordinator.TryCreateQuery("STRLEN", in command, out var request))
+        {
+            throw new InvalidOperationException("Expected a cacheable query.");
+        }
+
+        return cache.TryGet(in request, out _);
     }
 
     private static void InsertQuery(
