@@ -256,6 +256,8 @@ public sealed partial class RespireClient
 
         public bool TransferOwnership => false;
 
+        public bool ConvertsOnResult => false;
+
         public string? Convert(in RespValue response) => ResponseReader.StringOrNull(in response);
 
         public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
@@ -277,6 +279,8 @@ public sealed partial class RespireClient
         public bool ObserveDuration => true;
 
         public bool TransferOwnership => false;
+
+        public bool ConvertsOnResult => false;
 
         public byte[]? Convert(in RespValue response) => ResponseReader.BytesOrNull(in response);
 
