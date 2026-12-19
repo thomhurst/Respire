@@ -206,7 +206,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private AvailabilityZoneTelemetry.Counter? _zoneReads;
     private static long _nextDiagnosticId;
     private readonly long _diagnosticId = Interlocked.Increment(ref _nextDiagnosticId);
-    private int _responseTimeoutSuppressions;
+    private long _responseTimeoutSuppressions;
     private Exception? _abortReason;
     private readonly IConnectionGeneration? _generation;
     private readonly bool _replaceOnReadOnlyReply;
@@ -1696,7 +1696,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         where TCommand : struct, IRespCommand
     {
         observation.UseEndpoint(new(Host, Port), cancellationToken);
-        Interlocked.Increment(ref _responseTimeoutSuppressions);
+        ResponseTimeoutSuppression.Begin(ref _responseTimeoutSuppressions);
 
         try
         {
@@ -1708,7 +1708,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
         finally
         {
-            Interlocked.Decrement(ref _responseTimeoutSuppressions);
+            ResponseTimeoutSuppression.End(ref _responseTimeoutSuppressions);
         }
     }
 
@@ -1722,7 +1722,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         where TPrefix : struct, IRespCommand
         where TCommand : struct, IRespCommand
     {
-        Interlocked.Increment(ref _responseTimeoutSuppressions);
+        ResponseTimeoutSuppression.Begin(ref _responseTimeoutSuppressions);
 
         try
         {
@@ -1733,7 +1733,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
         finally
         {
-            Interlocked.Decrement(ref _responseTimeoutSuppressions);
+            ResponseTimeoutSuppression.End(ref _responseTimeoutSuppressions);
         }
     }
 
@@ -1755,7 +1755,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         observation.UseEndpoint(new(Host, Port), cancellationToken);
-        Interlocked.Increment(ref _responseTimeoutSuppressions);
+        ResponseTimeoutSuppression.Begin(ref _responseTimeoutSuppressions);
 
         try
         {
@@ -1765,7 +1765,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 pinToConnection: pinToConnection, observation: observation, errorAttempts: errorAttempts,
                 armCommandDeadline: false).ConfigureAwait(false);
         }
-        finally { Interlocked.Decrement(ref _responseTimeoutSuppressions); }
+        finally { ResponseTimeoutSuppression.End(ref _responseTimeoutSuppressions); }
     }
 
     /// <summary>Sends a command and translates a RESP error reply when its result is consumed.</summary>
@@ -4350,7 +4350,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 #endif
     private async ValueTask<bool> AwaitBulkStreamBackpressureAsync(ValueTask<FlushResult> flush)
     {
-        Interlocked.Increment(ref _responseTimeoutSuppressions);
+        ResponseTimeoutSuppression.Begin(ref _responseTimeoutSuppressions);
 
         try
         {
@@ -4362,7 +4362,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             // Restart the deadline before re-enabling the watchdog so it never judges the
             // resumed read against a timestamp taken before the consumer stalled.
             RestartResponseDeadline();
-            Interlocked.Decrement(ref _responseTimeoutSuppressions);
+            ResponseTimeoutSuppression.End(ref _responseTimeoutSuppressions);
         }
     }
 
@@ -5069,7 +5069,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     return;
                 }
 
-                if (_responseTimeout is not { } timeout || Volatile.Read(ref _responseTimeoutSuppressions) != 0)
+                if (_responseTimeout is not { } timeout
+                    || ResponseTimeoutSuppression.IsActive(Volatile.Read(ref _responseTimeoutSuppressions)))
                 {
                     await DelayWatchdogAsync(_responseTimeout ?? MaxWatchdogSleep, cancellationToken).ConfigureAwait(false);
                     continue;
@@ -5101,11 +5102,15 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 // The timeout appears elapsed. Check suppression before sampling again: a consumer stall writes
                 // its restart before it re-enables the watchdog, so a stall that ends before this check is
-                // visible to the sample, and one that ends after it was still suppressing the watchdog here.
+                // visible to the sample, and one that is still running suppresses the claim. Every suppression
+                // start and end changes the state, so the claim also fails if a stall began after this check,
+                // even one that has already ended and restarted the deadline after the sample.
                 // A reply, a read or a restart since the first sample moves the start, and the claim fails if a
                 // reply is published after the sample. A read that lands between the sample and the claim
                 // arrived after the connection was silent for the whole timeout, so the claim may still win.
-                if (Volatile.Read(ref _responseTimeoutSuppressions) != 0)
+                var suppression = Volatile.Read(ref _responseTimeoutSuppressions);
+
+                if (ResponseTimeoutSuppression.IsActive(suppression))
                 {
                     continue;
                 }
@@ -5114,6 +5119,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 if (!_receiveProgress.TryGetPendingDeadline(out var receivedReplies, out deadlineStart)
                     || TimeSpan.FromMilliseconds(now - deadlineStart) < MaintenanceTimeout(timeout, now, out _, out _)
+                    || Volatile.Read(ref _responseTimeoutSuppressions) != suppression
                     || !_receiveProgress.TryClaimTimeout(receivedReplies))
                 {
                     continue;

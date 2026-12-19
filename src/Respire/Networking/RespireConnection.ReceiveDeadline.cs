@@ -26,6 +26,23 @@ internal sealed partial class RespireConnection
 
     internal readonly record struct ReceiveSample(long CompletedReplies, bool Waiting);
 
+    /// <summary>
+    /// Tracks consumer stalls and blocking commands that suspend the response deadline. The low 32 bits count
+    /// active suppressions, and each start also advances the high 32 bits, so every start and end changes the
+    /// state. The watchdog compares the state before and after its final sample to tell whether a suppression
+    /// started or ended in between.
+    /// </summary>
+    internal static class ResponseTimeoutSuppression
+    {
+        private const long StartIncrement = (1L << 32) | 1;
+
+        internal static void Begin(ref long state) => Interlocked.Add(ref state, StartIncrement);
+
+        internal static void End(ref long state) => Interlocked.Decrement(ref state);
+
+        internal static bool IsActive(long state) => (state & uint.MaxValue) != 0;
+    }
+
     // The response deadline runs without a lock. The flush loop is the only writer of SentReplyCount and
     // PendingSinceTimestamp; the receive loop is the only writer of ReceivedReplyCount, LastReadTimestamp and
     // RestartTimestamp, except for the watchdog's terminal claim CAS. Each writer stores a timestamp before the

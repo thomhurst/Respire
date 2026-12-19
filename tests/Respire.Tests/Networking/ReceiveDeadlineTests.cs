@@ -166,6 +166,27 @@ public class ReceiveDeadlineTests
     }
 
     [Test]
+    public async Task ASuppressionThatStartsAndEndsChangesTheSuppressionState()
+    {
+        long state = 0;
+        var beforeStall = state;
+
+        RespireConnection.ResponseTimeoutSuppression.Begin(ref state);
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsTrue();
+
+        RespireConnection.ResponseTimeoutSuppression.Begin(ref state);
+        RespireConnection.ResponseTimeoutSuppression.End(ref state);
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsTrue();
+
+        RespireConnection.ResponseTimeoutSuppression.End(ref state);
+
+        // The watchdog's final claim compares against the state it read before sampling, so a whole stall
+        // between that read and the claim must still be visible.
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsFalse();
+        await Assert.That(state).IsNotEqualTo(beforeStall);
+    }
+
+    [Test]
     public async Task SendAndReceiveCountersCannotShareACacheLine()
     {
         var firstFlushField = Math.Min(DeadlineState.OffsetOf("SentReplyCount"), DeadlineState.OffsetOf("PendingSinceTimestamp"));

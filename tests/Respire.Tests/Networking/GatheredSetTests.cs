@@ -484,7 +484,7 @@ public sealed class GatheredSetTests
             var suppressions = typeof(RespireConnection).GetField("_responseTimeoutSuppressions",
                 BindingFlags.Instance | BindingFlags.NonPublic)!;
 
-            while ((int)suppressions.GetValue(connection)! == 0)
+            while (!RespireConnection.ResponseTimeoutSuppression.IsActive((long)suppressions.GetValue(connection)!))
             {
                 await Task.Delay(1, guard.Token);
             }
