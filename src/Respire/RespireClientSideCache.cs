@@ -241,6 +241,8 @@ public interface IRespireClientSideCache
 internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCache
 {
     private const int EntryOverhead = 64;
+    // A dependency index slot: the RespireKey copy, its hash and chain fields, and the dependent reference.
+    private const int DependencyOverhead = 64;
     private const int MaxIdleQueryLeases = 64;
     private const int MaxPooledQueryDependencies = 16;
     private const int MaxIdleQueryStates = 256;
@@ -357,9 +359,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
     internal bool TryGetHit(in QueryRequest request, out RespValue value)
     {
-        var query = request.Query;
-
-        if (!Volatile.Read(ref _store).TryGet(in query, out value))
+        if (!Volatile.Read(ref _store).TryGet(in request.Query, out value))
         {
             return false;
         }
@@ -370,9 +370,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
     internal bool TryGetStringHit(in QueryRequest request, out string? value)
     {
-        var query = request.Query;
-
-        if (!Volatile.Read(ref _store).TryGetString(in query, out value))
+        if (!Volatile.Read(ref _store).TryGetString(in request.Query, out value))
         {
             return false;
         }
@@ -422,10 +420,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     }
 
     internal bool TryPeek(in QueryRequest request, out RespValue value)
-    {
-        var query = request.Query;
-        return Volatile.Read(ref _store).TryGet(in query, out value);
-    }
+        => Volatile.Read(ref _store).TryGet(in request.Query, out value);
 
     internal static bool TryCreateQuery<TCommand>(
         string operation,
@@ -451,9 +446,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     internal bool TryGet(in QueryRequest request, out RespValue value)
     {
         var store = Volatile.Read(ref _store);
-        var query = request.Query;
 
-        if (store.TryGet(in query, out value))
+        if (store.TryGet(in request.Query, out value))
         {
             RecordRequest(hit: true);
             return true;
@@ -465,20 +459,20 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
     internal QueryReadToken BeginRead(string operation, in QueryRequest request)
     {
-        var query = request.Query.Snapshot();
-        var primaryKey = request.PrimaryKey;
-        var dependencies = CreateDependencies(operation, in query, in primaryKey);
+        var query = ClientCacheQueryKey.Create(in request.Query);
+        var owned = query.AsCommandKey();
+        var dependencies = CreateDependencies(operation, in owned, in request.PrimaryKey);
         var canCache = CanTrackAll(dependencies);
 
         lock (_queryLock)
         {
-            return RegisterQueryRead(in query, dependencies, canCache ? RentQueryRead(dependencies.Length) : null);
+            return RegisterQueryRead(query, dependencies, canCache ? RentQueryRead(dependencies.Length) : null);
         }
     }
 
     // Call under _queryLock. Query dependency states use this gate, not the separate
     // GET states in _inflight, so publication and invalidation share one lock order.
-    private QueryReadToken RegisterQueryRead(in ClientCacheCommandKey query, RespireKey[] dependencies, QueryReadLease? lease)
+    private QueryReadToken RegisterQueryRead(ClientCacheQueryKey query, RespireKey[] dependencies, QueryReadLease? lease)
     {
         if (lease is not null)
         {
@@ -535,9 +529,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
             }
 
-            var query = token.Query;
-
-            if (!token.Store.TryCreateEntry(in query, token.Dependencies, in response, freshness, out var entry))
+            if (!token.Store.TryCreateEntry(token.Query, token.Dependencies, in response, freshness, out var entry))
             {
                 return;
             }
@@ -546,7 +538,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             {
                 if (CanPublishQuery(in token))
                 {
-                    published = token.Store.Set(in query, entry);
+                    published = token.Store.Set(entry);
                 }
                 // Retire dependencies under the publication gate we already own.
                 ReleaseQueryRead(lease, token.LeaseGeneration);
@@ -590,8 +582,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             ReleaseQueryRead(lease, token.LeaseGeneration);
-            var query = token.Query;
-            var rebased = RegisterQueryRead(in query, token.Dependencies, RentQueryRead(token.Dependencies.Length));
+            var rebased = RegisterQueryRead(token.Query, token.Dependencies, RentQueryRead(token.Dependencies.Length));
             // A new tracking socket restores continuity, but cannot undo an invalidation
             // observed before its handshake completed, even after the writer retired.
             return rebased with { CanCache = canCache && rebased.CanCache, FullInvalidationEpoch = token.FullInvalidationEpoch };
@@ -1515,10 +1506,16 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     internal bool TryPeekRead(in RespireKey key, out GetReadResult result)
         => Volatile.Read(ref _store).TryGetRead(in key, out result);
 
-    internal readonly record struct QueryRequest(ClientCacheCommandKey Query, RespireKey PrimaryKey);
+    // Fields rather than positional properties let hit paths pass the 264-byte identity by reference.
+    internal readonly record struct QueryRequest(ClientCacheCommandKey Query, RespireKey PrimaryKey)
+    {
+        internal readonly ClientCacheCommandKey Query = Query;
+
+        internal readonly RespireKey PrimaryKey = PrimaryKey;
+    }
 
     internal readonly record struct QueryReadToken(
-        ClientCacheCommandKey Query,
+        ClientCacheQueryKey Query,
         RespireKey[] Dependencies,
         long QueryEpoch,
         long ContinuityEpoch,
@@ -1605,8 +1602,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     /// or global lock. <see cref="RespireClientSideCacheOptions.MaxEntries"/> and
     /// <see cref="RespireClientSideCacheOptions.MaxSizeBytes"/> are hard limits; the first exceeded
     /// triggers eviction, which enumerates only after a limit is crossed so auxiliary state stays
-    /// bounded under invalidate/reinsert churn. Size counts deep payloads, decoded GET strings, arguments, dependency keys,
-    /// and a fixed per-entry overhead. A single value larger than the limit is returned uncached.
+    /// bounded under invalidate/reinsert churn. Size counts deep payloads, decoded GET strings, a query's stored key
+    /// and argument array, dependency keys with their index slots, and a fixed per-entry overhead. A single value larger than the limit is returned uncached.
     /// </remarks>
     internal sealed class CacheStore
     {
@@ -1619,8 +1616,13 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private static readonly TimeSpan CoarseExpiryThreshold = TimeSpan.FromMilliseconds(100);
 
         private readonly ConcurrentDictionary<RespireKey, CacheEntry> _entries = new();
-        private readonly ConcurrentDictionary<ClientCacheCommandKey, QueryCacheEntry> _queries = new();
-        private readonly Dictionary<RespireKey, HashSet<ClientCacheCommandKey>> _dependencies = new();
+        // Hit paths look up a caller's identity by reference, without snapshotting or copying it. The lookup is the
+        // only field for the query dictionary: Clear allocates a new store, so a second field costs every clear 8 bytes.
+        private readonly ConcurrentDictionary<ClientCacheQueryKey, QueryCacheEntry>.AlternateLookup<ClientCacheQueryLookup> _queryLookup =
+            new ConcurrentDictionary<ClientCacheQueryKey, QueryCacheEntry>(ClientCacheQueryKeyComparer.Instance)
+                .GetAlternateLookup<ClientCacheQueryLookup>();
+        // Each value is the one dependent ClientCacheQueryKey, or a HashSet once a second query shares the key.
+        private readonly Dictionary<RespireKey, object> _dependencies = new();
         // When both gates are needed, take _dependencyLock before _removalLock, never the reverse.
         // Retirement shares the removal gate so its count is atomic with publication and removal claims.
         private readonly Lock _dependencyLock = new();
@@ -1642,7 +1644,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private int _count;
         private long _sizeBytes;
         // Eviction hand, owned by the single trimmer (_trimming). It resumes where the previous
-        // eviction stopped and sweeps _entries then _queries, so capacity pressure rotates through
+        // eviction stopped and sweeps _entries then the query map, so capacity pressure rotates through
         // every entry instead of restarting at bucket 0 and evicting the same keys each time.
         // Each sweep snapshots one map's keys, never its values, and clears every slot it visits,
         // so the hand keeps no evicted or invalidated payload reachable between trims.
@@ -1653,7 +1655,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         private RespireKey[] _entrySweep = [];
         private int _entrySweepCount;
         private int _entrySweepIndex;
-        private ClientCacheCommandKey[] _querySweep = [];
+        private ClientCacheQueryKey[] _querySweep = [];
         private int _querySweepCount;
         private int _querySweepIndex;
         private bool _sweepingQueries;
@@ -1673,6 +1675,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             _recordRemoval = recordRemoval;
             _coarseExpiry = options.LocalExpiration >= CoarseExpiryThreshold;
         }
+
+        private ConcurrentDictionary<ClientCacheQueryKey, QueryCacheEntry> Queries => _queryLookup.Dictionary;
 
         public int Count => Volatile.Read(ref _count);
 
@@ -1804,18 +1808,10 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         public bool TryGet(in ClientCacheCommandKey query, out RespValue value)
         {
-            while (_queries.TryGetValue(query, out var entry))
+            if (TryGetEntry(in query, out var entry))
             {
-                if (IsLive(entry.ExpiresAt, entry.CoarseExpiry))
-                {
-                    value = entry.Value;
-                    return true;
-                }
-
-                if (Remove(in query, entry, CacheRemoval.Expiration))
-                {
-                    break;
-                }
+                value = entry.Value;
+                return true;
             }
 
             value = default;
@@ -1824,7 +1820,9 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         internal bool TryGetEntry(in ClientCacheCommandKey query, [NotNullWhen(true)] out QueryCacheEntry? found)
         {
-            while (_queries.TryGetValue(query, out var entry))
+            var lookup = new ClientCacheQueryLookup(in query);
+
+            while (_queryLookup.TryGetValue(lookup, out var entry))
             {
                 if (IsLive(entry.ExpiresAt, entry.CoarseExpiry))
                 {
@@ -1832,7 +1830,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                     return true;
                 }
 
-                if (Remove(in query, entry, CacheRemoval.Expiration))
+                if (Remove(entry, CacheRemoval.Expiration))
                 {
                     break;
                 }
@@ -1851,11 +1849,11 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 return false;
             }
 
-            value = GetString(in query, entry);
+            value = GetString(entry);
             return true;
         }
 
-        internal string? GetString(in ClientCacheCommandKey query, QueryCacheEntry entry)
+        internal string? GetString(QueryCacheEntry entry)
         {
             if (entry.DecodedText is { } existing)
             {
@@ -1879,7 +1877,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
                 // As for GET entries, a removed or retired entry still serves this borrowed
                 // lookup without increasing the current store's accounted size.
-                if (_state == StoreState.Retired || !_queries.TryGetValue(query, out var current)
+                if (_state == StoreState.Retired || !Queries.TryGetValue(entry.Query, out var current)
                     || !ReferenceEquals(current, entry))
                 {
                     return decoded;
@@ -1949,7 +1947,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         }
 
         public bool TryCreateEntry(
-            in ClientCacheCommandKey query,
+            ClientCacheQueryKey query,
             RespireKey[] dependencies,
             in RespValue response,
             CacheAsideFreshness? freshness,
@@ -1965,7 +1963,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
             for (var index = 0; index < dependencies.Length; index++)
             {
-                size += dependencies[index].WireLength;
+                size += DependencyOverhead + dependencies[index].WireLength;
             }
 
             if (size > _options.MaxSizeBytes)
@@ -1984,12 +1982,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 expiresAt = freshness.Deadline;
             }
 
-            entry = new QueryCacheEntry(response.ToOwned(), dependencies, size, expiresAt, coarseExpiry, freshness);
+            entry = new QueryCacheEntry(query, response.ToOwned(), dependencies, size, expiresAt, coarseExpiry, freshness);
             return true;
         }
 
-        public bool Set(in ClientCacheCommandKey query, QueryCacheEntry entry)
+        public bool Set(QueryCacheEntry entry)
         {
+            var query = entry.Query;
+
             lock (_dependencyLock)
             {
                 lock (_removalLock)
@@ -2009,17 +2009,22 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                         Volatile.Write(ref _hasQueryEntries, 1);
                     }
 
-                    if (_queries.TryGetValue(query, out var previous))
+                    if (Queries.TryGetValue(query, out var previous))
                     {
-                        if (!_queries.TryUpdate(query, entry, previous))
+                        // TryUpdate keeps the dictionary's original key. Adopt it so the node, the
+                        // entry and the dependency index share one snapshot instead of retaining two.
+                        query = previous.Query;
+                        entry.AdoptStoredQuery(query);
+
+                        if (!Queries.TryUpdate(query, entry, previous))
                         {
                             return false;
                         }
 
-                        RemoveDependencies(in query, previous.Dependencies);
+                        RemoveDependencies(query, previous.Dependencies);
                         Interlocked.Add(ref _sizeBytes, entry.Size - previous.Size);
                     }
-                    else if (_queries.TryAdd(query, entry))
+                    else if (Queries.TryAdd(query, entry))
                     {
                         Volatile.Write(ref _count, _count + 1);
                         Interlocked.Add(ref _sizeBytes, entry.Size);
@@ -2029,7 +2034,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                         return false;
                     }
 
-                    AddDependencies(in query, entry.Dependencies);
+                    AddDependencies(query, entry.Dependencies);
                 }
             }
 
@@ -2103,30 +2108,20 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
             lock (_dependencyLock)
             {
-                if (!_dependencies.Remove(key, out var queries))
+                if (!_dependencies.Remove(key, out var dependents))
                 {
                     return removed;
                 }
 
-                foreach (var query in queries)
+                if (dependents is ClientCacheQueryKey single)
                 {
-                    QueryCacheEntry? queryEntry;
-
-                    lock (_removalLock)
+                    InvalidateQuery(single, ref removed, ref removedQueries);
+                }
+                else
+                {
+                    foreach (var query in (HashSet<ClientCacheQueryKey>)dependents)
                     {
-                        _queries.TryRemove(query, out queryEntry);
-                        reportRemoval = queryEntry is not null && AccountRemoval(queryEntry.Size);
-                    }
-
-                    if (queryEntry is not null)
-                    {
-                        removedQueries++;
-                        RemoveDependencies(in query, queryEntry.Dependencies);
-
-                        if (reportRemoval)
-                        {
-                            removed++;
-                        }
+                        InvalidateQuery(query, ref removed, ref removedQueries);
                     }
                 }
             }
@@ -2137,6 +2132,32 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             }
 
             return removed;
+        }
+
+        // Call under _dependencyLock after detaching the invalidated key's dependents.
+        private void InvalidateQuery(ClientCacheQueryKey query, ref int removed, ref int removedQueries)
+        {
+            QueryCacheEntry? queryEntry;
+            bool reportRemoval;
+
+            lock (_removalLock)
+            {
+                Queries.TryRemove(query, out queryEntry);
+                reportRemoval = queryEntry is not null && AccountRemoval(queryEntry.Size);
+            }
+
+            if (queryEntry is null)
+            {
+                return;
+            }
+
+            removedQueries++;
+            RemoveDependencies(query, queryEntry.Dependencies);
+
+            if (reportRemoval)
+            {
+                removed++;
+            }
         }
 
         // Call outside every store lock after removing entries the eviction hand did not remove.
@@ -2188,19 +2209,17 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             return _state == StoreState.Active;
         }
 
-        private bool Remove(
-            in ClientCacheCommandKey query,
-            QueryCacheEntry expected,
-            CacheRemoval reason)
+        private bool Remove(QueryCacheEntry expected, CacheRemoval reason)
         {
+            var query = expected.Query;
             bool reportRemoval;
 
             lock (_dependencyLock)
             {
                 lock (_removalLock)
                 {
-                    if (!((ICollection<KeyValuePair<ClientCacheCommandKey, QueryCacheEntry>>)_queries)
-                        .Remove(new KeyValuePair<ClientCacheCommandKey, QueryCacheEntry>(query, expected)))
+                    if (!((ICollection<KeyValuePair<ClientCacheQueryKey, QueryCacheEntry>>)Queries)
+                        .Remove(new KeyValuePair<ClientCacheQueryKey, QueryCacheEntry>(query, expected)))
                     {
                         return false;
                     }
@@ -2208,7 +2227,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                     reportRemoval = AccountRemoval(expected.Size);
                 }
 
-                RemoveDependencies(in query, expected.Dependencies);
+                RemoveDependencies(query, expected.Dependencies);
             }
 
             RecordRemoval(reason, reportRemoval);
@@ -2221,33 +2240,54 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             return true;
         }
 
-        private void AddDependencies(
-            in ClientCacheCommandKey query,
-            ReadOnlySpan<RespireKey> dependencies)
+        // Call under _dependencyLock. Most keys have one dependent query, which is stored
+        // directly; a set is allocated only once a second query depends on the same key.
+        private void AddDependencies(ClientCacheQueryKey query, ReadOnlySpan<RespireKey> dependencies)
         {
             foreach (ref readonly var dependency in dependencies)
             {
-                if (!_dependencies.TryGetValue(dependency, out var queries))
-                {
-                    queries = [];
-                    _dependencies.Add(dependency, queries);
-                }
+                ref var dependents = ref CollectionsMarshal.GetValueRefOrAddDefault(_dependencies, dependency, out _);
 
-                queries.Add(query);
+                switch (dependents)
+                {
+                    case null:
+                        dependents = query;
+                        break;
+                    case ClientCacheQueryKey single:
+                        if (!single.Equals(query))
+                        {
+                            dependents = new HashSet<ClientCacheQueryKey>(ClientCacheQueryKeyComparer.Instance) { single, query };
+                        }
+
+                        break;
+                    default:
+                        ((HashSet<ClientCacheQueryKey>)dependents).Add(query);
+                        break;
+                }
             }
         }
 
-        private void RemoveDependencies(
-            in ClientCacheCommandKey query,
-            ReadOnlySpan<RespireKey> dependencies)
+        // Call under _dependencyLock.
+        private void RemoveDependencies(ClientCacheQueryKey query, ReadOnlySpan<RespireKey> dependencies)
         {
             foreach (ref readonly var dependency in dependencies)
             {
-                if (!_dependencies.TryGetValue(dependency, out var queries))
+                if (!_dependencies.TryGetValue(dependency, out var dependents))
                 {
                     continue;
                 }
 
+                if (dependents is ClientCacheQueryKey single)
+                {
+                    if (single.Equals(query))
+                    {
+                        _dependencies.Remove(dependency);
+                    }
+
+                    continue;
+                }
+
+                var queries = (HashSet<ClientCacheQueryKey>)dependents;
                 queries.Remove(query);
 
                 if (queries.Count == 0)
@@ -2373,17 +2413,17 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             if (_querySweepIndex == _querySweepCount)
             {
-                _querySweepCount = SnapshotKeys(_queries, ref _querySweep);
+                _querySweepCount = SnapshotKeys(Queries, ref _querySweep);
                 _querySweepIndex = 0;
             }
 
             while (_querySweepIndex < _querySweepCount)
             {
                 var query = _querySweep[_querySweepIndex];
-                _querySweep[_querySweepIndex++] = default;
+                _querySweep[_querySweepIndex++] = null!;
 
-                if (_queries.TryGetValue(query, out var entry)
-                    && Remove(in query, entry, CacheRemoval.Capacity))
+                if (Queries.TryGetValue(query, out var entry)
+                    && Remove(entry, CacheRemoval.Capacity))
                 {
                     return true;
                 }
@@ -2444,6 +2484,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     }
 
     internal sealed class QueryCacheEntry(
+        ClientCacheQueryKey query,
         RespValue value,
         RespireKey[] dependencies,
         long size,
@@ -2453,6 +2494,13 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     {
         private string? _decodedText;
         private long _size = size;
+
+        /// <summary>The identity this entry was published under; removal and dependency cleanup use it.</summary>
+        public ClientCacheQueryKey Query
+        {
+            get;
+            private set;
+        } = query;
 
         public RespValue Value
         {
@@ -2485,6 +2533,13 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         {
             Interlocked.Add(ref _size, addedSize);
             Volatile.Write(ref _decodedText, text);
+        }
+
+        // Called by CacheStore.Set before publication, under its locks, when the entry replaces one
+        // published under an equal key. Equal keys own equal bytes, so the size is unchanged.
+        internal void AdoptStoredQuery(ClientCacheQueryKey stored)
+        {
+            Query = stored;
         }
     }
 

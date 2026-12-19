@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 496 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 502 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 78
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -62,7 +62,7 @@ Respire.ClientSideCacheCoordinator | property ReuseHashFields [internal; get] : 
 Respire.ClientSideCacheCoordinator | property SharedReadRetirements [internal; get] : long
 Respire.ClientSideCacheCoordinator | property SizeBytes [public; get] : long
 Respire.ClientSideCacheCoordinator | readonly record struct QueryDependencyStamp(QueryDependencyState, long)
-Respire.ClientSideCacheCoordinator | readonly record struct QueryReadToken(ClientCacheCommandKey, RespireKey[], long, long, CacheStore, bool, QueryReadLease?, long, long)
+Respire.ClientSideCacheCoordinator | readonly record struct QueryReadToken(ClientCacheQueryKey, RespireKey[], long, long, CacheStore, bool, QueryReadLease?, long, long)
 Respire.ClientSideCacheCoordinator | readonly record struct QueryRequest(ClientCacheCommandKey, RespireKey)
 # Designated borrowed view; source keys retain readonly/ref and compiled metadata checks stack-only visibility.
 Respire.ClientSideCacheCoordinator | readonly ref struct TestInspection(ClientSideCacheCoordinator)
@@ -74,13 +74,13 @@ Respire.ClientSideCacheCoordinator | readonly record struct ReadToken(InflightRe
 Respire.ClientSideCacheCoordinator | readonly struct MutationReference(MutationLease?, long)
 # Operational protected cache-aside reads served from local entries; they expose no inspection state.
 Respire.ClientSideCacheCoordinator | class CacheAsideFreshness(long, double, string)
-Respire.ClientSideCacheCoordinator | class QueryCacheEntry(RespValue, RespireKey[], long, long, bool, CacheAsideFreshness?)
+Respire.ClientSideCacheCoordinator | class QueryCacheEntry(ClientCacheQueryKey, RespValue, RespireKey[], long, long, bool, CacheAsideFreshness?)
 Respire.ClientSideCacheCoordinator | method BeginCacheAsideRead(in QueryRequest) : QueryReadToken
 Respire.ClientSideCacheCoordinator | method CompleteRead(in QueryReadToken, in RespValue, bool, CacheAsideFreshness?) : void
 Respire.ClientSideCacheCoordinator | method CreateCacheAsideRequest(in RespireKey) : QueryRequest
 Respire.ClientSideCacheCoordinator | method RecordRequest(bool) : void
 Respire.ClientSideCacheCoordinator | method TryPeekCacheAside(in QueryRequest, out CacheAsideHit) : bool
-Respire.ClientSideCacheCoordinator | readonly struct CacheAsideHit(CacheStore, ClientCacheCommandKey, QueryCacheEntry, CacheAsideFreshness)
+Respire.ClientSideCacheCoordinator | readonly struct CacheAsideHit(CacheStore, QueryCacheEntry, CacheAsideFreshness)
 # Count: Respire.ClientSideCacheCoordinator.CacheAsideFreshness | 6
 Respire.ClientSideCacheCoordinator.CacheAsideFreshness | method GetDeadline(long, long) : long
 Respire.ClientSideCacheCoordinator.CacheAsideFreshness | method GetRemainingMilliseconds(long) : long
@@ -106,7 +106,7 @@ Respire.ClientSideCacheCoordinator.CacheStore | method GetString(in RespireKey, 
 Respire.ClientSideCacheCoordinator.CacheStore | method Invalidate(in RespireKey) : int
 Respire.ClientSideCacheCoordinator.CacheStore | method Retire() : int
 Respire.ClientSideCacheCoordinator.CacheStore | method Set(RespireKey, in RespValue, string?) : CacheEntry?
-Respire.ClientSideCacheCoordinator.CacheStore | method Set(in ClientCacheCommandKey, QueryCacheEntry) : bool
+Respire.ClientSideCacheCoordinator.CacheStore | method Set(QueryCacheEntry) : bool
 Respire.ClientSideCacheCoordinator.CacheStore | method Trim() : void
 Respire.ClientSideCacheCoordinator.CacheStore | method TryGet(in ClientCacheCommandKey, out RespValue) : bool
 Respire.ClientSideCacheCoordinator.CacheStore | method TryGet(in RespireKey, out byte[]?) : bool
@@ -115,8 +115,8 @@ Respire.ClientSideCacheCoordinator.CacheStore | method TryGetString(in ClientCac
 Respire.ClientSideCacheCoordinator.CacheStore | method TryGetRead(in RespireKey, out GetReadResult) : bool
 Respire.ClientSideCacheCoordinator.CacheStore | property Count [public; get] : int
 Respire.ClientSideCacheCoordinator.CacheStore | property SizeBytes [public; get] : long
-Respire.ClientSideCacheCoordinator.CacheStore | method GetString(in ClientCacheCommandKey, QueryCacheEntry) : string?
-Respire.ClientSideCacheCoordinator.CacheStore | method TryCreateEntry(in ClientCacheCommandKey, RespireKey[], in RespValue, CacheAsideFreshness?, out QueryCacheEntry?) : bool
+Respire.ClientSideCacheCoordinator.CacheStore | method GetString(QueryCacheEntry) : string?
+Respire.ClientSideCacheCoordinator.CacheStore | method TryCreateEntry(ClientCacheQueryKey, RespireKey[], in RespValue, CacheAsideFreshness?, out QueryCacheEntry?) : bool
 Respire.ClientSideCacheCoordinator.CacheStore | method TryGetEntry(in ClientCacheCommandKey, out QueryCacheEntry?) : bool
 # Count: Respire.ClientSideCacheCoordinator.GetReadResult | 3
 Respire.ClientSideCacheCoordinator.GetReadResult | field Response : RespValue
@@ -146,12 +146,14 @@ Respire.ClientSideCacheCoordinator.MutationScope | property All [internal; get] 
 # Count: Respire.ClientSideCacheCoordinator.QueuedMutations | 2
 Respire.ClientSideCacheCoordinator.QueuedMutations | method Add(MutationScope) : void
 Respire.ClientSideCacheCoordinator.QueuedMutations | method Begin(ClientSideCacheCoordinator, bool) : MutationFence
-# Count: Respire.ClientSideCacheCoordinator.QueryCacheEntry | 8
+# Count: Respire.ClientSideCacheCoordinator.QueryCacheEntry | 10
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Dependencies [public; get] : RespireKey[]
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | method SetDecodedText(string, long) : void
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property DecodedText [internal; get] : string?
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property ExpiresAt [public; get] : long
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property CoarseExpiry [internal; get] : bool
+Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Query [public; get, private set] : ClientCacheQueryKey
+Respire.ClientSideCacheCoordinator.QueryCacheEntry | method AdoptStoredQuery(ClientCacheQueryKey) : void
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Size [public; get] : long
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Value [public; get] : RespValue
 Respire.ClientSideCacheCoordinator.QueryCacheEntry | property Freshness [internal; get] : CacheAsideFreshness?
@@ -168,6 +170,9 @@ Respire.ClientSideCacheCoordinator.QueryReadLease | method Capture(QueryDependen
 Respire.ClientSideCacheCoordinator.QueryReadLease | method ClearDependencies() : void
 Respire.ClientSideCacheCoordinator.QueryReadLease | method GetDependency(int) : QueryDependencyStamp
 Respire.ClientSideCacheCoordinator.QueryReadLease | property Capacity [internal; get] : int
+# Count: Respire.ClientSideCacheCoordinator.QueryRequest | 2
+Respire.ClientSideCacheCoordinator.QueryRequest | field PrimaryKey : RespireKey
+Respire.ClientSideCacheCoordinator.QueryRequest | field Query : ClientCacheCommandKey
 # Count: Respire.ClientSideCacheCoordinator.TrackingProvenance | 6
 Respire.ClientSideCacheCoordinator.TrackingProvenance | field MaximumKeyBytes : int
 Respire.ClientSideCacheCoordinator.TrackingProvenance | field MaximumKeys : int

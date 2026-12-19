@@ -72,12 +72,12 @@ public class RedisMetricSchemaTests
         var key = new RespireKey("query-callback");
         var query = new ClientCacheCommandKey("HGET", "query-callback", "first");
         using var response = RespValue.BulkString("value"u8.ToArray());
-        store.Set(in query, new(response.ToOwned(), [key], 100, capacity ? 0 : 1, coarseExpiry: false));
+        store.Set(new(ClientCacheQueryKey.Create(in query), response.ToOwned(), [key], 100, capacity ? 0 : 1, coarseExpiry: false));
 
         if (capacity)
         {
             var other = new ClientCacheCommandKey("HGET", "query-callback", "second");
-            store.Set(in other, new(response.ToOwned(), [key], 100, 0, coarseExpiry: false));
+            store.Set(new(ClientCacheQueryKey.Create(in other), response.ToOwned(), [key], 100, 0, coarseExpiry: false));
         }
 
         var removal = Task.Run(() =>
@@ -100,7 +100,7 @@ public class RedisMetricSchemaTests
             publication = Task.Run(() =>
             {
                 var next = new ClientCacheCommandKey("HGET", "query-callback", "next");
-                return store.Set(in next, new(response.ToOwned(), [key], 100, 0, coarseExpiry: false));
+                return store.Set(new(ClientCacheQueryKey.Create(in next), response.ToOwned(), [key], 100, 0, coarseExpiry: false));
             });
             await Assert.That(await publication.WaitAsync(TimeSpan.FromSeconds(10))).IsTrue();
         }

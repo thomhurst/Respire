@@ -17,12 +17,11 @@ internal sealed partial class ClientSideCacheCoordinator
     // The caller decides whether an entry elected for early refresh counts as a hit.
     internal bool TryPeekCacheAside(in QueryRequest request, out CacheAsideHit hit)
     {
-        var query = request.Query;
         var store = Volatile.Read(ref _store);
 
-        if (store.TryGetEntry(in query, out var entry) && entry.Freshness is { } freshness)
+        if (store.TryGetEntry(in request.Query, out var entry) && entry.Freshness is { } freshness)
         {
-            hit = new(store, query, entry, freshness);
+            hit = new(store, entry, freshness);
             return true;
         }
 
@@ -30,16 +29,13 @@ internal sealed partial class ClientSideCacheCoordinator
         return false;
     }
 
-    internal readonly struct CacheAsideHit(CacheStore store, ClientCacheCommandKey query, QueryCacheEntry entry,
-        CacheAsideFreshness freshness)
+    internal readonly struct CacheAsideHit(CacheStore store, QueryCacheEntry entry, CacheAsideFreshness freshness)
     {
-        private readonly ClientCacheCommandKey _query = query;
-
         internal RespValue Value => entry.Value;
 
         internal CacheAsideFreshness Freshness => freshness;
 
-        internal string? GetString() => store.GetString(in _query, entry);
+        internal string? GetString() => store.GetString(entry);
     }
 
     /// <summary>The refresh metadata Redis stores beside a protected cache-aside payload.</summary>
