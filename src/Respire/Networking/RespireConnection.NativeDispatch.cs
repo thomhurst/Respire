@@ -17,11 +17,11 @@ internal sealed partial class RespireConnection
         deadline = CommandDeadline.After(_commandTimeoutMilliseconds);
         retirement = null;
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, deadline, out startedBatch);
+            enqueued = TryEnqueue(in command, source, deadline, out flushWake);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(false, deadline, out destination, out deadline, preferredZone: null))
         {
@@ -53,7 +53,7 @@ internal sealed partial class RespireConnection
         }
 
         source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return true;
     }
 

@@ -84,6 +84,49 @@ public class FlushWakeTests
     }
 
     [Test]
+    public async Task ConcurrentProducersAcrossRepeatedFlushLoopParksAreAllAnswered()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var answered = 0;
+
+        // Only the first producer after each park signals; the rest rely on the flush loop
+        // re-checking the buffer before it parks again. Short pipelined rounds with pauses make
+        // the loop park and the wake be claimed again many times while producers race it.
+        var producers = Enumerable.Range(0, 8).Select(producer => Task.Run(async () =>
+        {
+            var sends = new ValueTask<RespValue>[4];
+
+            for (var round = 0; round < 50; round++)
+            {
+                for (var i = 0; i < sends.Length; i++)
+                {
+                    sends[i] = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame));
+                }
+
+                for (var i = 0; i < sends.Length; i++)
+                {
+                    using var reply = await sends[i].AsTask().WaitAsync(deadline.Token);
+
+                    if (reply.AsString() == "PONG")
+                    {
+                        Interlocked.Increment(ref answered);
+                    }
+                }
+
+                if ((round + producer) % 5 == 0)
+                {
+                    await Task.Delay(1, deadline.Token);
+                }
+            }
+        }, deadline.Token)).ToArray();
+
+        await Task.WhenAll(producers).WaitAsync(deadline.Token);
+        await Assert.That(answered).IsEqualTo(8 * 50 * 4);
+    }
+
+    [Test]
     public async Task SequentialCommandsThatParkTheFlushLoopNeverForceAYield()
     {
         await using var server = new FakeRespServer(FakeRespServer.PongReply);

@@ -40,11 +40,11 @@ internal sealed partial class RespireConnection
         var source = MultiReplyPendingResponseSource.Rent(2, 0, commandName, _runContinuationsAsynchronously);
         source.ErrorAttempts = observation.Attempts;
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in prefixed, source, deadline, out startedBatch, 1, retainRepliesBefore: true);
+            enqueued = TryEnqueue(in prefixed, source, deadline, out flushWake, 1, retainRepliesBefore: true);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, deadline, out var target, out var rerouted, preferredZone: null))
         {
@@ -59,7 +59,7 @@ internal sealed partial class RespireConnection
         {
             try
             {
-                startedBatch = await WaitForInflightCapacityAsync(prefixed, source, 1,
+                flushWake = await WaitForInflightCapacityAsync(prefixed, source, 1,
                     cancellationToken, deadline, retainRepliesBefore: true).ConfigureAwait(false);
             }
             catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, deadline, out var target, out var rerouted, preferredZone: null))
@@ -72,7 +72,7 @@ internal sealed partial class RespireConnection
         }
 
         source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, deadline);
     }
 }

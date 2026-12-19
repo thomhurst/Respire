@@ -247,13 +247,13 @@ internal sealed partial class RespireConnection
             var firstPayload = GetFirstStreamedPayload(command, payloadReader, firstChunk, out var completesFrame);
             var requestWriteStart = 0L;
             var write = AppendStreamingFrame(command, includeStart: true, in firstPayload,
-                completesFrame ? source : null, ref requestWriteStart, out var startedBatch, writeObservation,
+                completesFrame ? source : null, ref requestWriteStart, out var flushWake, writeObservation,
                 completionCancellation: effectiveCancellation, completionDeadline: timeoutCancellation);
 
             if (!completesFrame)
             {
                 phase = StreamedSetPhase.HeaderQueued;
-                ScheduleFlush(startedBatch);
+                ScheduleFlush(flushWake);
                 // A peer that stops reading stalls the socket write; every wait is bounded by the
                 // caller, the deadline and connection abort so the failure path can close the
                 // partial frame. The final chunk is left unwritten so it can carry the trailer.
@@ -265,13 +265,13 @@ internal sealed partial class RespireConnection
                 effectiveCancellation.ThrowIfCancellationRequested();
                 var finalPayload = GetFinalStreamedPayload(command, payloadReader);
                 write = AppendStreamingFrame(command, includeStart: false, in finalPayload, source,
-                    ref requestWriteStart, out startedBatch, completionCancellation: effectiveCancellation,
+                    ref requestWriteStart, out flushWake, completionCancellation: effectiveCancellation,
                     completionDeadline: timeoutCancellation);
             }
 
             phase = StreamedSetPhase.ResponseQueued;
             source.RegisterCancellation(cancellationToken, this);
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             await WaitForFinalFrameWriteAsync(write, effectiveCancellation).ConfigureAwait(false);
             phase = StreamedSetPhase.FrameWritten;
         }
@@ -398,7 +398,7 @@ internal sealed partial class RespireConnection
         var source = _sourcePool.Rent(throwOnError: true, commandName: "ASKING");
         source.ErrorAttempts = errorAttempts;
         source.ErrorEndpoint = new(Host, Port);
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
@@ -407,7 +407,7 @@ internal sealed partial class RespireConnection
                 ThrowIfStreamingUnavailable(rejectRetired: true);
 
                 var start = _activeBuffer.Count;
-                startedBatch = start == 0 && _inflight.Count == 0;
+                flushWake = start == 0 && _inflight.Count == 0 ? FlushWake.Inline : FlushWake.Dispatch;
 
                 try
                 {
@@ -446,7 +446,7 @@ internal sealed partial class RespireConnection
         }
 
         source.RegisterCancellation(cancellationToken, this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await source.Task.ConfigureAwait(false);
     }
 
@@ -732,10 +732,10 @@ internal sealed partial class RespireConnection
             var chunk = payload.Slice(0, StreamChunkSize);
             var requestWriteStart = 0L;
             write = AppendStreamingFrame(command, includeStart: false, in chunk, null, ref requestWriteStart,
-                out var startedBatch);
+                out var flushWake);
             payload = payload.Slice(chunk.End);
             // Nothing else is read before this write is awaited, so the send can start inline.
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
         }
     }
 
@@ -770,7 +770,7 @@ internal sealed partial class RespireConnection
             var requestWriteStart = 0L;
             write = AppendStreamingFrame(command, includeStart: false, in payload, null, ref requestWriteStart, out _);
             // Flush from the pool so the socket send overlaps the next source read started above.
-            ScheduleFlush(startedBatch: false);
+            ScheduleFlush(FlushWake.Dispatch);
         }
     }
 
@@ -828,7 +828,7 @@ internal sealed partial class RespireConnection
 
             if (schedule)
             {
-                ScheduleFlush(startedBatch: false);
+                ScheduleFlush(FlushWake.Dispatch);
             }
 
             if (write is null)
@@ -865,14 +865,14 @@ internal sealed partial class RespireConnection
     /// </remarks>
     private Task AppendStreamingFrame(
         in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
-        PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
+        PendingResponse? endSource, ref long requestWriteStart, out FlushWake flushWake,
         CommandWriteObservation? writeObservation = null, CancellationToken completionCancellation = default,
         StreamDeadlineCancellation? completionDeadline = null)
     {
         while (true)
         {
             if (TryAppendStreamingFrame(command, includeStart, in payload, endSource, ref requestWriteStart,
-                out startedBatch, writeObservation, completionCancellation, completionDeadline) is { } write)
+                out flushWake, writeObservation, completionCancellation, completionDeadline) is { } write)
             {
                 return write;
             }
@@ -889,7 +889,7 @@ internal sealed partial class RespireConnection
     // call appended remains queued.
     private Task? TryAppendStreamingFrame(
         in StreamedSetCommand command, bool includeStart, in ReadOnlySequence<byte> payload,
-        PendingResponse? endSource, ref long requestWriteStart, out bool startedBatch,
+        PendingResponse? endSource, ref long requestWriteStart, out FlushWake flushWake,
         CommandWriteObservation? writeObservation, CancellationToken completionCancellation,
         StreamDeadlineCancellation? completionDeadline)
     {
@@ -902,7 +902,7 @@ internal sealed partial class RespireConnection
             var enqueuedStart = _producerProgress.EnqueuedBytes;
             // An earlier reply may still be pending after its frame has been sent and the flush
             // loop has parked; a header wakes inline whenever it starts an empty buffer.
-            startedBatch = start == 0 && (includeStart || _inflight.Count == 0);
+            flushWake = start == 0 && (includeStart || _inflight.Count == 0) ? FlushWake.Inline : FlushWake.Dispatch;
 
             if (includeStart)
             {
@@ -934,7 +934,7 @@ internal sealed partial class RespireConnection
                     if (completionDeadline?.HasElapsed() == true)
                     {
                         _activeBuffer.TruncateTo(start);
-                        startedBatch = false;
+                        flushWake = FlushWake.Dispatch;
                         return null;
                     }
 

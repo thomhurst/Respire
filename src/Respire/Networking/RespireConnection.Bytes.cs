@@ -36,11 +36,11 @@ internal sealed partial class RespireConnection
         var source = BytesPendingResponseSource.Rent(commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
             observeErrors: observation.IsEmpty, duration: duration, runContinuationsAsynchronously: _runContinuationsAsynchronously);
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, commandDeadline, out startedBatch);
+            enqueued = TryEnqueue(in command, source, commandDeadline, out flushWake);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
         {
@@ -73,7 +73,7 @@ internal sealed partial class RespireConnection
         if (enqueued)
         {
             source.RegisterCancellation(cancellationToken, this);
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             return source.Task;
         }
 
@@ -90,11 +90,11 @@ internal sealed partial class RespireConnection
         RespireTelemetry.OperationStart durationStarted, bool pinToConnection)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            startedBatch = await WaitForInflightCapacityAsync(
+            flushWake = await WaitForInflightCapacityAsync(
                 command, source, 0, cancellationToken, commandDeadline: commandDeadline).ConfigureAwait(false);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
@@ -124,7 +124,7 @@ internal sealed partial class RespireConnection
         }
 
         source.RegisterCancellation(cancellationToken, this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await source.Task.ConfigureAwait(false);
     }
 }

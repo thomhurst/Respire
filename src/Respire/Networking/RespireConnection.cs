@@ -186,6 +186,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private WriteBuffer _activeBuffer;
     private WriteBuffer _spareBuffer;
     private int _activeReplyCount;
+    // Write-gate guarded. Set by the producer that signals a dispatched flush wake under the
+    // gate, cleared by the flush loop only when it finds the buffer drained just before parking.
+    // While set, a wake is on its way or the loop has yet to re-check the buffer, so later
+    // producers skip AsyncFlushSignal entirely.
+    private bool _flushSignaled;
+    // Write-gate guarded. True while TryEnqueueMany admits its members, which claim one wake for
+    // the whole batch afterwards instead of each member claiming its own.
+    private bool _batchAdmission;
     // Dead and retired admission flags in one field, so IsAcceptingCommands reads one volatile
     // value instead of two. Flags are only ever added.
     private int _admissionState;
@@ -1572,7 +1580,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         ValueTask<RespValue>[] sends, RespireTelemetry.ErrorObservation[] observations,
         CancellationToken cancellationToken, CommandDeadline deadline) where TCommand : IBatchCommand
     {
-        var startedBatch = false;
+        var flushWake = FlushWake.Dispatch;
 
         lock (_writeGate)
         {
@@ -1583,28 +1591,46 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 return false;
             }
 
-            startedBatch = _activeBuffer.Count == 0 && _inflight.IsEmptyForProducer();
+            // Members run gate-held and discard their own wake; the batch claims one afterwards.
+            var startsBatch = CanStartBatchInline(_activeBuffer.Count == 0);
+            _batchAdmission = true;
 
-            for (var index = 0; index < commands.Count; index++)
+            try
             {
-                try
-                {
-                    // Cancellation can arrive while this gate is contended or an earlier
-                    // frame is copied. Keep accepted replies, but do not admit unsent members.
-                    cancellationToken.ThrowIfCancellationRequested();
-                    sends[index] = commands[index].StartSend(this, cancellationToken, observations[index], admittedUnderWriteGate: true,
-                        deadline: deadline);
-                }
-                catch (Exception error)
-                {
-                    // Retain a reply task for every member, including canceled unsent members.
-                    sends[index] = ValueTask.FromException<RespValue>(error);
-                }
+                AdmitBatchMembers(commands, sends, observations, cancellationToken, deadline);
             }
+            finally
+            {
+                _batchAdmission = false;
+            }
+
+            flushWake = ClaimFlushWake(startsBatch);
         }
 
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return true;
+    }
+
+    private void AdmitBatchMembers<TCommand>(IReadOnlyList<TCommand> commands,
+        ValueTask<RespValue>[] sends, RespireTelemetry.ErrorObservation[] observations,
+        CancellationToken cancellationToken, CommandDeadline deadline) where TCommand : IBatchCommand
+    {
+        for (var index = 0; index < commands.Count; index++)
+        {
+            try
+            {
+                // Cancellation can arrive while this gate is contended or an earlier
+                // frame is copied. Keep accepted replies, but do not admit unsent members.
+                cancellationToken.ThrowIfCancellationRequested();
+                sends[index] = commands[index].StartSend(this, cancellationToken, observations[index], admittedUnderWriteGate: true,
+                    deadline: deadline);
+            }
+            catch (Exception error)
+            {
+                // Retain a reply task for every member, including canceled unsent members.
+                sends[index] = ValueTask.FromException<RespValue>(error);
+            }
+        }
     }
 
     /// <summary>Waits for admission on this exact connection, then returns the separately awaitable reply.
@@ -1645,11 +1671,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         var source = _sourcePool.Rent(throwOnError: false, commandName);
         source.ErrorAttempts = observation.Attempts;
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, deadline, out startedBatch);
+            enqueued = TryEnqueue(in command, source, deadline, out flushWake);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, deadline, out var target, out var rerouted, preferredZone: null))
         {
@@ -1664,7 +1690,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             try
             {
-                startedBatch = await WaitForInflightCapacityAsync(command, source, discardRepliesBefore: 0,
+                flushWake = await WaitForInflightCapacityAsync(command, source, discardRepliesBefore: 0,
                     cancellationToken, commandDeadline: deadline).ConfigureAwait(false);
             }
             catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, deadline, out var target, out var rerouted, preferredZone: null))
@@ -1677,7 +1703,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, deadline);
     }
 
@@ -1835,11 +1861,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             state, converter, transferOwnership, commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
             observeErrors: observation.IsEmpty, duration: duration, runContinuationsAsynchronously: _runContinuationsAsynchronously);
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, commandDeadline, out startedBatch);
+            enqueued = TryEnqueue(in command, source, commandDeadline, out flushWake);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
         {
@@ -1873,7 +1899,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (enqueued)
         {
             source.RegisterCancellation(cancellationToken, this);
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             return source.Task;
         }
 
@@ -1945,11 +1971,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         var source = StringPendingResponseSource.Rent(commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
             observeErrors: observation.IsEmpty, duration: duration, runContinuationsAsynchronously: _runContinuationsAsynchronously);
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, commandDeadline, out startedBatch);
+            enqueued = TryEnqueue(in command, source, commandDeadline, out flushWake);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
         {
@@ -1983,7 +2009,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (enqueued)
         {
             source.RegisterCancellation(cancellationToken, this);
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             return source.Task;
         }
 
@@ -2068,11 +2094,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         source.ErrorAttempts = (observation.IsEmpty ? errorAttempts : observation.Attempts);
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            enqueued = TryEnqueue(in command, source, commandDeadline, out startedBatch,
+            enqueued = TryEnqueue(in command, source, commandDeadline, out flushWake,
                 discardRepliesBefore, retainRepliesBefore);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone))
@@ -2103,7 +2129,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (enqueued)
         {
             source.RegisterCancellation(cancellationToken, this);
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             return source.Task;
         }
 
@@ -2144,11 +2170,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         int errorAttempts, bool pinToConnection)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            startedBatch = await WaitForInflightCapacityAsync(
+            flushWake = await WaitForInflightCapacityAsync(
                 command, source, discardRepliesBefore, cancellationToken,
                 retainRepliesBefore: retainRepliesBefore, commandDeadline: commandDeadline).ConfigureAwait(false);
         }
@@ -2172,7 +2198,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         source.RegisterCancellation(cancellationToken, this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await source.Task.ConfigureAwait(false);
     }
 
@@ -2186,11 +2212,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         RespireTelemetry.OperationStart durationStarted, bool pinToConnection)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            startedBatch = await WaitForInflightCapacityAsync(
+            flushWake = await WaitForInflightCapacityAsync(
                 command, source, 0, cancellationToken, commandDeadline: commandDeadline).ConfigureAwait(false);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
@@ -2221,7 +2247,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         source.RegisterCancellation(cancellationToken, this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await source.Task.ConfigureAwait(false);
     }
 
@@ -2424,12 +2450,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         source.ConfigureTimeout(this, cancellationTimeout, callerCancellationToken, cancellationToken);
 
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
             enqueued = TryEnqueue(
-                in command, source, commandDeadline, out startedBatch, repliesBeforeFinal, retainRepliesBefore: true,
+                in command, source, commandDeadline, out flushWake, repliesBeforeFinal, retainRepliesBefore: true,
                 writeObservation: writeObservation);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone))
@@ -2470,7 +2496,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             transactionCommand.RecordConnection(this);
         }
 
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, commandDeadline);
     }
 
@@ -2511,13 +2537,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         var source = _sourcePool.Rent(throwOnError, commandName);
         source.ErrorAttempts = (observation.IsEmpty ? errorAttempts : observation.Attempts);
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
             // Batch admission holds this connection's write gate and schedules one flush for the batch.
             enqueued = TryEnqueue(
-                in command, source, commandDeadline, out startedBatch, discardRepliesBefore,
+                in command, source, commandDeadline, out flushWake, discardRepliesBefore,
                 retainRepliesBefore: false, writeObservation: writeObservation, gateHeld: admittedUnderWriteGate);
         }
         catch (RespireConnectionRetiredException error) when (!IsMaintenanceDrainBarrier<TCommand>()
@@ -2550,7 +2576,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             if (!admittedUnderWriteGate)
             {
-                ScheduleFlush(startedBatch);
+                ScheduleFlush(flushWake);
             }
 
             return ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, commandDeadline);
@@ -2631,13 +2657,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         cancellationToken.ThrowIfCancellationRequested();
         bool enqueued;
-        bool startedBatch;
+        FlushWake flushWake;
         Task writeTask;
 
         try
         {
             enqueued = TryEnqueueForWrite(in command, commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
-                out startedBatch, out writeTask, skipTracking);
+                out flushWake, out writeTask, skipTracking);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, capacityDeadline, out var target, out var rerouted, preferredZone))
         {
@@ -2656,7 +2682,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (enqueued)
         {
-            ScheduleFlush(startedBatch);
+            ScheduleFlush(flushWake);
             return WaitForWriteAsync(writeTask, cancellationToken);
         }
 
@@ -2690,7 +2716,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         in TCommand command,
         PendingResponse source,
         CommandDeadline commandDeadline,
-        out bool startedBatch,
+        out FlushWake flushWake,
         int discardRepliesBefore = 0,
         bool retainRepliesBefore = false,
         CommandWriteObservation? writeObservation = null,
@@ -2700,7 +2726,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             in command,
             source,
             commandDeadline,
-            out startedBatch,
+            out flushWake,
             out _,
             trackWrite: false,
             discardRepliesBefore,
@@ -2710,7 +2736,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         in TCommand command,
         string? commandName,
         int errorAttempts,
-        out bool startedBatch,
+        out FlushWake flushWake,
         out Task writeTask,
         bool skipTracking = false)
         where TCommand : struct, IRespCommand
@@ -2724,7 +2750,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
             var prefixed = new PrefixedCommand<ClientCachingCommand, TCommand>(new(optOut: true), command, _cacheMutationAdmission);
             var accepted = TryEnqueue(in prefixed, InflightRing.DiscardSentinel, CommandDeadline.None,
-                out startedBatch, out var prefixedWrite, trackWrite: true, discardRepliesBefore: 1,
+                out flushWake, out var prefixedWrite, trackWrite: true, discardRepliesBefore: 1,
                 discardedOperation: commandName, discardedErrorAttempts: errorAttempts);
             writeTask = prefixedWrite ?? Task.CompletedTask;
             return accepted;
@@ -2732,14 +2758,14 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (CommandDispatchAdmission<TCommand>.GetMutationFence(in command).IsRequired)
         {
-            return TryEnqueueMutationForWrite(in command, commandName, out startedBatch, out writeTask);
+            return TryEnqueueMutationForWrite(in command, commandName, out flushWake, out writeTask);
         }
 
         var enqueued = TryEnqueue(
             in command,
             InflightRing.DiscardSentinel,
             CommandDeadline.None,
-            out startedBatch,
+            out flushWake,
             out var trackedWrite,
             trackWrite: true,
             discardedOperation: _generation is not null || RespireTelemetry.ShouldRetainPublication(commandName) ? commandName : null,
@@ -2749,7 +2775,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     }
 
     private bool TryEnqueueMutationForWrite<TCommand>(in TCommand command, string? commandName,
-        out bool startedBatch, out Task writeTask) where TCommand : struct, IRespCommand
+        out FlushWake flushWake, out Task writeTask) where TCommand : struct, IRespCommand
     {
         var source = MutationDiscardPendingResponse.Rent(commandName);
         bool enqueued;
@@ -2757,7 +2783,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         try
         {
-            enqueued = TryEnqueue(in command, source, CommandDeadline.None, out startedBatch,
+            enqueued = TryEnqueue(in command, source, CommandDeadline.None, out flushWake,
                 out trackedWrite, trackWrite: true);
         }
         catch
@@ -2783,7 +2809,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         in TCommand command,
         PendingResponse source,
         CommandDeadline commandDeadline,
-        out bool startedBatch,
+        out FlushWake flushWake,
         out Task? writeTask,
         bool trackWrite,
         int discardRepliesBefore = 0,
@@ -2793,7 +2819,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         bool gateHeld = false)
         where TCommand : struct, IRespCommand
     {
-        startedBatch = false;
+        flushWake = FlushWake.Dispatch;
         writeTask = null;
 
         // Check before path selection: the gathered and capacity paths would otherwise take the
@@ -2829,7 +2855,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (gatheredSet && _stream is null)
         {
             var gathered = Unsafe.As<TCommand, GatheredSetCommand>(ref Unsafe.AsRef(in command));
-            return TryEnqueueGathered(in gathered, source, commandDeadline, out startedBatch,
+            return TryEnqueueGathered(in gathered, source, commandDeadline, out flushWake,
                 out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore, discardedOperation,
                 discardedErrorAttempts, writeObservation);
         }
@@ -2843,7 +2869,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 writeSizeHint,
                 source,
                 commandDeadline,
-                out startedBatch,
+                out flushWake,
                 out writeTask,
                 trackWrite,
                 discardRepliesBefore,
@@ -2888,7 +2914,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     source.BindMutationFence(CommandDispatchAdmission<TCommand>.GetMutationFence(in command));
                 }
 
-                startedBatch = _activeBuffer.Count == 0 && _inflight.IsEmptyForProducer();
+                var startsBatch = CanStartBatchInline(_activeBuffer.Count == 0);
                 _activeBuffer.Append(frame);
 
                 if (_responseTimeout is not null)
@@ -2933,6 +2959,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     writeTask = _activeBuffer.WriteCompletion;
                 }
 
+                flushWake = ClaimFlushWake(startsBatch);
                 return true;
             }
         }
@@ -2961,7 +2988,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         int writeSizeHint,
         PendingResponse source,
         CommandDeadline commandDeadline,
-        out bool startedBatch,
+        out FlushWake flushWake,
         out Task? writeTask,
         bool trackWrite,
         int discardRepliesBefore,
@@ -2977,7 +3004,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             Debug.Assert(_writeGate.IsHeldByCurrentThread, "A gate-held append requires the write gate.");
             Debug.Assert(!IsDead && !_streamingActive && _inflight.HasCapacity(discardRepliesBefore + 1),
                 "The gate holder must have checked admission before appending.");
-            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out startedBatch,
+            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out flushWake,
                 out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore, discardedOperation,
                 discardedErrorAttempts, writeObservation);
         }
@@ -2995,12 +3022,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 || (_credentialRenewalPending && typeof(TCommand) != typeof(CredentialRenewalAuthCommand))
                 || !_inflight.HasCapacity(discardRepliesBefore + 1))
             {
-                startedBatch = false;
+                flushWake = FlushWake.Dispatch;
                 writeTask = null;
                 return false;
             }
 
-            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out startedBatch,
+            return AppendDirect(in command, writeSizeHint, source, commandDeadline, out flushWake,
                 out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore, discardedOperation,
                 discardedErrorAttempts, writeObservation);
         }
@@ -3012,7 +3039,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         int writeSizeHint,
         PendingResponse source,
         CommandDeadline commandDeadline,
-        out bool startedBatch,
+        out FlushWake flushWake,
         out Task? writeTask,
         bool trackWrite,
         int discardRepliesBefore,
@@ -3024,7 +3051,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         writeTask = null;
 
         var mark = _activeBuffer.Count;
-        startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
+        var startsBatch = CanStartBatchInline(mark == 0);
 
         try
         {
@@ -3087,6 +3114,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             writeTask = _activeBuffer.WriteCompletion;
         }
 
+        flushWake = ClaimFlushWake(startsBatch);
         return true;
     }
 
@@ -3199,11 +3227,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         CommandWriteObservation? writeObservation = null)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            startedBatch = await WaitForInflightCapacityAsync(
+            flushWake = await WaitForInflightCapacityAsync(
                     command, source, discardRepliesBefore, cancellationToken,
                     commandDeadline: commandDeadline, writeObservation: writeObservation)
                 .ConfigureAwait(false);
@@ -3226,7 +3254,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, commandDeadline).ConfigureAwait(false);
     }
 
@@ -3248,7 +3276,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         CommandWriteObservation? writeObservation = null, bool armCommandDeadline = true)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
@@ -3260,13 +3288,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 var capacityAvailable = _capacitySignal.WaitAsync(cancellationToken);
 
                 if (TryEnqueue(
-                    in command, source, deadline, out startedBatch, repliesBeforeFinal, retainRepliesBefore: true,
+                    in command, source, deadline, out flushWake, repliesBeforeFinal, retainRepliesBefore: true,
                     writeObservation: writeObservation))
                 {
                     break;
                 }
 
-                ScheduleFlush(startedBatch: false);
+                ScheduleFlush(FlushWake.Dispatch);
                 await WaitForCapacityAsync(capacityAvailable, deadline, source.CommandName, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -3308,7 +3336,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             transactionCommand.RecordConnection(this);
         }
 
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await ObserveScriptingReply(source.Task, in command, commandName, cancellationToken, commandDeadline).ConfigureAwait(false);
     }
 
@@ -3328,11 +3356,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         RespireTelemetry.OperationStart durationStarted, bool pinToConnection)
         where TCommand : struct, IRespCommand
     {
-        bool startedBatch;
+        FlushWake flushWake;
 
         try
         {
-            startedBatch = await WaitForInflightCapacityAsync(
+            flushWake = await WaitForInflightCapacityAsync(
                 command, source, 0, cancellationToken, commandDeadline: commandDeadline).ConfigureAwait(false);
         }
         catch (RespireConnectionRetiredException error) when (TryReroute(pinToConnection, commandDeadline, out var target, out var rerouted, preferredZone: null))
@@ -3363,7 +3391,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         source.RegisterCancellation(cancellationToken, this);
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         return await source.Task.ConfigureAwait(false);
     }
 
@@ -3378,7 +3406,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     {
         // A rerouted send keeps the capacity budget that started on the retired socket.
         var deadline = capacityDeadline.IsSet ? capacityDeadline : CommandDeadline.After(_commandTimeoutMilliseconds);
-        bool startedBatch;
+        FlushWake flushWake;
         Task writeTask;
 
         try
@@ -3389,12 +3417,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 var capacityAvailable = _capacitySignal.WaitAsync(cancellationToken);
 
                 if (TryEnqueueForWrite(in command, commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
-                    out startedBatch, out writeTask, skipTracking))
+                    out flushWake, out writeTask, skipTracking))
                 {
                     break;
                 }
 
-                ScheduleFlush(startedBatch: false);
+                ScheduleFlush(FlushWake.Dispatch);
                 await WaitForCapacityAsync(capacityAvailable, deadline, commandName: null, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -3421,7 +3449,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             throw;
         }
 
-        ScheduleFlush(startedBatch);
+        ScheduleFlush(flushWake);
         await WaitForWriteAsync(writeTask, cancellationToken).ConfigureAwait(false);
     }
 
@@ -3433,7 +3461,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
 #endif
-    private async ValueTask<bool> WaitForInflightCapacityAsync<TCommand>(
+    private async ValueTask<FlushWake> WaitForInflightCapacityAsync<TCommand>(
         TCommand command,
         PendingResponse source,
         int discardRepliesBefore,
@@ -3453,13 +3481,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 // Arm before retrying so a concurrent dequeue cannot pulse between the
                 // failed enqueue and waiter registration.
                 if (TryEnqueue(
-                    in command, source, commandDeadline, out var startedBatch, discardRepliesBefore,
+                    in command, source, commandDeadline, out var flushWake, discardRepliesBefore,
                     retainRepliesBefore, writeObservation))
                 {
-                    return startedBatch;
+                    return flushWake;
                 }
 
-                ScheduleFlush(startedBatch: false);
+                ScheduleFlush(FlushWake.Dispatch);
                 await WaitForCapacityAsync(capacityAvailable, commandDeadline, source.CommandName, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -3567,8 +3595,92 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// <c>LongRunning</c> task) pays one pool dispatch on the first command of an idle
     /// connection, a known trade-off that keeps the policy free of per-call flags.
     /// </remarks>
-    private void ScheduleFlush(bool startedBatch)
-        => _flushSignal.Signal(preferInline: startedBatch && Thread.CurrentThread.IsThreadPoolThread);
+    private void ScheduleFlush(FlushWake flushWake)
+    {
+        // The wake was signaled under the gate; the flush loop re-checks the buffer under the
+        // gate before it parks and releases the claim.
+        if (flushWake == FlushWake.Covered)
+        {
+            return;
+        }
+
+        _flushSignal.Signal(preferInline: flushWake == FlushWake.Inline && Thread.CurrentThread.IsThreadPoolThread);
+    }
+
+    /// <summary>How a producer wakes the flush loop after it leaves the write gate.</summary>
+    internal enum FlushWake : byte
+    {
+        /// <summary>Dispatch the wake to the thread pool. The default, so a wake that was never
+        /// claimed under the gate always signals.</summary>
+        Dispatch,
+
+        /// <summary>The command started a batch on an idle connection: wake inline.</summary>
+        Inline,
+
+        /// <summary>A wake was already signaled under the gate, by this producer or an earlier
+        /// one, and the flush loop has not parked since.</summary>
+        Covered,
+    }
+
+    /// <summary>
+    /// Producer, under the write gate, before appending. While the flush is claimed the loop
+    /// is running, so the inflight ring's head (written by the receive loop) is not read.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanStartBatchInline(bool bufferEmpty)
+        => bufferEmpty && !_flushSignaled && _inflight.IsEmptyForProducer();
+
+    /// <summary>
+    /// Producer, under the write gate, once its append has succeeded. The first producer after
+    /// the flush loop parks signals here, inside the gate, so no later producer depends on
+    /// another producer's progress after the gate: a producer that stalls or throws before
+    /// <see cref="ScheduleFlush"/> cannot hold back the commands written after it. An inline
+    /// wake is the exception, for a command that starts a batch on an idle connection: it
+    /// leaves the claim open, so the next producer still signals.
+    /// </summary>
+    private FlushWake ClaimFlushWake(bool startsBatch)
+    {
+        if (_flushSignaled || _batchAdmission)
+        {
+            return FlushWake.Covered;
+        }
+
+        if (startsBatch)
+        {
+            return FlushWake.Inline;
+        }
+
+        _flushSignaled = true;
+        // Never inline under the gate; the pool wake then waits for this producer to leave it.
+        _flushSignal.Signal();
+        return FlushWake.Covered;
+    }
+
+    /// <summary>
+    /// Flush loop only. Releases the wake claim when the buffer is drained, so the next producer
+    /// signals; returns false when a producer appended since the caller's unlocked check.
+    /// </summary>
+    private bool TryReleaseFlushClaim()
+    {
+        // Inline wakes leave no claim, so sequential traffic parks without the gate. A producer
+        // sets the claim and then signals through a full fence, so a stale false read here is
+        // always followed by a wake that makes the loop check the buffer again.
+        if (!Volatile.Read(ref _flushSignaled))
+        {
+            return true;
+        }
+
+        lock (_writeGate)
+        {
+            if (_activeBuffer.Count != 0)
+            {
+                return false;
+            }
+
+            _flushSignaled = false;
+            return true;
+        }
+    }
 
     /// <summary>
     /// Caps how many consecutive batches the flush loop sends without ever suspending before
@@ -3620,9 +3732,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 while (true)
                 {
-                    // Only this loop swaps _activeBuffer, and every producer and Abort signal
-                    // after publishing, so an empty buffer seen here parks without the gate.
-                    if (_activeBuffer.VolatileCount == 0 && !IsDead)
+                    // Only this loop swaps _activeBuffer. A producer that appends after the
+                    // claim is released signals again, so the release and the emptiness check
+                    // it depends on happen together under the gate.
+                    if (_activeBuffer.VolatileCount == 0 && !IsDead && TryReleaseFlushClaim())
                     {
                         break;
                     }
@@ -3639,6 +3752,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                         if (_activeBuffer.Count == 0)
                         {
+                            _flushSignaled = false;
                             break;
                         }
 
@@ -3744,7 +3858,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                         // A drained buffer parks instead: the thread is released without a
                         // pool hop that would only find nothing to send. The count stays, so
                         // a pending signal that keeps the loop running yields at the wake.
-                        if (_activeBuffer.VolatileCount == 0 && !IsDead)
+                        if (_activeBuffer.VolatileCount == 0 && !IsDead && TryReleaseFlushClaim())
                         {
                             break;
                         }
@@ -5685,7 +5799,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     }
                 }
 
-                ScheduleFlush(startedBatch: false);
+                ScheduleFlush(FlushWake.Dispatch);
                 await Task.WhenAny(progress, _receiveTask).ConfigureAwait(false);
             }
 
