@@ -38,6 +38,9 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
     private bool _completed;
     private RespireCondition[]? _guards;
     private RetryCategorySet _retryCategories;
+    // A transaction commits once, so the commit and its send loop share state here rather
+    // than through a closure allocated on every commit.
+    private CommitState _commit;
 
     // The transport records the accepting socket after any pre-admission maintenance reroute.
     internal RespireConnection? ExecutingConnection
@@ -483,36 +486,29 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         var observation = _ops.Count == 0 ? default : _ops[0].Observation;
         using var importUsage = admitted ? null : PrepareCommit();
         var core = _client.Core;
-        var telemetryOperation = "MULTI";
+        _commit.TelemetryOperation = "MULTI";
         var sentinelStarted = core.Sentinel is null ? default : RespireTelemetry.CaptureBatchStart("MULTI", _ops, static op => op.Operation);
-        var telemetry = core.Sentinel is null ? RespireTelemetry.StartBatchOperation(
+        _commit.Telemetry = core.Sentinel is null ? RespireTelemetry.StartBatchOperation(
             "MULTI",
             _ops,
             static op => op.Operation,
             core.Endpoint,
             core.Options.Database,
-            out telemetryOperation) : default;
-        RespireConnection? connection = ConnectionPolicy.PinnedConnection;
+            out _commit.TelemetryOperation) : default;
+        _commit.Connection = ConnectionPolicy.PinnedConnection;
         var timeout = core.Options.CommandTimeout;
-        var deadline = RetryContext?.Deadline ?? (timeout is { } duration
+        _commit.Deadline = RetryContext?.Deadline ?? (timeout is { } duration
             ? CommandDeadline.After(Math.Max(1L, (long)duration.TotalMilliseconds)) : default);
         Exception? operationError = null;
-        Exception? importError = null;
-        var importTransactionStarted = false;
-        RespireConnection.CredentialSequenceLease credentialSequence = default;
         var returnWatchConnection = false;
-        DedicatedConnectionPool? askingPool = null;
-        RespireConnection? askingConnection = null;
         var returnAskingConnection = false;
-        var sendAttempted = false;
-        var clusterBacklogDispatch = false;
         var mutationFence = default(ClientSideCacheCoordinator.MutationFence);
 
         try
         {
             if (_ops.Count == 0 && ConditionalExec is null && (!validateEmptyWatch || _watchConnection is null))
             {
-                // Nonempty commits use SendAsync's before-submission classification.
+                // Nonempty commits use SendCommitAsync's before-submission classification.
                 // Empty imports must preserve their fieldsets on cancellation too.
                 if (ConnectionPolicy.IsImportSession && cancellationToken.IsCancellationRequested)
                 {
@@ -523,22 +519,22 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
                 if (core.Sentinel is not null)
                 {
-                    telemetry = RespireTelemetry.StartBatchOperation(
+                    _commit.Telemetry = RespireTelemetry.StartBatchOperation(
                         "MULTI", _ops, static op => op.Operation, core.Options.Database,
-                        out telemetryOperation, sentinelStarted);
+                        out _commit.TelemetryOperation, sentinelStarted);
                 }
 
                 return true;
             }
 
-            if (_guards is { } guards && !await GuardsMatchAsync(guards, deadline, cancellationToken).ConfigureAwait(false))
+            if (_guards is { } guards && !await GuardsMatchAsync(guards, _commit.Deadline, cancellationToken).ConfigureAwait(false))
             {
                 foreach (var op in _ops)
                 {
                     op.Abort();
                 }
 
-                returnWatchConnection = await TryUnwatchAsync(deadline, cancellationToken).ConfigureAwait(false);
+                returnWatchConnection = await TryUnwatchAsync(_commit.Deadline, cancellationToken).ConfigureAwait(false);
                 return false;
             }
 
@@ -553,39 +549,27 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
                 // The connection sweep owns EXEC's timeout. Acquisition alone needs a timer
                 // when it cannot use a ready connection; both stages share one absolute budget.
-                if (connection is null && !_hasCursorContinuation && _client.UsesPrimaryBacklog)
+                if (_commit.Connection is null && !_hasCursorContinuation && _client.UsesPrimaryBacklog)
                 {
-                    connection = _client.SelectPrimaryBacklogConnection(cancellationToken);
+                    _commit.Connection = _client.SelectPrimaryBacklogConnection(cancellationToken);
                 }
 
                 var clusterSlot = _hasClusterSlot ? _clusterSlot : (int?)null;
-                result = connection is null && !_hasCursorContinuation && core.Cluster is { } backlogCluster
+                var send = new CommitSend(cancellationToken, timeout, observation, mutationFence, sentinelStarted);
+                result = _commit.Connection is null && !_hasCursorContinuation && core.Cluster is { } backlogCluster
                     && backlogCluster.ShouldBacklog(_client.BacklogPolicy, clusterSlot)
-                    ? await _client.RunClusterBacklogAsync("MULTI/EXEC", clusterSlot, RespireReadFrom.Primary,
-                        cancellationToken, deadline, observation, (ready, originalDeadline) =>
-                        {
-                            clusterBacklogDispatch = true;
-                            connection = ready;
-                            deadline = originalDeadline;
-                            return SendAsync();
-                        }).ConfigureAwait(false)
-                    : connection is null && !_hasCursorContinuation && _client.UsesPrimaryBacklog
-                    ? await _client.RunPrimaryBacklogAsync("MULTI/EXEC", cancellationToken, deadline,
-                        (ready, originalDeadline) =>
-                        {
-                            connection = ready;
-                            deadline = originalDeadline;
-                            return SendAsync();
-                        }, observation).ConfigureAwait(false)
-                    : await SendAsync().ConfigureAwait(false);
+                    ? await RunClusterBacklogCommitAsync(clusterSlot, send).ConfigureAwait(false)
+                    : _commit.Connection is null && !_hasCursorContinuation && _client.UsesPrimaryBacklog
+                    ? await RunPrimaryBacklogCommitAsync(send).ConfigureAwait(false)
+                    : await SendCommitAsync(send).ConfigureAwait(false);
 
                 // Draining EXEC does not prove it ran: an ACL rejection can leave MULTI
                 // and its queued commands active. Pool exclusive sockets only when the
                 // reply proves Redis cleared transaction state, including queue aborts.
                 var transactionStateCleared = result.Type == RespireDataType.Array || result.IsNull
                     || result.TransactionStateCleared;
-                returnWatchConnection = transactionStateCleared && ReferenceEquals(connection, _watchConnection);
-                returnAskingConnection = transactionStateCleared && ReferenceEquals(connection, askingConnection);
+                returnWatchConnection = transactionStateCleared && ReferenceEquals(_commit.Connection, _watchConnection);
+                returnAskingConnection = transactionStateCleared && ReferenceEquals(_commit.Connection, _commit.AskingConnection);
             }
             catch (Exception ex)
             {
@@ -602,7 +586,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
             if (result.IsError)
             {
-                var error = ResponseReader.ServerError(in result, "MULTI/EXEC", connection is null ? null : new(connection.Host, connection.Port));
+                var error = ResponseReader.ServerError(in result, "MULTI/EXEC", _commit.Connection is null ? null : new(_commit.Connection.Host, _commit.Connection.Port));
                 operationError = error;
                 result.Dispose();
 
@@ -680,10 +664,10 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 var element = result.AsArray()[i];
                 Exception? itemError;
 
-                if (element.IsError && connection is not null
+                if (element.IsError && _commit.Connection is not null
                     && ScriptingEngineInfo.IsScriptingCommand(_ops[i].Operation))
                 {
-                    var serverError = ResponseReader.ServerError(in element, _ops[i].Operation, new(connection.Host, connection.Port));
+                    var serverError = ResponseReader.ServerError(in element, _ops[i].Operation, new(_commit.Connection.Host, _commit.Connection.Port));
                     var engine = ScriptingEngineInfo.MissingEngine(serverError, _ops[i].ExpectedEngine);
                     itemError = serverError;
 
@@ -696,15 +680,15 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                             if (missing)
                             {
                                 itemError = new RespireScriptingEngineUnavailableException(engine,
-                                new RespireEndpoint(connection.Host, connection.Port), serverError);
+                                new RespireEndpoint(_commit.Connection.Host, _commit.Connection.Port), serverError);
                             }
                         }
                         else
                         {
                             // EXEC already ran. One observation per engine bounds diagnostics for
                             // this reply only, including unknown/denied/timed-out probes.
-                            itemError = await connection.ClassifyScriptingErrorAsync(serverError,
-                                _ops[i].ExpectedEngine, CancellationToken.None, deadline).ConfigureAwait(false);
+                            itemError = await _commit.Connection.ClassifyScriptingErrorAsync(serverError,
+                                _ops[i].ExpectedEngine, CancellationToken.None, _commit.Deadline).ConfigureAwait(false);
                             missingEngines.Add(engine, itemError is RespireScriptingEngineUnavailableException);
                         }
                     }
@@ -720,7 +704,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
 
                 if (itemError is not null && ConnectionPolicy.RequiresExpiration(itemError))
                 {
-                    importError ??= itemError;
+                    _commit.ImportError ??= itemError;
                 }
             }
 
@@ -759,13 +743,13 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
                 if (operationError is not null)
                 {
-                    await ConnectionPolicy.ExpireAsync(importError ?? operationError,
-                        transactionStateUncertain: importTransactionStarted).ConfigureAwait(false);
+                    await ConnectionPolicy.ExpireAsync(_commit.ImportError ?? operationError,
+                        transactionStateUncertain: _commit.ImportTransactionStarted).ConfigureAwait(false);
                 }
             }
             finally
             {
-                credentialSequence.Dispose();
+                _commit.CredentialSequence.Dispose();
                 core.ClientCache?.CompleteMutation(in mutationFence);
             }
 
@@ -773,15 +757,15 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
                 try
                 {
-                    if (askingPool is not null && askingConnection is not null)
+                    if (_commit.AskingPool is not null && _commit.AskingConnection is not null)
                     {
                         if (returnAskingConnection)
                         {
-                            askingPool.Return(askingConnection);
+                            _commit.AskingPool.Return(_commit.AskingConnection);
                         }
                         else
                         {
-                            await askingPool.DiscardAsync(askingConnection).ConfigureAwait(false);
+                            await _commit.AskingPool.DiscardAsync(_commit.AskingConnection).ConfigureAwait(false);
                         }
                     }
                 }
@@ -804,7 +788,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 // pinned connection. Capture the node before ReportErrors closes the owners; an
                 // empty commit that returned early (for example on cancellation) contacted no node.
                 RespireEndpoint? finalEndpoint = observation.IsEmpty
-                    ? sendAttempted && connection is { } attempted
+                    ? _commit.SendAttempted && _commit.Connection is { } attempted
                         ? new RespireEndpoint(attempted.Host, attempted.Port) : (RespireEndpoint?)null
                     : observation.Endpoint;
                 DeferredOperation.ShareEndpoint(_ops, observation);
@@ -815,504 +799,554 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                     ErrorObservation.FinishFinal(default, operationError, retryAttempts: attempts, endpoint: finalEndpoint);
                 }
 
-                if (connection is null && operationError is not null)
+                if (_commit.Connection is null && operationError is not null)
                 {
                     RespireTelemetry.RecordUnroutedBatchFailure("MULTI", _ops, static op => op.Operation,
                         core.Options.Database, sentinelStarted, operationError);
                 }
 
-                if (core.Sentinel is not null && _ops.Count == 0 && ConditionalExec is null && (!validateEmptyWatch || _watchConnection is null))
+                try
                 {
-                    telemetry.Complete(telemetryOperation, host: null, port: 6379,
-                        database: core.Options.Database, error: operationError, batchSize: 0);
+                    if (core.Sentinel is not null && _ops.Count == 0 && ConditionalExec is null && (!validateEmptyWatch || _watchConnection is null))
+                    {
+                        _commit.Telemetry.Complete(_commit.TelemetryOperation, host: null, port: 6379,
+                            database: core.Options.Database, error: operationError, batchSize: 0);
+                    }
+                    else
+                    {
+                        _commit.Telemetry.Complete(
+                            core,
+                            _commit.TelemetryOperation,
+                            error: operationError,
+                            connection: _commit.Connection,
+                            batchSize: _ops.Count == 1 ? null : _ops.Count);
+                    }
                 }
-                else
+                finally
                 {
-                    telemetry.Complete(
-                        core,
-                        telemetryOperation,
-                        error: operationError,
-                        connection: connection,
-                        batchSize: _ops.Count == 1 ? null : _ops.Count);
+                    // The transaction can outlive its commit; drop the connection, activity and error it holds.
+                    _commit = default;
                 }
             }
         }
+    }
 
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        [RuntimeAsyncMethodGeneration(false)]
-        async ValueTask<RespValue> SendAsync()
-        {
-            var slot = _hasClusterSlot ? _clusterSlot : (int?)null;
-            var acquisition = new CommandAcquisitionScope(cancellationToken, deadline, timeout);
-            var importSubmissionAttempted = false;
-            ClusterRouter.DiscoveryRound? discovery = null;
-            var discoveryPending = false;
-            var sentinelTelemetryStarted = false;
-            var retryUnit = CanRetryUnit();
-            var unitAttempts = 0;
-            var unitResendPending = false;
-            var routingAttempt = 0;
-            var retryTelemetry = retryUnit ? new UnitRetryTelemetry(_retryCategories.Label) : null;
-            Action? onUnitAccepted = retryTelemetry is null ? null : retryTelemetry.Accepted;
-
-            try
+    // Backlog dispatch is the rare path; its callback closure is allocated only when it runs.
+    private ValueTask<RespValue> RunClusterBacklogCommitAsync(int? slot, CommitSend send)
+        => _client.RunClusterBacklogAsync("MULTI/EXEC", slot, RespireReadFrom.Primary,
+            send.CancellationToken, _commit.Deadline, send.Observation, (ready, originalDeadline) =>
             {
-                var cluster = core.Cluster;
+                _commit.ClusterBacklogDispatch = true;
+                _commit.Connection = ready;
+                _commit.Deadline = originalDeadline;
+                return SendCommitAsync(send);
+            });
+
+    private ValueTask<RespValue> RunPrimaryBacklogCommitAsync(CommitSend send)
+        => _client.RunPrimaryBacklogAsync("MULTI/EXEC", send.CancellationToken, _commit.Deadline,
+            (ready, originalDeadline) =>
+            {
+                _commit.Connection = ready;
+                _commit.Deadline = originalDeadline;
+                return SendCommitAsync(send);
+            }, send.Observation);
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    [RuntimeAsyncMethodGeneration(false)]
+    private async ValueTask<RespValue> SendCommitAsync(CommitSend send)
+    {
+        var cancellationToken = send.CancellationToken;
+        var timeout = send.Timeout;
+        var observation = send.Observation;
+        var mutationFence = send.MutationFence;
+        var core = _client.Core;
+        var slot = _hasClusterSlot ? _clusterSlot : (int?)null;
+        var acquisition = new CommandAcquisitionScope(cancellationToken, _commit.Deadline, timeout);
+        var importSubmissionAttempted = false;
+        ClusterRouter.DiscoveryRound? discovery = null;
+        var discoveryPending = false;
+        var sentinelTelemetryStarted = false;
+        var retryUnit = CanRetryUnit();
+        var unitAttempts = 0;
+        var unitResendPending = false;
+        var routingAttempt = 0;
+        var retryTelemetry = retryUnit ? new UnitRetryTelemetry(_retryCategories.Label) : null;
+        Action? onUnitAccepted = retryTelemetry is null ? null : retryTelemetry.Accepted;
+
+        try
+        {
+            var cluster = core.Cluster;
+            acquisition.CheckDeadline("MULTI/EXEC", core, ConnectionPolicy.ImportConnection);
+
+            for (; ; )
+            {
+                try
+                {
+                    if (slot is null && cluster is { } flushCluster
+                        && _ops.Exists(static operation => operation.Operation is "FLUSHDB" or "FLUSHALL"))
+                    {
+                        slot = await flushCluster.GetPrimaryRoutingSlotAsync(acquisition.Token).ConfigureAwait(false);
+                        // A queued keyless entry was selected before its primary slot was known.
+                        // Retain dedicated WATCH/import leases, but reselect ordinary queued work.
+                        if (_watchConnection is null && !ConnectionPolicy.IsImportSession)
+                        {
+                            _commit.Connection = null;
+                        }
+                    }
+
+                    _commit.Connection ??= await _client.AcquireConnectionAsync(slot, ref acquisition, observation).ConfigureAwait(false);
+                }
+                catch (RespireConnectionException error) when (!_commit.SendAttempted && !_commit.ClusterBacklogDispatch
+                    && _watchConnection is null && !ConnectionPolicy.IsImportSession && !_hasCursorContinuation
+                    && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(_client.BacklogPolicy, slot) == true)
+                {
+                    // Only initial acquisition is definitely unsent. Routing and command retries retain ownership later.
+                    acquisition.Dispose();
+                    return await RunClusterBacklogCommitAsync(slot, send).ConfigureAwait(false);
+                }
+
+                acquisition.Dispose();
                 acquisition.CheckDeadline("MULTI/EXEC", core, ConnectionPolicy.ImportConnection);
 
-                for (; ; )
+                if (core.Sentinel is not null)
                 {
-                    try
+                    if (!sentinelTelemetryStarted)
                     {
-                        if (slot is null && cluster is { } flushCluster
-                            && _ops.Exists(static operation => operation.Operation is "FLUSHDB" or "FLUSHALL"))
+                        _commit.Telemetry = RespireTelemetry.StartBatchOperation(
+                            "MULTI", _ops, static op => op.Operation,
+                            _commit.Connection.Host, _commit.Connection.Port, core.Options.Database, out _commit.TelemetryOperation, send.SentinelStarted);
+                        sentinelTelemetryStarted = true;
+                    }
+                    else
+                    {
+                        _commit.Telemetry.UpdateServerEndpoint(_commit.Connection.Host, _commit.Connection.Port);
+                    }
+                }
+
+                RespValue reply = default;
+                CircuitAdmission admission = default;
+                var outcome = CommandWriteOutcome.DefinitelyUnwritten;
+                TimeSpan? retryDelay = null;
+                var unitAttemptCounted = false;
+
+                try
+                {
+                    // The entire MULTI/EXEC sequence owns one endpoint permit. Pin transport
+                    // acceptance so a maintenance replacement cannot bypass its own circuit.
+                    if (core.Circuits is { } circuits)
+                    {
+                        _commit.Connection.ThrowIfRetired();
+                        admission = circuits.Acquire(new(_commit.Connection.Host, _commit.Connection.Port), cancellationToken);
+                    }
+
+                    if (ConditionalExec is not null)
+                    {
+                        await _commit.Connection.EnsureConditionalExecSupportedAsync(cancellationToken, _commit.Deadline).ConfigureAwait(false);
+                    }
+
+                    if (ConnectionPolicy.IsImportSession || WatchRequiresAsking || _commit.AskingPool is not null)
+                    {
+                        if (!_commit.Connection.TryAcquireCredentialSequence(cancellationToken, out _commit.CredentialSequence))
                         {
-                            slot = await flushCluster.GetPrimaryRoutingSlotAsync(acquisition.Token).ConfigureAwait(false);
-                            // A queued keyless entry was selected before its primary slot was known.
-                            // Retain dedicated WATCH/import leases, but reselect ordinary queued work.
-                            if (_watchConnection is null && !ConnectionPolicy.IsImportSession)
-                            {
-                                connection = null;
-                            }
+                            _commit.CredentialSequence = await _commit.Connection.AcquireCredentialSequenceAsync(
+                                acquisition.Token).ConfigureAwait(false);
                         }
 
-                        connection ??= await _client.AcquireConnectionAsync(slot, ref acquisition, observation).ConfigureAwait(false);
-                    }
-                    catch (RespireConnectionException error) when (!sendAttempted && !clusterBacklogDispatch
-                        && _watchConnection is null && !ConnectionPolicy.IsImportSession && !_hasCursorContinuation
-                        && error is not RespireReconnectLimitException && cluster?.ShouldBacklog(_client.BacklogPolicy, slot) == true)
-                    {
-                        // Only initial acquisition is definitely unsent. Routing and command retries retain ownership later.
                         acquisition.Dispose();
-                        return await _client.RunClusterBacklogAsync("MULTI/EXEC", slot, RespireReadFrom.Primary,
-                            cancellationToken, deadline, observation, (ready, originalDeadline) =>
-                            {
-                                clusterBacklogDispatch = true;
-                                connection = ready;
-                                deadline = originalDeadline;
-                                return SendAsync();
-                            }).ConfigureAwait(false);
+                        acquisition.CheckDeadline("MULTI/EXEC", core, _commit.Connection);
+                        // This lease is exclusive: confirm MULTI before sending writes.
+                        // ASKING must immediately precede MULTI on the watched socket;
+                        // Redis retains its flag through EXEC. The credential lease keeps
+                        // maintenance commands out of this stateful sequence.
+                        importSubmissionAttempted = true;
+                        _commit.SendAttempted = true;
+                        // Both imports and watched transactions must keep their socket.
+                        using var multi = await _client.SendOnConnectionAsync("MULTI", _commit.Connection,
+                            new ProtocolCommand<Cmd>(new Cmd(RespireCommands.Transaction.MULTI.Verb)), cancellationToken,
+                            sendAsking: WatchRequiresAsking || _commit.AskingPool is not null, commandDeadline: _commit.Deadline,
+                            allowStreamingConnectionReroute: _commit.AskingPool is null && ConnectionPolicy.CanReplayRejectedCommands,
+                            pinToConnection: core.Circuits is not null).ConfigureAwait(false);
+                        ResponseReader.ExpectOk(in multi);
+                        _commit.ImportTransactionStarted = true;
                     }
-
-                    acquisition.Dispose();
-                    acquisition.CheckDeadline("MULTI/EXEC", core, ConnectionPolicy.ImportConnection);
-
-                    if (core.Sentinel is not null)
-                    {
-                        if (!sentinelTelemetryStarted)
-                        {
-                            telemetry = RespireTelemetry.StartBatchOperation(
-                                "MULTI", _ops, static op => op.Operation,
-                                connection.Host, connection.Port, core.Options.Database, out telemetryOperation, sentinelStarted);
-                            sentinelTelemetryStarted = true;
-                        }
-                        else
-                        {
-                            telemetry.UpdateServerEndpoint(connection.Host, connection.Port);
-                        }
-                    }
-
-                    RespValue reply = default;
-                    CircuitAdmission admission = default;
-                    var outcome = CommandWriteOutcome.DefinitelyUnwritten;
-                    TimeSpan? retryDelay = null;
-                    var unitAttemptCounted = false;
-
+                    // Only reaching transport submission lets an empty commit name this node. Local
+                    // capacity validation submits nothing, so run it before marking the send.
                     try
                     {
-                        // The entire MULTI/EXEC sequence owns one endpoint permit. Pin transport
-                        // acceptance so a maintenance replacement cannot bypass its own circuit.
-                        if (core.Circuits is { } circuits)
-                        {
-                            connection.ThrowIfRetired();
-                            admission = circuits.Acquire(new(connection.Host, connection.Port), cancellationToken);
-                        }
-
-                        if (ConditionalExec is not null)
-                        {
-                            await connection.EnsureConditionalExecSupportedAsync(cancellationToken, deadline).ConfigureAwait(false);
-                        }
-
-                        if (ConnectionPolicy.IsImportSession || WatchRequiresAsking || askingPool is not null)
-                        {
-                            if (!connection.TryAcquireCredentialSequence(cancellationToken, out credentialSequence))
-                            {
-                                credentialSequence = await connection.AcquireCredentialSequenceAsync(
-                                    acquisition.Token).ConfigureAwait(false);
-                            }
-
-                            acquisition.Dispose();
-                            acquisition.CheckDeadline("MULTI/EXEC", core, connection);
-                            // This lease is exclusive: confirm MULTI before sending writes.
-                            // ASKING must immediately precede MULTI on the watched socket;
-                            // Redis retains its flag through EXEC. The credential lease keeps
-                            // maintenance commands out of this stateful sequence.
-                            importSubmissionAttempted = true;
-                            sendAttempted = true;
-                            // Both imports and watched transactions must keep their socket.
-                            using var multi = await _client.SendOnConnectionAsync("MULTI", connection,
-                                new ProtocolCommand<Cmd>(new Cmd(RespireCommands.Transaction.MULTI.Verb)), cancellationToken,
-                                sendAsking: WatchRequiresAsking || askingPool is not null, commandDeadline: deadline,
-                                allowStreamingConnectionReroute: askingPool is null && ConnectionPolicy.CanReplayRejectedCommands,
-                                pinToConnection: core.Circuits is not null).ConfigureAwait(false);
-                            ResponseReader.ExpectOk(in multi);
-                            importTransactionStarted = true;
-                        }
-                        // Only reaching transport submission lets an empty commit name this node. Local
-                        // capacity validation submits nothing, so run it before marking the send.
-                        try
-                        {
-                            connection.ValidateTransactionCapacity(_ops.Count, includeMulti: !ConnectionPolicy.IsImportSession && !WatchRequiresAsking && askingPool is null);
-                        }
-                        catch { observation.UseEndpoint(null); throw; }
-
-                        sendAttempted = true;
-
-                        if (retryUnit)
-                        {
-                            unitAttempts++;
-                            unitAttemptCounted = true;
-                            var acceptedResendsBefore = retryTelemetry!.AcceptedResends;
-                            var attempted = await connection.SendTransactionAttemptAsync(_buffer.WrittenMemory, _ops.Count,
-                                cancellationToken, deadline, this, observation, mutationFence,
-                                pinToConnection: core.Circuits is not null,
-                                onAccepted: unitResendPending ? onUnitAccepted : null).ConfigureAwait(false);
-                            // Acceptance runs under the transport write gate; publish only after leaving it.
-                            retryTelemetry.PublishAccepted();
-
-                            if (retryTelemetry.AcceptedResends != acceptedResendsBefore)
-                            {
-                                unitResendPending = false;
-                            }
-
-                            outcome = attempted.WriteOutcome;
-                            reply = attempted.GetResult();
-                        }
-                        else
-                        {
-                            reply = await connection.SendTransactionAsync(_buffer.WrittenMemory, _ops.Count,
-                                    cancellationToken, includeMulti: !ConnectionPolicy.IsImportSession && !WatchRequiresAsking && askingPool is null, commandDeadline: deadline,
-                                    transaction: this, observation: observation, mutationFence: mutationFence,
-                                    pinToConnection: core.Circuits is not null || askingPool is not null || ConditionalExec is not null, writeObservation: RetryContext?.WriteObservation)
-                                .ConfigureAwait(false);
-                        }
-
-                        admission.Success();
-                        connection = ExecutingConnection ?? connection;
-
-                        if (ConnectionPolicy.IsImportSession && (reply.Type == RespireDataType.Array || reply.IsNull
-                            || reply.TransactionStateCleared))
-                        {
-                            importTransactionStarted = false;
-                        }
+                        _commit.Connection.ValidateTransactionCapacity(_ops.Count, includeMulti: !ConnectionPolicy.IsImportSession && !WatchRequiresAsking && _commit.AskingPool is null);
                     }
-                    catch (RespireConnectionRetiredException retirement) when (core.Circuits is not null
-                        && askingPool is null && ConnectionPolicy.CanReplayRejectedCommands && !_hasCursorContinuation
-                        && _client.TryRerouteCircuit(connection, deadline, out var target, out var rerouted, preferredZone: null))
+                    catch { observation.UseEndpoint(null); throw; }
+
+                    _commit.SendAttempted = true;
+
+                    if (retryUnit)
                     {
-                        // Retirement rejected every frame before dispatch. Release this permit
-                        // as ignored; the replacement endpoint owns its own health outcome.
-                        // Nothing was accepted, so the rejected frame spends no unit attempt.
-                        if (unitAttemptCounted)
+                        unitAttempts++;
+                        unitAttemptCounted = true;
+                        var acceptedResendsBefore = retryTelemetry!.AcceptedResends;
+                        var attempted = await _commit.Connection.SendTransactionAttemptAsync(_buffer.WrittenMemory, _ops.Count,
+                            cancellationToken, _commit.Deadline, this, observation, mutationFence,
+                            pinToConnection: core.Circuits is not null,
+                            onAccepted: unitResendPending ? onUnitAccepted : null).ConfigureAwait(false);
+                        // Acceptance runs under the transport write gate; publish only after leaving it.
+                        retryTelemetry.PublishAccepted();
+
+                        if (retryTelemetry.AcceptedResends != acceptedResendsBefore)
                         {
-                            unitAttempts--;
+                            unitResendPending = false;
                         }
 
-                        observation.Handled(retirement);
-                        connection = target;
-                        deadline = rerouted;
-                        continue;
+                        outcome = attempted.WriteOutcome;
+                        reply = attempted.GetResult();
                     }
-                    catch (RespireConnectionRetiredException retirement) when (cluster is not null
-                        && askingPool is null && ConnectionPolicy.CanRetryRetirement(cluster, routingAttempt, cancellationToken))
+                    else
                     {
-                        if (unitAttemptCounted)
-                        {
-                            unitAttempts--;
-                        }
-                        // The transport rejects the complete MULTI/EXEC frame before accepting any part.
-                        cluster.RecordRejection(ref discovery, connection, retirement);
-                        observation.Handled(retirement);
-                        discoveryPending = true;
-                        connection = await cluster.GetReplacementConnectionAsync(null, slot, null, acquisition.Token, discovery, observation)
+                        reply = await _commit.Connection.SendTransactionAsync(_buffer.WrittenMemory, _ops.Count,
+                                cancellationToken, includeMulti: !ConnectionPolicy.IsImportSession && !WatchRequiresAsking && _commit.AskingPool is null, commandDeadline: _commit.Deadline,
+                                transaction: this, observation: observation, mutationFence: mutationFence,
+                                pinToConnection: core.Circuits is not null || _commit.AskingPool is not null || ConditionalExec is not null, writeObservation: RetryContext?.WriteObservation)
                             .ConfigureAwait(false);
-                        discoveryPending = false;
-                        routingAttempt++;
-                        continue;
                     }
-                    catch (Exception error)
+
+                    admission.Success();
+                    _commit.Connection = ExecutingConnection ?? _commit.Connection;
+
+                    if (ConnectionPolicy.IsImportSession && (reply.Type == RespireDataType.Array || reply.IsNull
+                        || reply.TransactionStateCleared))
                     {
-                        admission.Failed(error, cancellationToken);
-
-                        if (!retryUnit || unitAttempts == 0 || !TryGetUnitRetryDelay(error, outcome, out var delay))
-                        {
-                            throw;
-                        }
-
-                        observation.Handled(error);
-                        retryDelay = delay;
+                        _commit.ImportTransactionStarted = false;
                     }
-                    finally { admission.Dispose(); }
-
-                    Exception? unitResponseError = null;
-
-                    if (retryUnit && retryDelay is null && !(reply.IsError && cluster is not null
-                        && ClusterRouter.CanRecover(ResponseReader.ServerError(in reply, "MULTI/EXEC", new(connection.Host, connection.Port)), slot)))
-                    {
-                        // EXEC can contain both successful members and transient errors. Apply the
-                        // whole frame's write evidence and every member's category before publishing any result.
-                        if (TryGetUnitResponseRetryDelay(in reply, outcome, out var delay, out unitResponseError))
-                        {
-                            reply.Dispose();
-                            observation.Handled(unitResponseError!);
-                            retryDelay = delay;
-                        }
-                    }
-
-                    if (retryDelay is { } wait)
-                    {
-                        for (; ; )
-                        {
-                            await core.DelayUnitRetryAsync(wait, cancellationToken).ConfigureAwait(false);
-                            acquisition = new CommandAcquisitionScope(cancellationToken, deadline, timeout);
-                            acquisition.CheckDeadline("MULTI/EXEC", core);
-
-                            try
-                            {
-                                if (cluster is not null)
-                                {
-                                    await cluster.WaitForRouteReplacementAsync(slot, acquisition.Token).ConfigureAwait(false);
-                                    connection = await _client.AcquireConnectionAsync(slot, ref acquisition, observation).ConfigureAwait(false);
-                                }
-                                else
-                                {
-                                    connection = await _client.GetUnitRetryConnectionAsync(acquisition.Token, observation).ConfigureAwait(false);
-                                }
-
-                                unitResendPending = true;
-                                routingAttempt = 0;
-                                break;
-                            }
-                            catch (Exception error)
-                            {
-                                // A failed replacement sent nothing, but spends an attempt as in the immediate owner.
-                                unitAttempts++;
-
-                                if (!TryGetUnitRetryDelay(error, CommandWriteOutcome.DefinitelyUnwritten, out wait))
-                                {
-                                    throw;
-                                }
-
-                                observation.Handled(error);
-                                acquisition.Dispose();
-                            }
-                        }
-
-                        continue;
-                    }
-
-                    var redirect = reply.IsError && cluster is not null
-                        ? ResponseReader.ServerError(in reply, "MULTI/EXEC", new(connection.Host, connection.Port)) : null;
-                    // EXEC result arrays can contain partial success. Only top-level routing
-                    // rejections stay inside this attempt; all other replies finish the unit.
-                    if (cluster is null || redirect is null || !ClusterRouter.CanRecover(redirect, slot))
-                    {
-                        if (retryTelemetry is { AcceptedResends: > 0 })
-                        {
-                            RespireTelemetry.RecordCommandRetry(_retryCategories.Label, unitResponseError is not null ? "exhausted" : "succeeded");
-                        }
-
-                        return reply;
-                    }
-
-                    reply.Dispose();
-                    // Once an importing attempt has begun, keep its socket and never replay it.
-                    if (askingPool is not null)
-                    {
-                        throw redirect;
-                    }
-
-                    if (routingAttempt >= ClusterRouter.RedirectLimit)
-                    {
-                        // Throw within the owning round so its outcome and queued operations
-                        // retain the same terminal routing rejection.
-                        throw redirect;
-                    }
-
-                    switch (ConnectionPolicy.RedirectBehavior)
-                    {
-                        case QueuedRedirectBehavior.RequireFreshWatch:
-                            // Replaying on another connection would lose WATCH and could commit stale reads.
-                            cluster.LearnWatchedRoute(redirect, connection, slot);
-                            throw new RespireTransactionRetryException(redirect);
-                        case QueuedRedirectBehavior.Reject:
-                            throw redirect; // Replaying would lose the prepared fieldsets.
-                        case QueuedRedirectBehavior.Recover:
-                            break;
-                    }
-
-                    if (ClusterRouter.IsRedirect(redirect)
-                        && !ClusterRouter.TryParseRedirect(redirect, connection.Host, out _, out _))
-                    {
-                        throw redirect;
-                    }
-
-                    if (redirect.Code == RespireErrorCodes.Ask)
-                    {
-                        if (AllowUnwatchedAsk && ClusterRouter.TryParseRedirect(redirect, connection.Host, out var askSlot, out _)
-                            && askSlot == slot)
-                        {
-                            // The complete unconditional frame was rejected before any member
-                            // executed. Rent an exclusive importing socket for ASKING/MULTI/EXEC.
-                            // Keep the scope visible to the outer catch so acquisition failures
-                            // retain the command timeout or the original caller token.
-                            acquisition.CheckDeadline("MULTI/EXEC", core);
-                            var pool = await cluster.GetRedirectDedicatedPoolAsync(redirect, connection,
-                                acquisition.Token, slot, discovery, observation).ConfigureAwait(false);
-                            (askingPool, askingConnection) = await cluster.RentDedicatedConnectionAsync(pool,
-                                new ClusterRouter.DedicatedRoute(slot, AskRedirect: redirect, RedirectSource: connection),
-                                acquisition.Token, discovery, observation).ConfigureAwait(false);
-                            connection = askingConnection;
-                            observation.Handled(redirect);
-                            routingAttempt++;
-                            continue;
-                        }
-
-                        discovery?.RecordCommandFailure(redirect, discoveryPending: false, slot);
-                        throw new RespireConnectionException(
-                            "Redis Cluster transactions cannot follow ASK redirects during slot migration.",
-                            redirect);
-                    }
-
-                    cluster.RecordRejection(ref discovery, connection, redirect);
-
+                }
+                catch (RespireConnectionRetiredException retirement) when (core.Circuits is not null
+                    && _commit.AskingPool is null && ConnectionPolicy.CanReplayRejectedCommands && !_hasCursorContinuation
+                    && _client.TryRerouteCircuit(_commit.Connection, _commit.Deadline, out var target, out var rerouted, preferredZone: null))
+                {
+                    // Retirement rejected every frame before dispatch. Release this permit
+                    // as ignored; the replacement endpoint owns its own health outcome.
+                    // Nothing was accepted, so the rejected frame spends no unit attempt.
                     if (unitAttemptCounted)
                     {
                         unitAttempts--;
                     }
 
-                    observation.Handled(redirect);
+                    observation.Handled(retirement);
+                    _commit.Connection = target;
+                    _commit.Deadline = rerouted;
+                    continue;
+                }
+                catch (RespireConnectionRetiredException retirement) when (cluster is not null
+                    && _commit.AskingPool is null && ConnectionPolicy.CanRetryRetirement(cluster, routingAttempt, cancellationToken))
+                {
+                    if (unitAttemptCounted)
+                    {
+                        unitAttempts--;
+                    }
+                    // The transport rejects the complete MULTI/EXEC frame before accepting any part.
+                    cluster.RecordRejection(ref discovery, _commit.Connection, retirement);
+                    observation.Handled(retirement);
                     discoveryPending = true;
-                    connection = await cluster.GetRedirectConnectionAsync(redirect, connection, acquisition.Token, slot, discovery, observation)
+                    _commit.Connection = await cluster.GetReplacementConnectionAsync(null, slot, null, acquisition.Token, discovery, observation)
                         .ConfigureAwait(false);
                     discoveryPending = false;
                     routingAttempt++;
+                    continue;
                 }
-            }
-            catch (Exception error)
-            {
-                if (retryTelemetry is { AcceptedResends: > 0 })
+                catch (Exception error)
                 {
-                    RespireTelemetry.RecordCommandRetry(_retryCategories.Label, "exhausted");
+                    admission.Failed(error, cancellationToken);
+
+                    if (!retryUnit || unitAttempts == 0 || !TryGetUnitRetryDelay(error, outcome, out var delay))
+                    {
+                        throw;
+                    }
+
+                    observation.Handled(error);
+                    retryDelay = delay;
+                }
+                finally { admission.Dispose(); }
+
+                Exception? unitResponseError = null;
+
+                if (retryUnit && retryDelay is null && !(reply.IsError && cluster is not null
+                    && ClusterRouter.CanRecover(ResponseReader.ServerError(in reply, "MULTI/EXEC", new(_commit.Connection.Host, _commit.Connection.Port)), slot)))
+                {
+                    // EXEC can contain both successful members and transient errors. Apply the
+                    // whole frame's write evidence and every member's category before publishing any result.
+                    if (TryGetUnitResponseRetryDelay(in reply, outcome, out var delay, out unitResponseError))
+                    {
+                        reply.Dispose();
+                        observation.Handled(unitResponseError!);
+                        retryDelay = delay;
+                    }
                 }
 
-                Exception failure = error;
+                if (retryDelay is { } wait)
+                {
+                    for (; ; )
+                    {
+                        await core.DelayUnitRetryAsync(wait, cancellationToken).ConfigureAwait(false);
+                        acquisition = new CommandAcquisitionScope(cancellationToken, _commit.Deadline, timeout);
+                        acquisition.CheckDeadline("MULTI/EXEC", core);
 
-                if (error is RespireTimeoutException discoveryTimeout && core.Sentinel is not null && connection is null)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    failure = RespireTimeoutException.BeforeConnectionSelection(
-                        "MULTI/EXEC", timeout ?? discoveryTimeout.Timeout, discoveryTimeout);
-                }
-                else if (error is OperationCanceledException canceled && acquisition.HasCancellation)
-                {
-                    if (acquisition.IsDeadlineCancellation(canceled))
-                    {
-                        failure = acquisition.CreateTimeout("MULTI/EXEC", core,
-                            ConnectionPolicy.ImportConnection, canceled);
-                    }
-                    else if (acquisition.IsCallerCancellation(canceled))
-                    {
-                        OperationCanceledException callerFailure = new(error.Message, error, cancellationToken);
-                        failure = error is RespireCommandNotSubmittedException
-                            ? new RespireCommandNotSubmittedException(callerFailure) : callerFailure;
-                    }
-                }
-
-                if (ConnectionPolicy.IsImportSession)
-                {
-                    if (error is RespireCommandNotSubmittedException)
-                    {
-                        importError = error;
-                    }
-                    else if (!importSubmissionAttempted)
-                    {
-                        if (failure is OperationCanceledException callerFailure)
+                        try
                         {
-                            failure = importError = new RespireCommandNotSubmittedException(callerFailure);
+                            if (cluster is not null)
+                            {
+                                await cluster.WaitForRouteReplacementAsync(slot, acquisition.Token).ConfigureAwait(false);
+                                _commit.Connection = await _client.AcquireConnectionAsync(slot, ref acquisition, observation).ConfigureAwait(false);
+                            }
+                            else
+                            {
+                                _commit.Connection = await _client.GetUnitRetryConnectionAsync(acquisition.Token, observation).ConfigureAwait(false);
+                            }
+
+                            unitResendPending = true;
+                            routingAttempt = 0;
+                            break;
                         }
-                        else if (failure is RespireTimeoutException)
+                        catch (Exception error)
                         {
-                            importError = new RespireCommandNotSubmittedException(
-                                new OperationCanceledException(failure.Message, failure, cancellationToken));
+                            // A failed replacement sent nothing, but spends an attempt as in the immediate owner.
+                            unitAttempts++;
+
+                            if (!TryGetUnitRetryDelay(error, CommandWriteOutcome.DefinitelyUnwritten, out wait))
+                            {
+                                throw;
+                            }
+
+                            observation.Handled(error);
+                            acquisition.Dispose();
                         }
                     }
+
+                    continue;
                 }
 
-                discovery?.RecordCommandFailure(failure, discoveryPending, slot, callerToken: cancellationToken);
-
-                if (ReferenceEquals(failure, error))
+                var redirect = reply.IsError && cluster is not null
+                    ? ResponseReader.ServerError(in reply, "MULTI/EXEC", new(_commit.Connection.Host, _commit.Connection.Port)) : null;
+                // EXEC result arrays can contain partial success. Only top-level routing
+                // rejections stay inside this attempt; all other replies finish the unit.
+                if (cluster is null || redirect is null || !ClusterRouter.CanRecover(redirect, slot))
                 {
-                    throw;
-                }
-
-                throw failure;
-            }
-            finally
-            {
-                acquisition.Dispose();
-                discovery?.Finish();
-            }
-
-            bool TryGetUnitRetryDelay(Exception error, CommandWriteOutcome outcome, out TimeSpan delay)
-                => _client.CommandRetries!.TryGetUnitDelay(error, outcome, _retryCategories, unitAttempts,
-                    deadline.IsSet ? TimeSpan.FromMilliseconds(deadline.RemainingMilliseconds) : TimeSpan.MaxValue,
-                    cancellationToken, out delay);
-
-            bool TryGetUnitResponseRetryDelay(in RespValue reply, CommandWriteOutcome outcome,
-                out TimeSpan delay, out Exception? responseError)
-            {
-                delay = default;
-                responseError = null;
-
-                if (reply.IsError)
-                {
-                    responseError = ResponseReader.ServerError(in reply, "MULTI/EXEC", connection is null ? null : new(connection.Host, connection.Port));
-                    return TryGetUnitRetryDelay(responseError, outcome, out delay);
-                }
-
-                if (reply.Type != RespireDataType.Array)
-                {
-                    return false;
-                }
-
-                var elements = reply.AsArray();
-
-                for (var i = 0; i < Math.Min(elements.Length, _ops.Count); i++)
-                {
-                    ref readonly var element = ref elements[i];
-
-                    if (!element.IsError)
+                    if (retryTelemetry is { AcceptedResends: > 0 })
                     {
+                        RespireTelemetry.RecordCommandRetry(_retryCategories.Label, unitResponseError is not null ? "exhausted" : "succeeded");
+                    }
+
+                    return reply;
+                }
+
+                reply.Dispose();
+                // Once an importing attempt has begun, keep its socket and never replay it.
+                if (_commit.AskingPool is not null)
+                {
+                    throw redirect;
+                }
+
+                if (routingAttempt >= ClusterRouter.RedirectLimit)
+                {
+                    // Throw within the owning round so its outcome and queued operations
+                    // retain the same terminal routing rejection.
+                    throw redirect;
+                }
+
+                switch (ConnectionPolicy.RedirectBehavior)
+                {
+                    case QueuedRedirectBehavior.RequireFreshWatch:
+                        // Replaying on another connection would lose WATCH and could commit stale reads.
+                        cluster.LearnWatchedRoute(redirect, _commit.Connection, slot);
+                        throw new RespireTransactionRetryException(redirect);
+                    case QueuedRedirectBehavior.Reject:
+                        throw redirect; // Replaying would lose the prepared fieldsets.
+                    case QueuedRedirectBehavior.Recover:
+                        break;
+                }
+
+                if (ClusterRouter.IsRedirect(redirect)
+                    && !ClusterRouter.TryParseRedirect(redirect, _commit.Connection.Host, out _, out _))
+                {
+                    throw redirect;
+                }
+
+                if (redirect.Code == RespireErrorCodes.Ask)
+                {
+                    if (AllowUnwatchedAsk && ClusterRouter.TryParseRedirect(redirect, _commit.Connection.Host, out var askSlot, out _)
+                        && askSlot == slot)
+                    {
+                        // The complete unconditional frame was rejected before any member
+                        // executed. Rent an exclusive importing socket for ASKING/MULTI/EXEC.
+                        // Keep the scope visible to the outer catch so acquisition failures
+                        // retain the command timeout or the original caller token.
+                        acquisition.CheckDeadline("MULTI/EXEC", core);
+                        var pool = await cluster.GetRedirectDedicatedPoolAsync(redirect, _commit.Connection,
+                            acquisition.Token, slot, discovery, observation).ConfigureAwait(false);
+                        (_commit.AskingPool, _commit.AskingConnection) = await cluster.RentDedicatedConnectionAsync(pool,
+                            new ClusterRouter.DedicatedRoute(slot, AskRedirect: redirect, RedirectSource: _commit.Connection),
+                            acquisition.Token, discovery, observation).ConfigureAwait(false);
+                        _commit.Connection = _commit.AskingConnection;
+                        observation.Handled(redirect);
+                        routingAttempt++;
                         continue;
                     }
 
-                    var error = ResponseReader.ServerError(in element, _ops[i].Operation, connection is null ? null : new(connection.Host, connection.Port));
-                    responseError ??= error;
-
-                    if (!TryGetUnitRetryDelay(error, outcome, out delay))
-                    {
-                        continue;
-                    }
-
-                    responseError = error;
-                    return true;
+                    discovery?.RecordCommandFailure(redirect, discoveryPending: false, slot);
+                    throw new RespireConnectionException(
+                        "Redis Cluster transactions cannot follow ASK redirects during slot migration.",
+                        redirect);
                 }
 
-                return false;
+                cluster.RecordRejection(ref discovery, _commit.Connection, redirect);
+
+                if (unitAttemptCounted)
+                {
+                    unitAttempts--;
+                }
+
+                observation.Handled(redirect);
+                discoveryPending = true;
+                _commit.Connection = await cluster.GetRedirectConnectionAsync(redirect, _commit.Connection, acquisition.Token, slot, discovery, observation)
+                    .ConfigureAwait(false);
+                discoveryPending = false;
+                routingAttempt++;
             }
         }
+        catch (Exception error)
+        {
+            if (retryTelemetry is { AcceptedResends: > 0 })
+            {
+                RespireTelemetry.RecordCommandRetry(_retryCategories.Label, "exhausted");
+            }
+
+            Exception failure = error;
+
+            if (error is RespireTimeoutException discoveryTimeout && core.Sentinel is not null && _commit.Connection is null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                failure = RespireTimeoutException.BeforeConnectionSelection(
+                    "MULTI/EXEC", timeout ?? discoveryTimeout.Timeout, discoveryTimeout);
+            }
+            else if (error is OperationCanceledException canceled && acquisition.HasCancellation)
+            {
+                if (acquisition.IsDeadlineCancellation(canceled))
+                {
+                    failure = acquisition.CreateTimeout("MULTI/EXEC", core,
+                        ConnectionPolicy.ImportConnection, canceled);
+                }
+                else if (acquisition.IsCallerCancellation(canceled))
+                {
+                    OperationCanceledException callerFailure = new(error.Message, error, cancellationToken);
+                    failure = error is RespireCommandNotSubmittedException
+                        ? new RespireCommandNotSubmittedException(callerFailure) : callerFailure;
+                }
+            }
+
+            if (ConnectionPolicy.IsImportSession)
+            {
+                if (error is RespireCommandNotSubmittedException)
+                {
+                    _commit.ImportError = error;
+                }
+                else if (!importSubmissionAttempted)
+                {
+                    if (failure is OperationCanceledException callerFailure)
+                    {
+                        failure = _commit.ImportError = new RespireCommandNotSubmittedException(callerFailure);
+                    }
+                    else if (failure is RespireTimeoutException)
+                    {
+                        _commit.ImportError = new RespireCommandNotSubmittedException(
+                            new OperationCanceledException(failure.Message, failure, cancellationToken));
+                    }
+                }
+            }
+
+            discovery?.RecordCommandFailure(failure, discoveryPending, slot, callerToken: cancellationToken);
+
+            if (ReferenceEquals(failure, error))
+            {
+                throw;
+            }
+
+            throw failure;
+        }
+        finally
+        {
+            acquisition.Dispose();
+            discovery?.Finish();
+        }
+
+        bool TryGetUnitRetryDelay(Exception error, CommandWriteOutcome outcome, out TimeSpan delay)
+            => _client.CommandRetries!.TryGetUnitDelay(error, outcome, _retryCategories, unitAttempts,
+                _commit.Deadline.IsSet ? TimeSpan.FromMilliseconds(_commit.Deadline.RemainingMilliseconds) : TimeSpan.MaxValue,
+                cancellationToken, out delay);
+
+        bool TryGetUnitResponseRetryDelay(in RespValue reply, CommandWriteOutcome outcome,
+            out TimeSpan delay, out Exception? responseError)
+        {
+            delay = default;
+            responseError = null;
+
+            if (reply.IsError)
+            {
+                responseError = ResponseReader.ServerError(in reply, "MULTI/EXEC", _commit.Connection is null ? null : new(_commit.Connection.Host, _commit.Connection.Port));
+                return TryGetUnitRetryDelay(responseError, outcome, out delay);
+            }
+
+            if (reply.Type != RespireDataType.Array)
+            {
+                return false;
+            }
+
+            var elements = reply.AsArray();
+
+            for (var i = 0; i < Math.Min(elements.Length, _ops.Count); i++)
+            {
+                ref readonly var element = ref elements[i];
+
+                if (!element.IsError)
+                {
+                    continue;
+                }
+
+                var error = ResponseReader.ServerError(in element, _ops[i].Operation, _commit.Connection is null ? null : new(_commit.Connection.Host, _commit.Connection.Port));
+                responseError ??= error;
+
+                if (!TryGetUnitRetryDelay(error, outcome, out delay))
+                {
+                    continue;
+                }
+
+                responseError = error;
+                return true;
+            }
+
+            return false;
+        }
     }
+
+    /// <summary>State that the commit and its send loop both read and update.</summary>
+    private struct CommitState
+    {
+        internal RespireConnection? Connection;
+        internal CommandDeadline Deadline;
+        internal RespireTelemetry.OperationScope Telemetry;
+        internal string TelemetryOperation;
+        internal RespireConnection.CredentialSequenceLease CredentialSequence;
+        internal DedicatedConnectionPool? AskingPool;
+        internal RespireConnection? AskingConnection;
+        internal Exception? ImportError;
+        internal bool ImportTransactionStarted;
+        internal bool SendAttempted;
+        internal bool ClusterBacklogDispatch;
+    }
+
+    /// <summary>The commit's fixed inputs to its send loop.</summary>
+    private readonly record struct CommitSend(
+        CancellationToken CancellationToken,
+        TimeSpan? Timeout,
+        RespireTelemetry.ErrorObservation Observation,
+        ClientSideCacheCoordinator.MutationFence MutationFence,
+        RespireTelemetry.OperationStart SentinelStarted);
 
     // Allocate only when retries are enabled; the default commit path retains its allocation shape.
     private sealed class UnitRetryTelemetry(RespireCommandRetryCategory category)
