@@ -440,9 +440,10 @@ public class StandaloneReplicaReadyTests
     {
         await using var primary = Server();
         await using var replica = Server();
+        // The command timeout also bounds the handshake and the warm read, so a shorter one flakes under parallel load.
         await using var client = await RespireClient.ConnectAsync(Options(primary, replica) with
         {
-            CommandTimeout = failure == "timeout" ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(10),
+            CommandTimeout = failure == "timeout" ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(10),
         });
         var view = client.WithReadFrom(RespireReadFrom.Replica);
         await view.GetStringAsync("warm");

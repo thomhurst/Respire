@@ -158,12 +158,12 @@ internal sealed partial class BatchListCommands(IPendingSink sink) : IRespireBat
     public RespirePending<string?> LeftPop(RespireKey key)
         => sink.Add<Cmd1, string?>(
             "LPOP", new Cmd1(Verbs.LPop, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     public RespirePending<string?> RightPop(RespireKey key)
         => sink.Add<Cmd1, string?>(
             "RPOP", new Cmd1(Verbs.RPop, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
@@ -225,7 +225,7 @@ internal sealed partial class BatchListCommands(IPendingSink sink) : IRespireBat
             "LMOVE",
             new Cmd4(Verbs.LMove, sink.Client.Key(in source), sink.Client.Key(in destination), fromSide, toSide),
             source, destination,
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
     }
 
     public RespirePending<long> Count(RespireKey key)
@@ -248,7 +248,7 @@ internal sealed partial class BatchListCommands(IPendingSink sink) : IRespireBat
     public RespirePending<string?> Index(RespireKey key, long index)
         => sink.Add<Cmd2, string?>(
             "LINDEX", new Cmd2(Verbs.LIndex, sink.Client.Key(in key), index),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     public RespirePending<long> Remove(RespireKey key, RespireValue value, long count = 0)
         => sink.Add<Cmd3, long>(

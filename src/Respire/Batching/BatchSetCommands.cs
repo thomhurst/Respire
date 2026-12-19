@@ -150,7 +150,7 @@ internal sealed partial class BatchSetCommands(IPendingSink sink) : IRespireBatc
     public RespirePending<string?> Pop(RespireKey key)
         => sink.Add<Cmd1, string?>(
             "SPOP", new Cmd1(Verbs.SPop, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     public RespirePending<string[]> PopMany(RespireKey key, long count)
     {
