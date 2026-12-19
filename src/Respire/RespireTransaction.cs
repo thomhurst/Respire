@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
@@ -423,21 +424,58 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
             {
             }
 
-            for (var index = 0; index < guards.Length; index++)
-            {
-                var guard = guards[index];
-                using var reply = guard.Guard == RespireCondition.GuardKind.Number
-                    ? await SendGuardAsync("GET", new CmdN(Verbs.Get, [keys[index]]), deadline, cancellationToken).ConfigureAwait(false)
-                    : await SendGuardAsync("JSON.GET", new CmdN(Verbs.JsonGet, [keys[index], guard.Path!]), deadline, cancellationToken)
-                        .ConfigureAwait(false);
+            // WATCH has completed, so every read observes watched keys. The reads go out together
+            // and settle in guard order: the first guard whose read fails or does not match decides
+            // the result, exactly as if each read had been awaited before sending the next.
+            var reads = new ValueTask<RespValue>[guards.Length];
+            var sent = 0;
+            ExceptionDispatchInfo? sendFailure = null;
 
-                if (reply.IsNull || !guard.Matches(reply.AsSpan()))
+            try
+            {
+                for (; sent < guards.Length; sent++)
                 {
-                    return false;
+                    var guard = guards[sent];
+                    reads[sent] = guard.Guard == RespireCondition.GuardKind.Number
+                        ? SendGuardAsync("GET", new Cmd1(Verbs.Get, keys[sent]), deadline, cancellationToken)
+                        : SendGuardAsync("JSON.GET", new Cmd2(Verbs.JsonGet, keys[sent], guard.Path!), deadline, cancellationToken);
+                }
+            }
+            catch (Exception exception)
+            {
+                // Reads already sent still own pooled replies, so they settle before this failure surfaces.
+                sendFailure = ExceptionDispatchInfo.Capture(exception);
+            }
+
+            var decided = false;
+            var matched = true;
+            ExceptionDispatchInfo? failure = null;
+
+            for (var index = 0; index < sent; index++)
+            {
+                try
+                {
+                    using var reply = await reads[index].ConfigureAwait(false);
+
+                    if (!decided && (reply.IsNull || !guards[index].Matches(reply.AsSpan())))
+                    {
+                        decided = true;
+                        matched = false;
+                    }
+                }
+                catch (Exception exception)
+                {
+                    // A later read's failure cannot change what an earlier guard already decided.
+                    if (!decided)
+                    {
+                        decided = true;
+                        failure = ExceptionDispatchInfo.Capture(exception);
+                    }
                 }
             }
 
-            return true;
+            (decided ? failure : sendFailure)?.Throw();
+            return matched;
         }
         catch (RespireServerException rejection) when (_client.Core.Cluster is { } cluster
             && ClusterRouter.CanRecover(rejection, _hasClusterSlot ? _clusterSlot : null))
@@ -469,9 +507,10 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
         }
     }
 
-    private ValueTask<RespValue> SendGuardAsync(string operation, CmdN command, CommandDeadline deadline,
+    private ValueTask<RespValue> SendGuardAsync<TCommand>(string operation, in TCommand command, CommandDeadline deadline,
         CancellationToken cancellationToken)
-        => _client.SendOnConnectionAsync(operation, _watchConnection!, new ProtocolCommand<CmdN>(command), cancellationToken,
+        where TCommand : struct, IRespCommand
+        => _client.SendOnConnectionAsync(operation, _watchConnection!, new ProtocolCommand<TCommand>(command), cancellationToken,
             sendAsking: WatchRequiresAsking, commandDeadline: deadline, allowStreamingConnectionReroute: false,
             pinToConnection: true);
 
