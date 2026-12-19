@@ -21,7 +21,8 @@ jobs:
     if: github.event.label.name == 'run-standalone-replica-benchmarks'
     name: Standalone replica routing (${{ matrix.framework }})
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Ten cases in three measured phases take about 25 minutes.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +32,7 @@ jobs:
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6380
       REDIS_REPLICA_PORT: 6381
+      REDIS_SECOND_REPLICA_PORT: 6382
       EXPECTED_MERGE_SHA: ${{ github.sha }}
       EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -115,7 +117,7 @@ jobs:
           ref: ${{ steps.revisions.outputs.baseline_sha }}
           path: baseline
           persist-credentials: false
-      - name: Start a standalone primary and its replica
+      - name: Start a standalone primary and its two replicas
         shell: bash
         env:
           REDIS_CONTAINER: redis
@@ -153,18 +155,20 @@ jobs:
           import os
           from pathlib import Path
           expected = {'PreparedReplicaRoute', 'PreparedPrimaryRoute', 'ReplicaStringSingle', 'PrimaryStringSingle',
-                      'ReplicaStringConcurrent50', 'PrimaryStringConcurrent50'}
+                      'ReplicaStringConcurrent50', 'PrimaryStringConcurrent50',
+                      'PreparedTwoReplicaRoute', 'TwoReplicaStringSingle',
+                      'PreparedTwoConnectionReplicaRoute', 'TwoConnectionReplicaStringSingle'}
           revisions = dict(line.split('=', 1) for line in Path('comparison-revisions.txt').read_text().splitlines())
           counters = {}
           launch_counters = {}
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('## Standalone replica routing before/after\n\nPinned base and matching merge candidate use the same standalone primary/replica pair and fixture. Assess CPU per operation, latency confidence intervals, allocations, primary controls, and both baseline runs. A material regression blocks acceptance. CPU counters cover the whole benchmark process, including warmup, calibration, and completion work. Raw launch counters remain in the logs.\n')
+              summary.write('## Standalone replica routing before/after\n\nPinned base and matching merge candidate use the same standalone primary, its two replicas and the fixture. Two-replica and two-connection cases measure standalone replica routing beyond one replica on one connection. Assess CPU per operation, latency confidence intervals, allocations, primary controls, and both baseline runs. A material regression blocks acceptance. CPU counters cover the whole benchmark process, including warmup, calibration, and completion work. Raw launch counters remain in the logs.\n')
               summary.write('\nCandidate merge and its base/head parents:\n\n' + Path('comparison-revisions.txt').read_text() + '\n')
               for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
                   reports = list(Path('results', phase, 'results').glob('*-report-full-compressed.json'))
                   assert len(reports) == 1, f'Missing report: {phase}'
                   cases = json.loads(reports[0].read_text())['Benchmarks']
-                  assert len(cases) == 6 and {case['Method'] for case in cases} == expected, f'Missing paired cases: {phase}'
+                  assert len(cases) == len(expected) and {case['Method'] for case in cases} == expected, f'Missing paired cases: {phase}'
                   assert all(case.get('Statistics') and case['Statistics']['Mean'] > 0 for case in cases), phase
                   assert all(case.get('Memory') is not None for case in cases), phase
                   lines = Path(f'{phase}.log').read_text().splitlines()
