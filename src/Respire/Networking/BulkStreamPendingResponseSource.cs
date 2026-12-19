@@ -10,7 +10,7 @@ namespace Respire.Networking;
 /// <summary>Completion source for a GET reply whose bulk payload is consumed as a stream.</summary>
 internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueTaskSource<Stream?>
 {
-    private ManualResetValueTaskSourceCore<Stream?> _core = new() { RunContinuationsAsynchronously = true };
+    private DeferredValueTaskSourceCore<Stream?> _core = new() { RunContinuationsAsynchronously = true };
     private readonly string? _commandName;
     private readonly int _prefixReplyCount;
     private readonly Action<Exception?>? _onFrameCompleted;
@@ -161,7 +161,9 @@ internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueT
     internal override bool TryReserveResult()
         => _receivedReplyIndex++ < _prefixReplyCount || base.TryReserveResult();
 
-    internal override bool CompleteReservedResult(in RespValue result) => CompleteResult(in result, reserved: true);
+    internal override bool PublishReservedResult(in RespValue result) => CompleteResult(in result, reserved: true);
+
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
     public override bool TrySetResult(in RespValue result) => CompleteResult(in result, reserved: false);
 
@@ -172,7 +174,7 @@ internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueT
             if (IsCompleted(State))
             {
                 result.Dispose();
-                return true;
+                return !reserved;
             }
 
             if (result.IsError && Volatile.Read(ref _prefixError) is null)
@@ -181,7 +183,8 @@ internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueT
             }
 
             result.Dispose();
-            return true;
+            // A reserved prefix reply has no continuation to run; TrySetResult reports acceptance.
+            return !reserved;
         }
 
         if (Volatile.Read(ref _prefixError) is { } prefixError)
@@ -191,50 +194,44 @@ internal sealed class BulkStreamPendingResponseSource : PendingResponse, IValueT
 
             if (reserved)
             {
-                SetExceptionCore(PrepareException(prefixError));
-            }
-            else
-            {
-                TrySetException(prefixError);
+                DisposeStreamCancellationRegistration();
+                return _core.PublishException(PrepareException(prefixError));
             }
 
+            TrySetException(prefixError);
             return true;
         }
 
-        return reserved ? base.CompleteReservedResult(in result) : base.TrySetResult(in result);
+        return reserved ? base.PublishReservedResult(in result) : base.TrySetResult(in result);
     }
 
-    protected override void SetResultCore(in RespValue result)
+    protected override bool PublishResultCore(in RespValue result)
     {
         if (Volatile.Read(ref _payload) is { } payload)
         {
-            _core.SetResult(payload.ReadStream);
-            return;
+            return _core.PublishResult(payload.ReadStream);
         }
 
         if (_isMissing)
         {
-            _core.SetResult(null);
-            return;
+            return _core.PublishResult(null);
         }
 
         if (result.Type == RespireDataType.Null)
         {
             result.Dispose();
-            _core.SetResult(null);
-            return;
+            return _core.PublishResult(null);
         }
 
         if (result.IsError)
         {
             var exception = ResponseReader.ServerError(in result, _commandName, ErrorEndpoint);
             result.Dispose();
-            _core.SetException(exception);
-            return;
+            return _core.PublishException(exception);
         }
 
         result.Dispose();
-        _core.SetException(new RespireProtocolException(
+        return _core.PublishException(new RespireProtocolException(
             $"{_commandName ?? "GET"} expected a bulk string or null reply.")
         { Endpoint = ErrorEndpoint });
     }
