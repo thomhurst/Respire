@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Protocol;
@@ -643,6 +645,75 @@ public class ClientSideCacheCoordinatorTests
         await Assert.That(cache.TryGet(new RespireKey(evicted), out _)).IsTrue();
         await Assert.That(cache.Count).IsEqualTo(4);
         await Assert.That(cache.GetStatistics().Evictions).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task CapacityEviction_DoesNotRetainEvictedPayloads()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 1,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+
+        var evicted = EvictPayloadAndInvalidateTheRest(cache);
+        CollectUnreachableObjects();
+
+        // The eviction hand must not keep a removed entry's payload alive until the next trim.
+        await Assert.That(cache.Count).IsEqualTo(0);
+        await Assert.That(evicted.IsAlive).IsFalse();
+        GC.KeepAlive(cache);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference EvictPayloadAndInvalidateTheRest(ClientSideCacheCoordinator cache)
+    {
+        var tracked = new RespireKey("payload:tracked");
+        Insert(cache, tracked, new string('a', 4096));
+        var evicted = new WeakReference(StoredPayload(cache, tracked));
+        List<RespireKey> others = [];
+
+        // Eviction follows bucket order, so insert until the tracked entry is the one evicted and
+        // stop there, leaving the hand where that eviction left it.
+        while (cache.TryGet(in tracked, out _))
+        {
+            if (others.Count == 64)
+            {
+                throw new InvalidOperationException("Expected the tracked entry to be evicted.");
+            }
+
+            var other = new RespireKey("payload:" + others.Count);
+            Insert(cache, other, new string('b', 4096));
+            others.Add(other);
+        }
+
+        foreach (var other in others)
+        {
+            cache.Invalidate(other);
+        }
+
+        return evicted;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static byte[] StoredPayload(ClientSideCacheCoordinator cache, RespireKey key)
+    {
+        if (!cache.TryGet(in key, out var response)
+            || !MemoryMarshal.TryGetArray(response.AsMemory(), out var segment)
+            || segment.Array is null)
+        {
+            throw new InvalidOperationException("Expected a cached array payload.");
+        }
+
+        return segment.Array;
+    }
+
+    private static void CollectUnreachableObjects()
+    {
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
     }
 
     [Test]

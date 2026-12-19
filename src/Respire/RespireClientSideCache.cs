@@ -1631,8 +1631,14 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // Eviction hand, owned by the single trimmer (_trimming). It resumes where the previous
         // eviction stopped and sweeps _entries then _queries, so capacity pressure rotates through
         // every entry instead of restarting at bucket 0 and evicting the same keys each time.
-        private IEnumerator<KeyValuePair<RespireKey, CacheEntry>>? _entryCursor;
-        private IEnumerator<KeyValuePair<ClientCacheCommandKey, QueryCacheEntry>>? _queryCursor;
+        // Each sweep snapshots one map's keys, never its values, and clears every slot it visits,
+        // so the hand keeps no evicted or invalidated payload reachable between trims.
+        private RespireKey[] _entrySweep = [];
+        private int _entrySweepCount;
+        private int _entrySweepIndex;
+        private ClientCacheCommandKey[] _querySweep = [];
+        private int _querySweepCount;
+        private int _querySweepIndex;
         private bool _sweepingQueries;
         // Read and transition only under _removalLock; Retire is the only transition.
         private StoreState _state;
@@ -2219,9 +2225,10 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                     continue;
                 }
 
-                // The hand reached the end of one map without a removal. The first such sweep
-                // may have started midway, so three cover both maps in full: stop when
-                // concurrent replacements leave nothing that matches its enumerated value.
+                // The hand reached the end of one map's snapshot without a removal. Only the
+                // first such sweep can resume a snapshot taken by an earlier trim, so three
+                // idle sweeps include a fresh, complete pass over both maps: stop when
+                // concurrent removals leave nothing to evict in either.
                 _sweepingQueries = !_sweepingQueries;
 
                 if (++idleSweeps == 3)
@@ -2233,42 +2240,69 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         private bool TryEvictNextEntry()
         {
-            var cursor = _entryCursor ??= _entries.GetEnumerator();
-
-            while (cursor.MoveNext())
+            if (_entrySweepIndex == _entrySweepCount)
             {
-                var pair = cursor.Current;
-                var key = pair.Key;
+                _entrySweepCount = SnapshotKeys(_entries, ref _entrySweep);
+                _entrySweepIndex = 0;
+            }
 
-                if (Remove(in key, pair.Value, CacheRemoval.Capacity))
+            while (_entrySweepIndex < _entrySweepCount)
+            {
+                var key = _entrySweep[_entrySweepIndex];
+                _entrySweep[_entrySweepIndex++] = default;
+
+                if (_entries.TryGetValue(key, out var entry)
+                    && Remove(in key, entry, CacheRemoval.Capacity))
                 {
                     return true;
                 }
             }
 
-            cursor.Dispose();
-            _entryCursor = null;
             return false;
         }
 
         private bool TryEvictNextQuery()
         {
-            var cursor = _queryCursor ??= _queries.GetEnumerator();
-
-            while (cursor.MoveNext())
+            if (_querySweepIndex == _querySweepCount)
             {
-                var pair = cursor.Current;
-                var query = pair.Key;
+                _querySweepCount = SnapshotKeys(_queries, ref _querySweep);
+                _querySweepIndex = 0;
+            }
 
-                if (Remove(in query, pair.Value, CacheRemoval.Capacity))
+            while (_querySweepIndex < _querySweepCount)
+            {
+                var query = _querySweep[_querySweepIndex];
+                _querySweep[_querySweepIndex++] = default;
+
+                if (_queries.TryGetValue(query, out var entry)
+                    && Remove(in query, entry, CacheRemoval.Capacity))
                 {
                     return true;
                 }
             }
 
-            cursor.Dispose();
-            _queryCursor = null;
             return false;
+        }
+
+        // Copies keys into the reused buffer with one short-lived, lock-free enumeration per sweep.
+        private static int SnapshotKeys<TKey, TValue>(
+            ConcurrentDictionary<TKey, TValue> map,
+            ref TKey[] buffer)
+            where TKey : notnull
+        {
+            var count = 0;
+
+            foreach (var pair in map)
+            {
+                if (count == buffer.Length)
+                {
+                    Array.Resize(ref buffer, Math.Max(16, buffer.Length * 2));
+                }
+
+                buffer[count++] = pair.Key;
+            }
+
+            return count;
         }
     }
 
