@@ -14,6 +14,12 @@ namespace Respire.Networking;
 /// order finds the later ones already complete and runs through them without suspending again.
 /// Only replies whose caller had already registered a continuation queue for the
 /// <see cref="CompletionScheduler"/>, which invokes them in wire order.
+/// <para>
+/// Unlike the runtime core, a continuation registered on a captured
+/// <see cref="SynchronizationContext"/> or <see cref="TaskScheduler"/> is always posted to it,
+/// even when the completing thread already runs on that context, so caller code never runs on
+/// the receive loop.
+/// </para>
 /// </remarks>
 internal struct DeferredValueTaskSourceCore<TResult>
 {
@@ -91,7 +97,8 @@ internal struct DeferredValueTaskSourceCore<TResult>
             throw new InvalidOperationException("The operation has already completed.");
         }
 
-        _completed = true;
+        // Release: a thread that polls GetStatus and sees the completion also sees the result.
+        Volatile.Write(ref _completed, true);
         // Full fence: a caller that registers after this sees the sentinel and the result.
         return (Volatile.Read(ref _continuation)
             ?? Interlocked.CompareExchange(ref _continuation, DeferredValueTaskSourceCoreShared.Sentinel, null)) is not null;
@@ -130,25 +137,14 @@ internal struct DeferredValueTaskSourceCore<TResult>
     // Rare: the caller asked for its execution context to flow, or awaited on a captured
     // scheduling context. These paths allocate, as the runtime's equivalents do.
     private static void InvokeWithContext(Action<object?> continuation, object? state,
-        ExecutionContext? executionContext, object? capturedContext, bool asynchronous)
-    {
-        var work = new ContextWork(continuation, state, capturedContext, asynchronous);
-
-        if (executionContext is null)
-        {
-            work.Run();
-        }
-        else
-        {
-            ExecutionContext.Run(executionContext, static work => ((ContextWork)work!).Run(), work);
-        }
-    }
+        ExecutionContext? executionContext, object? capturedContext, bool asynchronous) =>
+        new ContextWork(continuation, state, executionContext, capturedContext, asynchronous).Run();
 
     public ValueTaskSourceStatus GetStatus(short token)
     {
         ValidateToken(token);
 
-        return Volatile.Read(ref _continuation) is null || !_completed ? ValueTaskSourceStatus.Pending
+        return Volatile.Read(ref _continuation) is null || !Volatile.Read(ref _completed) ? ValueTaskSourceStatus.Pending
             : _error is null ? ValueTaskSourceStatus.Succeeded
             : _error.SourceException is OperationCanceledException ? ValueTaskSourceStatus.Canceled
             : ValueTaskSourceStatus.Faulted;
@@ -237,7 +233,7 @@ internal struct DeferredValueTaskSourceCore<TResult>
             return;
         }
 
-        new ContextWork(continuation, state, capturedContext, asynchronous: true).Run();
+        new ContextWork(continuation, state, executionContext, capturedContext, asynchronous: true).Run();
     }
 
     private readonly void ValidateToken(short token)
@@ -248,7 +244,10 @@ internal struct DeferredValueTaskSourceCore<TResult>
         }
     }
 
-    private sealed class ContextWork(Action<object?> continuation, object? state, object? capturedContext, bool asynchronous)
+    // Restores the caller's execution context around the continuation itself, because neither
+    // SynchronizationContext.Post nor a custom TaskScheduler has to flow it to the callback.
+    private sealed class ContextWork(Action<object?> continuation, object? state,
+        ExecutionContext? executionContext, object? capturedContext, bool asynchronous)
     {
         public void Run()
         {
@@ -264,8 +263,7 @@ internal struct DeferredValueTaskSourceCore<TResult>
                 default:
                     if (asynchronous)
                     {
-                        // Inside ExecutionContext.Run when a context flows, so the queued item captures it.
-                        ThreadPool.QueueUserWorkItem(static work => work.Invoke(), this, preferLocal: true);
+                        ThreadPool.UnsafeQueueUserWorkItem(static work => work.Invoke(), this, preferLocal: true);
                     }
                     else
                     {
@@ -276,7 +274,19 @@ internal struct DeferredValueTaskSourceCore<TResult>
             }
         }
 
-        private void Invoke() => continuation(state);
+        private void Invoke()
+        {
+            if (executionContext is null)
+            {
+                continuation(state);
+            }
+            else
+            {
+                ExecutionContext.Run(executionContext, static work => ((ContextWork)work!).InvokeContinuation(), this);
+            }
+        }
+
+        private void InvokeContinuation() => continuation(state);
     }
 }
 
