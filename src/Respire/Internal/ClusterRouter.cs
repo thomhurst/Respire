@@ -488,7 +488,8 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        if (discovery is null && TryAcquireReadyConnection(slot, cancellationToken) is { } ready)
+        // The checks above are TryAcquireReadyConnection's, so take the ready route directly.
+        if (discovery is null && TryGetReadyConnection(slot) is { } ready)
         {
             return new(ready);
         }
