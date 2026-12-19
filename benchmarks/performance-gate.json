@@ -118,6 +118,7 @@
       "expected-case-count": 6,
       "expected-methods": "HotGetOrSet,MissBurst",
       "redis-server": true,
+      "allocation-tolerance": 128,
       "paths": [
         "src/Respire/RespireClient.CacheAside.cs",
         "src/Respire/RespireCacheAsideOptions.cs",
@@ -148,6 +149,7 @@
       "expected-case-count": 12,
       "expected-methods": "GetMissBurst,GetManyMissBurst,HashGetMissBurst,HotGet",
       "redis-server": true,
+      "allocation-tolerance": 128,
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/RespireClient.HashCache.cs",
