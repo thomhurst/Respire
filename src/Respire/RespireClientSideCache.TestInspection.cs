@@ -10,6 +10,9 @@ internal sealed partial class ClientSideCacheCoordinator
         /// <summary>Mutations retaining either a logical caller or native response ownership.</summary>
         internal int ActiveMutationCount => Volatile.Read(ref owner._activeMutations);
 
+        /// <summary>Volatile copy of the number of per-thread request counter cells the cache retains.</summary>
+        internal int RequestCounterCellCount => owner._requests.CellCount;
+
         /// <summary>Copies active key count and allocated map capacity under the mutation gate.</summary>
         internal (int Keys, int Capacity) MutationWriterStorage
         {

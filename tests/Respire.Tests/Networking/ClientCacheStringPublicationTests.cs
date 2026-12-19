@@ -450,6 +450,12 @@ public class ClientCacheStringPublicationTests
 
         client.ClientSideCache!.Clear();
         var first = await client.GetStringAsync("key");
+
+        // The await can resume on a thread that has never recorded a lookup against this cache, and a
+        // thread's first lookup per cache allocates its statistics counter. Record one on this thread
+        // first, through a different key, so the measurement sees only the first reuse of "key".
+        var unrelated = new RespireKey("unrelated");
+        client.Core.ClientCache!.TryGet(in unrelated, out RespValue _);
         var measured = AllocationMeasurement.WithoutConcurrentGc(() => (
             Actual: MeasureFirstReuse(client, false), Control: MeasureFirstReuse(client, true)));
         await Assert.That(measured.Actual).IsEqualTo(0);

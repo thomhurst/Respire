@@ -1,9 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
-using System.Numerics;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 using Respire.Commands;
 using Respire.Internal;
@@ -260,7 +258,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     // Unlike continuity, a full invalidation cannot be repaired by a redirect handshake.
     private long _fullInvalidationEpoch;
     private long _queryEpoch;
-    private readonly RequestCounters[] _requests = new RequestCounters[BitOperations.RoundUpToPowerOf2((uint)Math.Clamp(Environment.ProcessorCount, 4, 64))];
+    private readonly ClientCacheRequestCounters _requests = new();
     private long _invalidations;
     private long _evictions;
     private long _continuityFlushes;
@@ -286,13 +284,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     public RespireClientSideCacheStatistics GetStatistics()
     {
         var store = Volatile.Read(ref _store);
-        long hits = 0, misses = 0;
-
-        foreach (ref var counters in _requests.AsSpan())
-        {
-            hits += Interlocked.Read(ref counters.Hits);
-            misses += Interlocked.Read(ref counters.Misses);
-        }
+        var (hits, misses) = _requests.Read();
 
         return new(
             hits,
@@ -384,29 +376,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal void RecordRequest(bool hit)
     {
-        ref var counters = ref _requests[Thread.GetCurrentProcessorId() & (_requests.Length - 1)];
-
-        if (hit)
-        {
-            Interlocked.Increment(ref counters.Hits);
-        }
-        else
-        {
-            Interlocked.Increment(ref counters.Misses);
-        }
-
+        _requests.Record(hit);
         RespireTelemetry.RecordCacheRequest(hit);
-    }
-
-    // Processor stripes and separated hit/miss lanes avoid one shared cache line.
-    // Atomic increments retain exact totals once concurrent lookups have finished.
-    [StructLayout(LayoutKind.Explicit, Size = 128)]
-    private struct RequestCounters
-    {
-        [FieldOffset(0)]
-        internal long Hits;
-        [FieldOffset(64)]
-        internal long Misses;
     }
 
     internal bool TryPeek(in RespireKey key, out RespValue value)

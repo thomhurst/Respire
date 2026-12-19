@@ -78,6 +78,110 @@ public class ClientCacheHitAllocationTests
     }
 
     [Test]
+    public async Task StatisticsKeepCountsOfExitedThreadsAndDropTheirCounters()
+    {
+        var cache = new ClientSideCacheCoordinator(new());
+        var key = new RespireKey("key");
+        var missing = new RespireKey("missing");
+        var token = cache.BeginRead(in key);
+        var response = RespValue.BulkString("value"u8.ToArray());
+        cache.CompleteRead(in token, in response, allowInsert: true);
+        var threads = Enumerable.Range(0, 16).Select(_ => new Thread(() =>
+        {
+            for (var index = 0; index < 1000; index++)
+            {
+                cache.TryGet(in key, out RespValue _);
+                cache.TryGet(in missing, out RespValue _);
+                cache.TryGet(in missing, out RespValue _);
+            }
+        })).ToArray();
+
+        foreach (var thread in threads)
+        {
+            thread.Start();
+        }
+
+        foreach (var thread in threads)
+        {
+            thread.Join();
+        }
+
+        var statistics = cache.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(16_000);
+        await Assert.That(statistics.Misses).IsEqualTo(32_000);
+
+        // A new recording thread folds the exited threads' counters into the retired totals.
+        var last = new Thread(() => cache.TryGet(in key, out RespValue _));
+        last.Start();
+        last.Join();
+        statistics = cache.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(16_001);
+        await Assert.That(statistics.Misses).IsEqualTo(32_000);
+        await Assert.That(cache.InspectForTests().RequestCounterCellCount).IsLessThanOrEqualTo(2);
+    }
+
+    [Test]
+    public async Task ThreadsAlternatingBetweenCachesCountEachCacheSeparately()
+    {
+        var first = new ClientSideCacheCoordinator(new());
+        var second = new ClientSideCacheCoordinator(new());
+        var key = new RespireKey("key");
+        var response = RespValue.BulkString("value"u8.ToArray());
+        var token = first.BeginRead(in key);
+        first.CompleteRead(in token, in response, allowInsert: true);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+        {
+            for (var index = 0; index < 1000; index++)
+            {
+                first.TryGet(in key, out RespValue _);
+                second.TryGet(in key, out RespValue _);
+            }
+        })));
+        var firstStatistics = first.GetStatistics();
+        var secondStatistics = second.GetStatistics();
+        await Assert.That(firstStatistics.Hits).IsEqualTo(8_000);
+        await Assert.That(firstStatistics.Misses).IsEqualTo(0);
+        await Assert.That(secondStatistics.Hits).IsEqualTo(0);
+        await Assert.That(secondStatistics.Misses).IsEqualTo(8_000);
+    }
+
+    [Test]
+    public async Task IdleThreadDoesNotKeepReleasedCacheCountersAlive()
+    {
+        WeakReference[] released = [];
+        using var recorded = new ManualResetEventSlim();
+        using var finish = new ManualResetEventSlim();
+        var thread = new Thread(() =>
+        {
+            released = RecordAgainstTwoCounters();
+            recorded.Set();
+            finish.Wait();
+        });
+        thread.Start();
+        recorded.Wait();
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        var alive = released.Count(reference => reference.IsAlive);
+
+        finish.Set();
+        thread.Join();
+        await Assert.That(alive).IsEqualTo(0);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static WeakReference[] RecordAgainstTwoCounters()
+    {
+        var first = new ClientCacheRequestCounters();
+        var second = new ClientCacheRequestCounters();
+        first.Record(hit: true);
+        second.Record(hit: false);
+
+        return [new(first), new(second)];
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task StringMemoizationPreservesNullBinaryCopiesAndInvalidation(bool isNull)
