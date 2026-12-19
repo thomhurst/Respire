@@ -77,6 +77,15 @@ def _report_name(report: Path) -> str:
     return name.rsplit(".", maxsplit=1)[-1]
 
 
+def _cell_text(cell: str) -> str:
+    """A table cell's text without the bold markers BenchmarkDotNet puts on the first row of
+    each parameter group, for example `**StackExchange_Get_ClientCacheHit**`."""
+    text = cell.strip()
+    if len(text) > 4 and text.startswith("**") and text.endswith("**"):
+        return text[2:-2].strip()
+    return text
+
+
 def _table_rows(markdown: str) -> list[dict[str, str]]:
     lines = markdown.splitlines()
     for index, line in enumerate(lines):
@@ -88,7 +97,7 @@ def _table_rows(markdown: str) -> list[dict[str, str]]:
         for row_line in lines[index + 2 :]:
             if not row_line.strip().startswith("|"):
                 break
-            cells = [cell.strip() for cell in row_line.strip().strip("|").split("|")]
+            cells = [_cell_text(cell) for cell in row_line.strip().strip("|").split("|")]
             if len(cells) == len(headers) and any(cells):
                 rows.append(dict(zip(headers, cells)))
         return rows

@@ -15,6 +15,19 @@ StackExchange.Redis is the baseline. A ratio below `1.00` means Respire complete
 
 ## Visual comparison
 
+Both clients' client-side caches enabled, with RESP3 broadcast tracking: a repeated GET answered from local memory on each client.
+
+<ComparisonBarChart
+  title="Client-cache hit time, both clients — net11.0"
+  description="StackExchange.Redis and Respire client-cache hits. Shorter bars are faster."
+  format="duration-ns"
+  otherLabel="StackExchange.Redis cache hit"
+  respireLabel="Respire cache hit"
+  scale="group"
+  showRatio
+  data={[{"label":"GET hit","other":152.67,"respire":96.83},{"label":"GET missing hit","other":114.83,"respire":95.47}]}
+/>
+
 StackExchange.Redis values here are ordinary server reads, with its client cache off. Respire server reads are included for a like-for-like uncached comparison.
 
 <ComparisonBarChart

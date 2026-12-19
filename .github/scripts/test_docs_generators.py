@@ -130,10 +130,10 @@ class BenchmarkDocsTests(unittest.TestCase):
             report.write_text(
                 "| Method | Missing | Mean | Ratio |\n"
                 "|---|---|---:|---:|\n"
-                "| StackExchange_Get_ClientCacheHit | False | 300 ns | 1.00 |\n"
+                "| **StackExchange_Get_ClientCacheHit** | **False** | **300 ns** | **1.00** |\n"
                 "| Respire_Get_ClientCacheHit | False | 100 ns | 0.33 |\n"
                 "| | | | |\n"
-                "| StackExchange_Get_ClientCacheHit | True | 250 ns | 1.00 |\n"
+                "| **StackExchange_Get_ClientCacheHit** | **True** | **250 ns** | **1.00** |\n"
                 "| Respire_Get_ClientCacheHit | True | 90 ns | 0.36 |",
                 encoding="utf-8",
             )
