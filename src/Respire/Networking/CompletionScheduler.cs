@@ -7,16 +7,21 @@ using Respire.Protocol;
 namespace Respire.Networking;
 
 /// <summary>
-/// Delivers response completions for one connection on the thread pool, one work item per
-/// receive drain instead of one per command. Under pipelined load a single socket read
+/// Runs the caller continuations of one connection's replies on the thread pool, one work item
+/// per receive drain instead of one per command. Under pipelined load a single socket read
 /// carries many replies; waking a pool thread for each burns far more CPU in thread-pool
-/// semaphore churn than the completions themselves cost. Batches also execute serially in
-/// wire order, which multi-reply sources (transactions) require now that
-/// <see cref="PendingResponse"/> cores use inline continuations by default. Pool-dispatched
-/// continuations (<see cref="AdaptiveDispatch"/> or thread-pool mode) keep source completion
-/// serial while isolating caller code.
+/// semaphore churn than the continuations themselves cost. Batches execute serially in wire
+/// order. Pool-dispatched continuations (<see cref="AdaptiveDispatch"/> or thread-pool mode)
+/// keep that order of dispatch while isolating caller code.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Completion happens in two phases. <see cref="Add"/> publishes each reply on its source as
+/// the receive loop parses it, without running caller code, and queues the source only when
+/// its caller had already registered a continuation. The runner then invokes those
+/// continuations. A caller that awaits a burst of replies in order therefore resumes once and
+/// finds the rest already complete, instead of suspending again for each of them.
+/// </para>
 /// <para>
 /// Single producer: only the receive loop calls <see cref="Add"/> and <see cref="Flush"/>,
 /// so the filling buffer needs no synchronization; only the handoff does. Processed buffers
@@ -56,13 +61,13 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
     // Fields written for every reply: the receive loop's filling buffer and the runner's claim
     // and dispatch policy. See HotFields for the layout.
-    private HotFields _hot = new() { Filling = new Entry[InitialBatchSize] };
+    private HotFields _hot = new() { Filling = new PendingResponse[InitialBatchSize] };
 
     // Gate-protected: batches awaiting the runner (oldest first) and recycled buffers.
     private Batch[] _pending = new Batch[4];
     private int _pendingHead;
     private int _pendingCount;
-    private Entry[]?[] _spares = new Entry[]?[4];
+    private PendingResponse?[]?[] _spares = new PendingResponse?[]?[4];
     private int _spareCount;
     private int _spareEntryCount;
 
@@ -85,14 +90,14 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
                 foreach (var entry in buffer)
                 {
-                    if (entry.Source is not null || !entry.Value.Equals(default(RespValue)))
+                    if (entry is not null)
                     {
                         cleared = false;
                     }
                 }
             }
 
-            return new(lengths.ToArray(), Unsafe.SizeOf<Entry>(), cleared, _spareCount, _spareEntryCount);
+            return new(lengths.ToArray(), Unsafe.SizeOf<PendingResponse>(), cleared, _spareCount, _spareEntryCount);
         }
     }
 
@@ -122,7 +127,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
     // Gate-protected: the batch being delivered and the delivery generation, which advances
     // for every batch and every handoff.
-    private Entry[]? _activeItems;
+    private PendingResponse?[]? _activeItems;
     private int _activeCount;
     private int _generation;
 
@@ -146,15 +151,11 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     [ThreadStatic]
     private static int t_runnerGeneration;
 
-    private struct Entry
+    // Entries are sources whose reply is already published and whose caller continuation is
+    // registered; delivering one means invoking that continuation.
+    private readonly struct Batch(PendingResponse?[] items, int count)
     {
-        public PendingResponse Source;
-        public RespValue Value;
-    }
-
-    private readonly struct Batch(Entry[] items, int count)
-    {
-        public readonly Entry[] Items = items;
+        public readonly PendingResponse?[] Items = items;
         public readonly int Count = count;
     }
 
@@ -168,7 +169,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     {
         // Producer-owned; touched only by the receive loop, never under the gate.
         [FieldOffset(128)]
-        public Entry[] Filling;
+        public PendingResponse?[] Filling;
 
         [FieldOffset(136)]
         public int FillingCount;
@@ -186,7 +187,10 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         public AdaptiveDispatch Adaptive;
     }
 
-    /// <summary>Defers one completion. Receive loop only.</summary>
+    /// <summary>
+    /// Publishes one reply on its source and, when its caller is already waiting, defers the
+    /// continuation. Receive loop only.
+    /// </summary>
     public void Add(PendingResponse source, in RespValue value)
     {
         if (!source.TryReserveResult())
@@ -197,14 +201,20 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             return;
         }
 
+        if (!source.PublishReservedResult(in value))
+        {
+            // Nobody waits yet (or this was a multi-reply source's intermediate reply): the
+            // caller finds the result when it next looks, with no continuation to run.
+            source.ReleaseRef();
+            return;
+        }
+
         if (_hot.FillingCount == _hot.Filling.Length)
         {
             Array.Resize(ref _hot.Filling, Math.Min(MaxBatchSize, _hot.Filling.Length * 2));
         }
 
-        ref var entry = ref _hot.Filling[_hot.FillingCount++];
-        entry.Source = source;
-        entry.Value = value;
+        _hot.Filling[_hot.FillingCount++] = source;
 
         if (_hot.FillingCount >= MaxBatchSize)
         {
@@ -238,7 +248,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         }
 
         var batch = new Batch(_hot.Filling, _hot.FillingCount);
-        Entry[]? replacement = null;
+        PendingResponse?[]? replacement = null;
         bool schedule;
 
         lock (_gate)
@@ -262,7 +272,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             _running = true;
         }
 
-        _hot.Filling = replacement ?? new Entry[InitialBatchSize];
+        _hot.Filling = replacement ?? new PendingResponse[InitialBatchSize];
         _hot.FillingCount = 0;
 
         if (!schedule)
@@ -340,7 +350,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
     private void ExecuteCore()
     {
-        Entry[]? delivered = null;
+        PendingResponse?[]? delivered = null;
         var generation = 0;
 
         while (true)
@@ -415,10 +425,9 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                     break;
                 }
 
-                ref var entry = ref items[i];
-                var source = entry.Source;
-                var value = entry.Value;
+                var source = items[i]!;
                 long started = 0;
+                var dispatch = false;
 
                 if (AdaptiveDispatchEnabled && (i + 1 < batch.Count || Volatile.Read(ref _pendingCount) > 0))
                 {
@@ -427,7 +436,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                     if (dispatchRun > 0)
                     {
                         dispatchRun--;
-                        source.DispatchContinuationAsynchronously();
+                        dispatch = true;
                     }
                     else
                     {
@@ -435,7 +444,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
                         if (_hot.Adaptive.ShouldDispatch(started))
                         {
-                            source.DispatchContinuationAsynchronously();
+                            dispatch = true;
                             started = 0;
                             // The window lasts far longer than delivering a few replies, so an
                             // open window is re-checked only every few dispatches.
@@ -445,13 +454,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 }
 
                 previousFinished = 0;
-
-                if (!source.CompleteReservedResult(in value))
-                {
-                    // Lost to cancellation or connection failure; the reply still had to be
-                    // consumed from the wire.
-                    value.Dispose();
-                }
+                source.InvokeContinuation(dispatch);
 
                 if (started != 0)
                 {
@@ -461,16 +464,16 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 }
 
                 source.ReleaseRef();
-                // Cleared only once delivered: a rescue treats a claimed entry that is still
-                // populated as possibly mid-delivery (see TryRescueHandOffLocked).
-                entry = default;
+                // Cleared only once delivered, so a claimed entry that is still populated reads
+                // as possibly mid-delivery.
+                items[i] = null;
             }
 
             delivered = items;
         }
     }
 
-    private void RetainSpareLocked(Entry[] delivered)
+    private void RetainSpareLocked(PendingResponse?[] delivered)
     {
         if (_spareCount < MaxSpareBuffers && delivered.Length <= MaxSpareEntries - _spareEntryCount)
         {
@@ -664,8 +667,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// batch's unclaimed replies to the front of the queue. The old runner sees the new
     /// generation and exits once its current continuation returns. Caller holds the gate.
     /// Used only by <see cref="ReleaseCurrentRunner"/>, so the caller is the runner itself,
-    /// blocked inside a continuation. That is always a source's final reply, so unlike
-    /// <see cref="TryRescueHandOffLocked"/> it needs no multi-reply guard.
+    /// blocked inside a continuation.
     /// </summary>
     private void HandOffLocked()
     {
@@ -675,24 +677,14 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     }
 
     /// <summary>
-    /// Hands off from outside the runner, but only from exactly <paramref name="claim"/> and only
-    /// when that cannot split a multi-reply source. The runner may have claimed its latest reply
-    /// and been descheduled before completing it; if that reply's source still has replies among
-    /// the unclaimed ones, two runners would advance one transaction concurrently, so the rescue
-    /// waits for the next check instead. A runner blocked in caller code is always inside a
-    /// source's final reply, which has no later replies, so a real stall is never refused.
-    /// Caller holds the gate.
+    /// Hands off from outside the runner, but only from exactly <paramref name="claim"/>. Every
+    /// queued entry is a different source's single continuation (multi-reply sources drain their
+    /// intermediate replies in <see cref="Add"/>), so the old runner finishing its claimed entry
+    /// never races the new runner on one source. Caller holds the gate.
     /// </summary>
     private bool TryRescueHandOffLocked(long claim)
     {
         var next = (int)claim;
-
-        if (_activeItems is { } items && next > 0 && items[next - 1].Source is { } inFlight
-            && HasUnclaimedReplyFor(inFlight, next))
-        {
-            return false;
-        }
-
         var generation = _generation + 1;
 
         if (Interlocked.CompareExchange(ref _hot.Claim, (long)generation << 32, claim) != claim)
@@ -706,39 +698,13 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         return true;
     }
 
-    private bool HasUnclaimedReplyFor(PendingResponse source, int next)
-    {
-        for (var i = next; i < _activeCount; i++)
-        {
-            if (ReferenceEquals(_activeItems![i].Source, source))
-            {
-                return true;
-            }
-        }
-
-        for (var b = 0; b < _pendingCount; b++)
-        {
-            var batch = _pending[(_pendingHead + b) % _pending.Length];
-
-            for (var i = 0; i < batch.Count; i++)
-            {
-                if (ReferenceEquals(batch.Items[i].Source, source))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
-
     private void TransferUnclaimedLocked(int next)
     {
         var remaining = _activeItems is null ? 0 : _activeCount - next;
 
         if (remaining > 0)
         {
-            var tail = new Entry[remaining];
+            var tail = new PendingResponse?[remaining];
             Array.Copy(_activeItems!, next, tail, 0, remaining);
             Array.Clear(_activeItems!, next, remaining);
 

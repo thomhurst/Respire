@@ -375,13 +375,18 @@ public class ContinuationDispatchTests
     {
         var pool = new PendingResponsePool(1);
         var first = pool.Rent();
-        first.DispatchContinuationAsynchronously();
-        first.TrySetResult(RespValue.Integer(1));
-        first.ReleaseRef();
-
-        using (var value = await first.Task)
+        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstAwaiter = first.Task.ConfigureAwait(false).GetAwaiter();
+        firstAwaiter.UnsafeOnCompleted(() =>
         {
-        }
+            using var value = firstAwaiter.GetResult();
+            dispatched.TrySetResult();
+        });
+        await Assert.That(first.TryReserveResult()).IsTrue();
+        await Assert.That(first.PublishReservedResult(RespValue.Integer(1))).IsTrue();
+        first.InvokeContinuation(runAsynchronously: true);
+        first.ReleaseRef();
+        await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
         var second = pool.Rent();
         await Assert.That(ReferenceEquals(first, second)).IsTrue();

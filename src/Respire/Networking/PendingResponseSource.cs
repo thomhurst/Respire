@@ -100,7 +100,7 @@ internal abstract partial class PendingResponse
             return false;
         }
 
-        SetResultCore(in result);
+        CompleteResultCore(in result);
         return true;
     }
 
@@ -129,18 +129,29 @@ internal abstract partial class PendingResponse
     }
 
     /// <summary>
-    /// Queues this completion's caller continuation to the thread pool instead of running it
-    /// inline. The scheduler calls this before completing a reserved reply when inline
-    /// continuations have recently been slow enough to hold up replies queued behind them.
+    /// Receive loop only, after <see cref="TryReserveResult"/> succeeded. Stores the reply and
+    /// marks this source complete without running caller code, so a caller that has not
+    /// suspended yet finds it complete. Returns <see langword="true"/> when the caller had
+    /// already registered a continuation; the <see cref="CompletionScheduler"/> then calls
+    /// <see cref="InvokeContinuation"/> exactly once, in wire order.
     /// </summary>
-    internal virtual void DispatchContinuationAsynchronously()
-    {
-    }
+    internal virtual bool PublishReservedResult(in RespValue result) => PublishResultCore(in result);
 
-    internal virtual bool CompleteReservedResult(in RespValue result)
+    /// <summary>
+    /// Runs the continuation that <see cref="PublishReservedResult"/> found registered.
+    /// <paramref name="runAsynchronously"/> queues it to the thread pool instead, which the
+    /// scheduler requests when inline continuations have recently been slow enough to hold up
+    /// the replies queued behind them.
+    /// </summary>
+    internal virtual void InvokeContinuation(bool runAsynchronously)
+        => Debug.Fail("Only a source that published a registered continuation can invoke it.");
+
+    private void CompleteResultCore(in RespValue result)
     {
-        SetResultCore(in result);
-        return true;
+        if (PublishResultCore(in result))
+        {
+            InvokeContinuation(runAsynchronously: false);
+        }
     }
 
     public bool TrySetException(Exception exception)
@@ -356,7 +367,11 @@ internal abstract partial class PendingResponse
         }
     }
 
-    protected abstract void SetResultCore(in RespValue result);
+    /// <summary>
+    /// Stores a successful reply and completes the caller-facing core without running caller
+    /// code. Returns <see langword="true"/> when a continuation is registered and must run.
+    /// </summary>
+    protected abstract bool PublishResultCore(in RespValue result);
 
     protected abstract void SetExceptionCore(Exception exception);
 
@@ -389,7 +404,11 @@ internal sealed class MutationDiscardPendingResponse : PendingResponse
     {
     }
 
-    protected override void SetResultCore(in RespValue result) => result.Dispose();
+    protected override bool PublishResultCore(in RespValue result)
+    {
+        result.Dispose();
+        return false;
+    }
 
     protected override void ResetAndReturn() => Pool.Return(this);
 
@@ -415,7 +434,7 @@ internal sealed class MultiReplyPendingResponseSource : PendingResponse, IValueT
     private const int MaxPoolSize = 4096;
     private static readonly ObjectPool<MultiReplyPendingResponseSource, PoolPolicy> Pool = new(MaxPoolSize);
 
-    private ManualResetValueTaskSourceCore<RespValue> _core = new() { RunContinuationsAsynchronously = false };
+    private DeferredValueTaskSourceCore<RespValue> _core = new() { RunContinuationsAsynchronously = false };
     private RespValue _queueError;
     private int _replyCount;
     private int _firstQueueReply;
@@ -468,11 +487,26 @@ internal sealed class MultiReplyPendingResponseSource : PendingResponse, IValueT
     internal override bool TryReserveResult()
         => _receivedReplyIndex++ < _replyCount - 1 || base.TryReserveResult();
 
-    internal override bool CompleteReservedResult(in RespValue result) => CompleteResult(in result, reserved: true);
+    internal override bool PublishReservedResult(in RespValue result)
+        => TakeFinalReply(in result, out var completion) && base.PublishReservedResult(in completion);
 
-    public override bool TrySetResult(in RespValue result) => CompleteResult(in result, reserved: false);
+    public override bool TrySetResult(in RespValue result)
+    {
+        if (TakeFinalReply(in result, out var completion) && !base.TrySetResult(in completion))
+        {
+            RespireTelemetry.RecordDiscardedError(in completion, _commandName, ErrorAttempts, ErrorEndpoint);
+            completion.Dispose();
+        }
 
-    private bool CompleteResult(in RespValue result, bool reserved)
+        // This source owns intermediate disposal and final cancellation races.
+        return true;
+    }
+
+    /// <summary>
+    /// Drains an intermediate reply in place and returns <see langword="false"/>, or returns the
+    /// completion for the final reply: the first queued error when one was seen, else the reply.
+    /// </summary>
+    private bool TakeFinalReply(in RespValue result, out RespValue completion)
     {
         var index = _replyIndex++;
 
@@ -489,10 +523,11 @@ internal sealed class MultiReplyPendingResponseSource : PendingResponse, IValueT
                 result.Dispose();
             }
 
-            return true;
+            completion = default;
+            return false;
         }
 
-        var completion = result;
+        completion = result;
 
         if (_hasQueueError)
         {
@@ -512,19 +547,12 @@ internal sealed class MultiReplyPendingResponseSource : PendingResponse, IValueT
             _hasQueueError = false;
         }
 
-        if (!(reserved ? base.CompleteReservedResult(in completion) : base.TrySetResult(in completion)))
-        {
-            RespireTelemetry.RecordDiscardedError(in completion, _commandName, ErrorAttempts, ErrorEndpoint);
-            completion.Dispose();
-        }
-
-        // This source owns intermediate disposal and final cancellation races.
         return true;
     }
 
-    internal override void DispatchContinuationAsynchronously() => _core.RunContinuationsAsynchronously = true;
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
-    protected override void SetResultCore(in RespValue result) => _core.SetResult(result);
+    protected override bool PublishResultCore(in RespValue result) => _core.PublishResult(result);
 
     protected override Exception PrepareException(Exception exception)
     {
@@ -597,7 +625,7 @@ internal sealed class MultiReplyPendingResponseSource : PendingResponse, IValueT
 /// <summary>Poolable raw RESP response source.</summary>
 internal sealed class PendingResponseSource : PendingResponse, IValueTaskSource<RespValue>
 {
-    private ManualResetValueTaskSourceCore<RespValue> _core = new() { RunContinuationsAsynchronously = false };
+    private DeferredValueTaskSourceCore<RespValue> _core = new() { RunContinuationsAsynchronously = false };
     private readonly PendingResponsePool? _pool;
     private bool _throwOnError;
     private bool _observeErrors;
@@ -627,9 +655,9 @@ internal sealed class PendingResponseSource : PendingResponse, IValueTaskSource<
         _observation = observation;
     }
 
-    internal override void DispatchContinuationAsynchronously() => _core.RunContinuationsAsynchronously = true;
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
-    protected override void SetResultCore(in RespValue result) => _core.SetResult(result);
+    protected override bool PublishResultCore(in RespValue result) => _core.PublishResult(result);
 
     protected override void SetExceptionCore(Exception exception) => _core.SetException(exception);
 
@@ -717,7 +745,7 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
     private const int MaxPoolSize = 4096;
     private static readonly ObjectPool<ConvertedPendingResponseSource<TState, TResult>, PoolPolicy> Pool = new(MaxPoolSize);
 
-    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
+    private DeferredValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
     private RespValue _response;
     private ResponseConverter<TState, TResult>? _converter;
     private TState _state = default!;
@@ -759,14 +787,14 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
         return source;
     }
 
-    internal override void DispatchContinuationAsynchronously() => _core.RunContinuationsAsynchronously = true;
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
-    protected override void SetResultCore(in RespValue result)
+    protected override bool PublishResultCore(in RespValue result)
     {
         _response = result;
         _hasResponse = true;
         _duration.MarkCompleted();
-        _core.SetResult(true);
+        return _core.PublishResult(true);
     }
 
     protected override void SetExceptionCore(Exception exception)
@@ -902,7 +930,7 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
     private const int MaxPoolSize = 4096;
     private static readonly ObjectPool<StringPendingResponseSource, PoolPolicy> Pool = new(MaxPoolSize);
 
-    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
+    private DeferredValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
     private RespValue _response;
     private string? _directResult;
     private bool _hasResponse;
@@ -947,22 +975,20 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
         _hasDirectResult = true;
     }
 
-    internal override void DispatchContinuationAsynchronously() => _core.RunContinuationsAsynchronously = true;
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
-    protected override void SetResultCore(in RespValue result)
+    protected override bool PublishResultCore(in RespValue result)
     {
         _duration.MarkCompleted();
 
-        if (_hasDirectResult)
+        // Direct completions carry a default RespValue; nothing to retain.
+        if (!_hasDirectResult)
         {
-            // Direct completions carry a default RespValue; nothing to retain.
-            _core.SetResult(true);
-            return;
+            _response = result;
+            _hasResponse = true;
         }
 
-        _response = result;
-        _hasResponse = true;
-        _core.SetResult(true);
+        return _core.PublishResult(true);
     }
 
     protected override void SetExceptionCore(Exception exception)

@@ -456,9 +456,7 @@ public class PendingResponseLifetimeTests
 
         internal void ReleaseCaller() => ReleaseCallerRef();
 
-        protected override void SetResultCore(in RespValue result)
-        {
-        }
+        protected override bool PublishResultCore(in RespValue result) => false;
 
         protected override void SetExceptionCore(Exception exception)
         {

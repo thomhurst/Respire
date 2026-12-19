@@ -166,4 +166,64 @@ public class CompletionSchedulerTests
         await Assert.That(reply.AsInteger()).IsEqualTo(42);
         await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
+
+    [Test]
+    public async Task BurstResumesAnInOrderAwaiterOnceWithEveryLaterReplyAlreadyComplete()
+    {
+        const int Count = 16;
+        var sources = Enumerable.Range(0, Count).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var resumedOn = new List<int>();
+        var consumer = ConsumeInOrderAsync(sources, resumedOn);
+        var scheduler = new CompletionScheduler();
+
+        for (var index = 0; index < Count; index++)
+        {
+            scheduler.Add(sources[index], RespValue.Integer(index));
+        }
+
+        // Only the first reply had a waiting caller; every other reply completed when it was added.
+        await Assert.That(scheduler.FlushDeferred()).IsTrue();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(1);
+        var runnerThread = Environment.CurrentManagedThreadId;
+        scheduler.Execute();
+
+        // The caller ran through the whole burst inside the single continuation the runner invoked.
+        await Assert.That(consumer.IsCompleted).IsTrue();
+        await Assert.That(await consumer).IsEqualTo(Enumerable.Range(0, Count).Sum());
+        await Assert.That(resumedOn.Count).IsEqualTo(Count);
+        await Assert.That(resumedOn.All(thread => thread == runnerThread)).IsTrue();
+    }
+
+    private static async Task<long> ConsumeInOrderAsync(PendingResponseSource[] sources, List<int> resumedOn)
+    {
+        long sum = 0;
+
+        foreach (var source in sources)
+        {
+            using var reply = await source.Task.ConfigureAwait(false);
+            resumedOn.Add(Environment.CurrentManagedThreadId);
+            sum += reply.AsInteger();
+        }
+
+        return sum;
+    }
+
+    [Test]
+    public async Task MultiReplyIntermediateRepliesDrainWithoutQueueing()
+    {
+        var source = MultiReplyPendingResponseSource.Rent(3, 0, "MULTI/EXEC");
+        var pending = source.Task.AsTask();
+        var scheduler = new CompletionScheduler();
+        scheduler.Add(source, RespValue.SimpleString("OK"u8.ToArray()));
+        scheduler.Add(source, RespValue.SimpleString("QUEUED"u8.ToArray()));
+        await Assert.That(scheduler.FlushDeferred()).IsFalse();
+
+        scheduler.Add(source, RespValue.Integer(42));
+        await Assert.That(scheduler.FlushDeferred()).IsTrue();
+        await Assert.That(pending.IsCompleted).IsFalse();
+        scheduler.Execute();
+
+        using var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(reply.AsInteger()).IsEqualTo(42);
+    }
 }
