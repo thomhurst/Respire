@@ -333,6 +333,8 @@ internal sealed partial class ReadEndpointRouter
             {
                 ThrowIfDisposed();
                 entry = _entries.GetOrAdd(endpoint, static (value, router) => new Entry(value, router.Core, router), this);
+                // A new entry can complete the ready topology; let the next read rescan.
+                Volatile.Write(ref _incompleteReplicas, null);
             }
             // The gate pairs insertion with publication and the terminal ownership snapshot.
         }
