@@ -9,9 +9,13 @@ internal sealed partial class ClusterRouter
     // Slot identity survives owner replacement. Unkeyed work has its own queue.
     private readonly ConcurrentDictionary<int, RespireConnectionMultiplexer.ReconnectBacklog> _backlogs = new();
     private int _hasBacklogConnection;
+    // Set before the first queue is published and never cleared, so ready sends skip the
+    // dictionary probe until a backlog exists. IsEmpty would take every bucket lock.
+    private int _hasBacklogs;
 
     internal bool IsBacklogDraining(int? slot)
-        => _backlogs.TryGetValue(slot ?? -1, out var queue) && queue.IsRunning;
+        => Volatile.Read(ref _hasBacklogs) != 0
+            && _backlogs.TryGetValue(slot ?? -1, out var queue) && queue.IsRunning;
 
     internal Action<bool>? BacklogAdmissionCheckedForTests
     {
@@ -99,6 +103,7 @@ internal sealed partial class ClusterRouter
             queue = new(_options.BacklogCapacity, _stopDiscovery.Token, ThrowIfBacklogUnavailable,
                 () => slot is { } value ? RoutingSnapshot[value].Primary?.ActiveConnectionEndpoint : null,
                 token => WaitForBacklogConnectionAsync(slot, RespireReadFrom.Primary, token, default));
+            Volatile.Write(ref _hasBacklogs, 1);
             _backlogs[slot ?? -1] = queue;
             return queue;
         }

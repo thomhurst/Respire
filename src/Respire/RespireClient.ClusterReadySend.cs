@@ -24,7 +24,7 @@ public sealed partial class RespireClient
     }
 
     private ValueTask<TResult> SendOnReadyClusterAsync<TCommand, TResult, TSend>(
-        string operation, ClusterRouter cluster, TCommand command, CancellationToken cancellationToken, TSend sender,
+        string operation, ClusterRouter cluster, in TCommand command, CancellationToken cancellationToken, TSend sender,
         RespireTelemetry.ErrorObservation observation)
         where TCommand : struct, IRespCommand
         where TSend : struct, IClusterReadySend<TResult>
@@ -67,7 +67,7 @@ public sealed partial class RespireClient
         // MOVED, ASK, READONLY and retirement arrive with the reply, so this method cannot hand the
         // sender's ValueTask straight back. A pooled source observes it without an async state machine box.
         return ClusterReadyResponse<TCommand, TResult, TSend>.Create(
-            this, operation, cluster, command, cancellationToken, sender, observation, slot, connection, response);
+            this, operation, cluster, in command, cancellationToken, sender, observation, slot, connection, response);
     }
 
     /// <summary>How a ready cluster send handles a failed reply.</summary>
@@ -254,7 +254,14 @@ public sealed partial class RespireClient
 
         private void Complete()
         {
-            if (_context is { } context)
+            // A successful reply publishes without running caller code: awaiters restore their own
+            // context. Only a failure, which can replay the command or convert a recovery reply,
+            // needs the caller's flow.
+            if (!_recovering && _response.IsCompletedSuccessfully)
+            {
+                Consume();
+            }
+            else if (_context is { } context)
             {
                 ExecutionContext.Run(context, static state => ((ClusterReadyResponse<TCommand, TResult, TSend>)state!).Consume(), this);
             }

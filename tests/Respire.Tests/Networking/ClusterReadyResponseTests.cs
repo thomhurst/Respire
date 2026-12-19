@@ -17,6 +17,7 @@ namespace Respire.Tests.Networking;
 public class ClusterReadyResponseTests
 {
     private static readonly int Slot = ClusterHash.GetSlot("ready");
+    private static readonly AsyncLocal<string?> Flow = new();
 
     [Test]
     [Arguments(false)]
@@ -117,6 +118,49 @@ public class ClusterReadyResponseTests
     }
 
     [Test]
+    public async Task RecoveryConvertsInCallerFlow()
+    {
+        // A successful first reply skips the caller's flow; a replayed reply's converter still runs in it.
+        await using var harness = await Harness.StartAsync();
+        var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new Probe();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply.Task), probe);
+        Flow.Value = null;
+        ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _ = Task.Run(() => reply.SetException(new RespireServerException($"MOVED {Slot} 127.0.0.1:{harness.Target.Port}")));
+        }
+        finally
+        {
+            ExecutionContext.RestoreFlow();
+        }
+
+        await Assert.That(await pending.AsTask().WaitAsync(harness.Timeout)).IsEqualTo("value");
+        await Assert.That(probe.ObservedFlow).IsEqualTo("caller");
+    }
+
+    [Test]
+    public async Task SuccessfulReplyResumesAwaiterInItsOwnFlow()
+    {
+        await using var harness = await Harness.StartAsync();
+        var reply = new TaskCompletionSource<string?>();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply.Task), new Probe());
+        var completion = Task.Run(() =>
+        {
+            Flow.Value = "completer";
+            reply.SetResult("value");
+        });
+
+        await Assert.That(await pending).IsEqualTo("value");
+        await Assert.That(Flow.Value).IsEqualTo("caller");
+        await completion;
+    }
+
+    [Test]
     [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task PendingRepliesUsePooledSourcesWithoutAllocating()
     {
@@ -207,6 +251,7 @@ public class ClusterReadyResponseTests
     {
         public int Conversions;
         public Exception? Failure;
+        public string? ObservedFlow;
     }
 
     private readonly struct ProbeSend(Probe probe) : RespireClient.IClusterReadySend<string?>
@@ -216,6 +261,7 @@ public class ClusterReadyResponseTests
         public string? Convert(in RespValue response)
         {
             probe.Conversions++;
+            probe.ObservedFlow = Flow.Value;
 
             if (probe.Failure is { } failure)
             {
