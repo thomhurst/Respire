@@ -316,6 +316,61 @@ public class ReadLatencySamplerTests
     }
 
     [Test]
+    public async Task FailureCountTracksDistinctFailedCandidatesSoHealthyReadsSkipTheTable()
+    {
+        long now = 100;
+        await using var sampler = new ReadLatencySampler<object>((_, _) => ValueTask.FromResult(1L), () => now);
+        var first = new object();
+        var second = new object();
+        await Assert.That(sampler.RecordedFailures).IsEqualTo(0);
+        sampler.ConnectionSucceeded(first);
+        await Assert.That(sampler.RecordedFailures).IsEqualTo(0);
+
+        sampler.ConnectionFailed(first);
+        sampler.ConnectionFailed(first);
+        sampler.ConnectionFailed(second);
+        await Assert.That(sampler.RecordedFailures).IsEqualTo(2);
+        await Assert.That(sampler.CanConnect(first)).IsFalse();
+        await Assert.That(sampler.CanConnect(second)).IsFalse();
+
+        sampler.ConnectionSucceeded(first);
+        sampler.ConnectionSucceeded(first);
+        await Assert.That(sampler.RecordedFailures).IsEqualTo(1);
+        await Assert.That(sampler.CanConnect(first)).IsTrue();
+        await Assert.That(sampler.CanConnect(second)).IsFalse();
+
+        sampler.ConnectionSucceeded(second);
+        await Assert.That(sampler.RecordedFailures).IsEqualTo(0);
+        await Assert.That(sampler.CanConnect(second)).IsTrue();
+    }
+
+    [Test]
+    public async Task SharedSampleRecordReportsOccupancyAndServesTheLatencyRead()
+    {
+        var reply = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var sampler = new ReadLatencySampler<object>((_, token) => new(reply.Task.WaitAsync(token)));
+        var connection = new object();
+        var sample = sampler.GetSample(connection);
+        await Assert.That(sampler.GetSample(connection)).IsSameReferenceAs(sample);
+        await Assert.That(sample.IsOccupied).IsFalse();
+
+        var probe = sampler.GetLatencyAsync(connection, sample, default).AsTask();
+        await Assert.That(sample.IsOccupied).IsTrue();
+        await Assert.That(sampler.IsOccupied(connection)).IsTrue();
+
+        reply.SetResult(10);
+        await Assert.That(await probe).IsEqualTo(ReadLatencyResult.Measured(10));
+
+        while (sample.IsOccupied)
+        {
+            await Task.Yield();
+        }
+
+        await Assert.That(await sampler.GetLatencyAsync(connection, sample, default)).IsEqualTo(ReadLatencyResult.Measured(10));
+        await Assert.That(sampler.SamplesStarted).IsEqualTo(1);
+    }
+
+    [Test]
     [NotInParallel]
     public async Task WarmSamplesAndSelectionAllocateNothingWithPositiveControl()
     {

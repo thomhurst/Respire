@@ -90,6 +90,7 @@ internal sealed partial class ClusterRouter
         {
             cancellationToken.ThrowIfCancellationRequested();
             RespireConnection connection;
+            ReadLatencySampler<RespireConnection>.Sample? sample = null;
 
             if (index == 0)
             {
@@ -100,7 +101,7 @@ internal sealed partial class ClusterRouter
                 // The slot-affinity socket can have a pending probe while a sibling is idle. With no
                 // idle sibling, keep that socket so its probe can still answer within the budget.
                 connection = primary.Multiplexer is { } multiplexer
-                    ? NearestReadSelection.AvoidPendingProbe(multiplexer, primary, sampler, preferredZone) ?? primary : primary;
+                    ? NearestReadSelection.AvoidPendingProbe(multiplexer, primary, sampler, preferredZone, out sample) ?? primary : primary;
             }
             else
             {
@@ -124,7 +125,7 @@ internal sealed partial class ClusterRouter
 
                     sampler.ConnectionSucceeded(node);
                     var affinity = GetNodeReadConnection(node, slot, readFrom);
-                    connection = NearestReadSelection.AvoidPendingProbe(node, affinity, sampler, preferredZone) ?? affinity;
+                    connection = NearestReadSelection.AvoidPendingProbe(node, affinity, sampler, preferredZone, out sample) ?? affinity;
                 }
                 catch (Exception error) when (IsReadCandidateFailure(error, cancellationToken))
                 {
@@ -141,7 +142,7 @@ internal sealed partial class ClusterRouter
                 continue;
             }
 
-            var latency = sampler.GetLatencyAsync(connection, default, probeDeadline: deadline);
+            var latency = sampler.GetLatencyAsync(connection, sample, default, probeDeadline: deadline);
 
             if (connection.IsAcceptingCommands)
             {
@@ -218,9 +219,12 @@ internal sealed partial class ClusterRouter
                     }
                 }
 
+                best.ReleaseBand();
                 return selected;
             }
         }
+
+        best.ReleaseBand();
 
         if (retry)
         {
