@@ -12,8 +12,8 @@ socket writes automatically, and most commands allocate little or nothing per ca
 
 ## Results against StackExchange.Redis
 
-These figures come from one BenchmarkDotNet run on .NET 11 against StackExchange.Redis 3.5.0,
-on a 4-vCPU (2 physical cores, AMD EPYC 9V74) GitHub-hosted Linux runner talking to a local
+These figures come from one BenchmarkDotNet run on .NET 11 against StackExchange.Redis 4.0.0-rc1,
+on an 8-vCPU (4 physical cores, AMD Ryzen 9 7950X3D) Linux runner talking to a local
 Redis 8.12 container. Both clients ran on the same machine in that run. For the full,
 weekly-refreshed tables, see [Benchmarks](./benchmarks). For sustained load with many concurrent callers, see
 [Stress tests](./stress-tests).
@@ -23,18 +23,16 @@ them faster:
 
 | Workload | Respire | StackExchange.Redis |
 | --- | --- | --- |
-| 200 pipelined GETs | 1.36 μs per GET (about 735,000 GET/s) | 1.60 μs per GET (about 627,000 GET/s) |
-| 50 concurrent GETs | 3.12 μs per GET | 3.27 μs per GET |
-
-The 50 concurrent GET difference is within measurement noise.
+| 200 pipelined GETs | 0.70 μs per GET (about 1,420,000 GET/s) | 0.98 μs per GET (about 1,020,000 GET/s) |
+| 50 concurrent GETs | 1.28 μs per GET | 1.68 μs per GET |
 
 **Single commands.** One awaited command at a time is dominated by the network round trip and
-Redis itself. Respire was about 6–12% faster across the 17 measured sequential operations,
-for example 82.9 vs 90.3 μs for GET and 83.1 vs 89.6 μs for SET, measured as 100 sequential
+Redis itself. Respire was about 7–14% faster across the 17 measured sequential operations,
+for example 18.2 vs 20.1 μs for GET and 18.9 vs 20.3 μs for SET, measured as 100 sequential
 commands per iteration.
 
 **Allocations.** Respire allocates far less per command. In the same run, GET allocated 49 B
-against 337 B; EXISTS, INCR, PING, SADD, HSET and SET allocated 0 B against roughly 230–265 B.
+against 209 B; EXISTS, INCR, PING, SADD, HSET and SET allocated 0 B against roughly 110–140 B.
 
 **Client-side cache hits.** With [client-side caching](./fundamentals/client-side-caching), a
 repeated read is served from local memory instead of a server round trip. A Respire GET cache
@@ -42,8 +40,8 @@ hit took {benchmarks.cacheGet.hit}, against {benchmarks.cacheGet.server} for a R
 server read with its client-side cache off. The [benchmarks page](./benchmarks) also compares
 both clients' cache hits.
 
-**Pub/sub.** Publish-to-consume latency for a single subscriber is on par (114.0 vs 114.8 μs),
-with lower allocation (336 B vs 608 B).
+**Pub/sub.** Publish-to-consume latency for a single subscriber was lower (26.5 vs 30.8 μs),
+with lower allocation (336 B vs 606 B).
 
 :::note
 These are local-container measurements, not Cluster, Sentinel, TLS or remote-network results.
