@@ -815,6 +815,43 @@ public class ClientSideCacheTests
     }
 
     [Test]
+    public async Task ExistsAndHGet_MissesAreCountedOnceAndHitsStayLocalUntilInvalidated()
+    {
+        await using var server = new FakeRespServer(
+            HelloReply,
+            FakeRespServer.OkReply,
+            FakeRespServer.OkReply,
+            ":1\r\n"u8.ToArray(),
+            FakeRespServer.OkReply,
+            "$3\r\none\r\n"u8.ToArray(),
+            FakeRespServer.OkReply,
+            ":0\r\n"u8.ToArray(),
+            FakeRespServer.OkReply,
+            "$3\r\ntwo\r\n"u8.ToArray());
+        await using var client = await ConnectAsync(server);
+
+        await Assert.That(await client.ExistsAsync("key")).IsTrue();
+        await Assert.That(await client.Hashes.GetStringAsync("hash", "field")).IsEqualTo("one");
+        await Assert.That(await client.ExistsAsync("key")).IsTrue();
+        await Assert.That(await client.Hashes.GetStringAsync("hash", "field")).IsEqualTo("one");
+        var statistics = client.ClientSideCache!.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(2);
+        await Assert.That(statistics.Misses).IsEqualTo(2);
+        await Assert.That(statistics.Count).IsEqualTo(2);
+
+        await server.SendRawAsync(">2\r\n+invalidate\r\n*2\r\n$3\r\nkey\r\n$4\r\nhash\r\n"u8.ToArray());
+        await WaitUntilAsync(() => client.ClientSideCache!.Count == 0);
+
+        await Assert.That(await client.ExistsAsync("key")).IsFalse();
+        await Assert.That(await client.Hashes.GetStringAsync("hash", "field")).IsEqualTo("two");
+        await Assert.That(server.ReceivedCommands.Where(static command => !command.StartsWith("CLIENT", StringComparison.Ordinal)).Skip(1))
+            .IsEquivalentTo(["EXISTS key", "HGET hash field", "EXISTS key", "HGET hash field"]);
+        statistics = client.ClientSideCache!.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(2);
+        await Assert.That(statistics.Misses).IsEqualTo(4);
+    }
+
+    [Test]
     public async Task NullInvalidation_FlushesAllEntries()
     {
         await using var server = new FakeRespServer(

@@ -381,6 +381,55 @@ public class ClientCacheHitAllocationTests
     }
 
     [Test]
+    public async Task DirectExistsAndHashHitsStillRunTheCommandHook()
+    {
+        var hook = new CommandNameHook();
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", 1)],
+            ClientSideCache = new(),
+            CommandHook = hook,
+        });
+#pragma warning restore RESP010
+        var cache = client.Core.ClientCache!;
+        PublishExists(cache, "key", 1);
+        PublishHashField(cache, RespValue.BulkString("value"u8.ToArray()));
+        await Assert.That(await client.ExistsAsync("key")).IsTrue();
+        await Assert.That(await client.Hashes.GetStringAsync("hash", "field")).IsEqualTo("value");
+        await Assert.That(hook.Commands).IsEquivalentTo(["EXISTS", "HGET"]);
+        var statistics = cache.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(2);
+        await Assert.That(statistics.Misses).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task DirectExistsAndHashHitsAreSkippedByAViewWithoutTheClientCache()
+    {
+        using var endpoint = new ReservedUnavailablePort();
+#pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
+        await using var client = RespireClient.Create(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", endpoint.Port)],
+            ClientSideCache = new(),
+            ConnectTimeout = TimeSpan.FromMilliseconds(200),
+            ThreadPoolMonitoring = false,
+        });
+#pragma warning restore RESP010
+        var cache = client.Core.ClientCache!;
+        PublishExists(cache, "key", 1);
+        PublishHashField(cache, RespValue.BulkString("value"u8.ToArray()));
+        var view = client.WithoutClientCache();
+        await Assert.That(async () => await view.ExistsAsync("key")).Throws<Exception>();
+        await Assert.That(async () => await view.Hashes.GetStringAsync("hash", "field")).Throws<Exception>();
+        var statistics = cache.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(0);
+        await Assert.That(statistics.Misses).IsEqualTo(0);
+        await Assert.That(await client.ExistsAsync("key")).IsTrue();
+        await Assert.That(await client.Hashes.GetStringAsync("hash", "field")).IsEqualTo("value");
+    }
+
+    [Test]
     public async Task CachedCommandQueryHitsStillRejectADisposedClient()
     {
         var client = RespireClient.Create(new RespireOptions
@@ -400,6 +449,38 @@ public class ClientCacheHitAllocationTests
     {
         var key = new RespireKey("hash");
         return new(new ClientCacheCommandKey("HGET", key.AsValue(), "field"), key);
+    }
+
+    private static void PublishExists(ClientSideCacheCoordinator cache, string name, long exists)
+    {
+        var key = new RespireKey(name);
+        var request = new ClientSideCacheCoordinator.QueryRequest(new ClientCacheCommandKey("EXISTS", key.AsValue()), key);
+        var token = cache.BeginRead("EXISTS", in request);
+        var response = RespValue.Integer(exists);
+        cache.CompleteRead(in token, in response, allowInsert: true);
+    }
+
+    private sealed class CommandNameHook : RespireCommandHook
+    {
+        public List<string> Commands
+        {
+            get;
+        } = [];
+
+        public override object? OnExecuting(RespireCommandContext context)
+        {
+            lock (Commands)
+            {
+                Commands.Add(context.Command);
+            }
+
+            return null;
+        }
+
+        public override void OnCompleted(RespireCommandContext context, object? state,
+            RespireCommandOutcome outcome, Exception? error)
+        {
+        }
     }
 
     private static void PublishHashField(ClientSideCacheCoordinator cache, RespValue response)

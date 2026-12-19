@@ -350,9 +350,11 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         return true;
     }
 
-    internal bool TryGetHit(in QueryRequest request, out RespValue value)
+    internal bool TryGetHit(in QueryRequest request, out RespValue value) => TryGetHit(in request.Query, out value);
+
+    internal bool TryGetHit(in ClientCacheCommandKey query, out RespValue value)
     {
-        if (!Volatile.Read(ref _store).TryGet(in request.Query, out value))
+        if (!Volatile.Read(ref _store).TryGet(in query, out value))
         {
             return false;
         }
@@ -361,9 +363,11 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         return true;
     }
 
-    internal bool TryGetStringHit(in QueryRequest request, out string? value)
+    internal bool TryGetStringHit(in QueryRequest request, out string? value) => TryGetStringHit(in request.Query, out value);
+
+    internal bool TryGetStringHit(in ClientCacheCommandKey query, out string? value)
     {
-        if (!Volatile.Read(ref _store).TryGetString(in request.Query, out value))
+        if (!Volatile.Read(ref _store).TryGetString(in query, out value))
         {
             return false;
         }
@@ -400,16 +404,33 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         out QueryRequest request)
         where TCommand : struct, IRespCommand
     {
-        if (command.GetClientCacheMetadata(operation).CacheableRead
-            && command.TryGetClientCacheKey(operation, out var query)
-            && command.TryGetPrimaryKey(out var primaryKey)
-            && HasValidDependencies(operation, in query))
+        if (TryCreateQueryKey(operation, in command, out var query)
+            && command.TryGetPrimaryKey(out var primaryKey))
         {
             request = new QueryRequest(query, primaryKey.AsKey());
             return true;
         }
 
         request = default;
+        return false;
+    }
+
+    // The lookup identity alone. Hit probes use it; a miss creates the full request, whose
+    // primary key the read registration, routing and provenance need.
+    internal static bool TryCreateQueryKey<TCommand>(
+        string operation,
+        in TCommand command,
+        out ClientCacheCommandKey query)
+        where TCommand : struct, IRespCommand
+    {
+        if (command.GetClientCacheMetadata(operation).CacheableRead
+            && command.TryGetClientCacheKey(operation, out query)
+            && HasValidDependencies(operation, in query))
+        {
+            return true;
+        }
+
+        query = default;
         return false;
     }
 
