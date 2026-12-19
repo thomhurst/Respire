@@ -57,6 +57,8 @@ long receivers = await redis.PublishAsync("orders", orderJson);
 long shardReceivers = await redis.PublishShardedAsync("events:eu-west", payload);
 ```
 
+`PublishAsync` and `PublishShardedAsync` take a string channel directly. The client checks that the text is valid UTF-16 and encodes it straight into the command, so publishing to a string channel does not allocate the channel bytes. A string channel is always a literal channel; use a `RespireChannel` to publish to binary channel names.
+
 ## Binary channels and explicit subscription kinds
 
 `RespireChannel` holds the exact channel bytes. Strings convert implicitly after UTF-16 validation. Byte arrays and `ReadOnlyMemory<byte>` convert implicitly by copying, so later changes to the source buffer do not affect the channel. Reuse a constructed channel to avoid a copy per publish.

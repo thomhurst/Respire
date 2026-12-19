@@ -7,6 +7,11 @@ internal static class Utf8RouteName
     {
         ArgumentNullException.ThrowIfNull(name);
 
+        if (name.AsSpan().IndexOfAnyInRange('\uD800', '\uDFFF') < 0)
+        {
+            return;
+        }
+
         for (var i = 0; i < name.Length; i++)
         {
             if (char.IsHighSurrogate(name[i]))

@@ -272,6 +272,26 @@ public partial interface IRespireClient : IAsyncDisposable
     /// <summary>Publishes a message with SPUBLISH. Patterns cannot be published.</summary>
     ValueTask<long> PublishShardedAsync(RespireChannel channel, RespireValue message, CancellationToken cancellationToken = default);
 
+    /// <summary>Publishes a message with PUBLISH to a literal channel named by UTF-16 text.</summary>
+    /// <remarks>
+    /// Behaves like publishing to <c>new RespireChannel(channel)</c>. <see cref="RespireClient"/> encodes the text
+    /// straight into the command buffer instead of allocating the channel bytes first.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="channel"/> contains an unpaired surrogate.</exception>
+    ValueTask<long> PublishAsync(string channel, RespireValue message, CancellationToken cancellationToken = default)
+        => PublishAsync(new RespireChannel(channel), message, cancellationToken);
+
+    /// <summary>Publishes a message with SPUBLISH to a channel named by UTF-16 text.</summary>
+    /// <remarks>
+    /// Behaves like publishing to <c>new RespireChannel(channel)</c>. <see cref="RespireClient"/> encodes the text
+    /// straight into the command buffer instead of allocating the channel bytes first.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="channel"/> contains an unpaired surrogate.</exception>
+    ValueTask<long> PublishShardedAsync(string channel, RespireValue message, CancellationToken cancellationToken = default)
+        => PublishShardedAsync(new RespireChannel(channel), message, cancellationToken);
+
     /// <summary>Subscribes using the channel's explicit literal, pattern, or sharded kind, with optional buffer settings.</summary>
     /// <remarks>Strings convert implicitly to RespireChannel. Conversion snapshots bytes and validates UTF-16 before the call.</remarks>
     ValueTask<RespireSubscription> SubscribeAsync(

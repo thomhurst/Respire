@@ -217,6 +217,16 @@ internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBackl
         => Current.PublishShardedAsync(channel, message, cancellationToken);
 
     /// <inheritdoc/>
+    public ValueTask<long> PublishAsync(string channel, RespireValue message,
+        CancellationToken cancellationToken = default)
+        => Current.PublishAsync(channel, message, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<long> PublishShardedAsync(string channel, RespireValue message,
+        CancellationToken cancellationToken = default)
+        => Current.PublishShardedAsync(channel, message, cancellationToken);
+
+    /// <inheritdoc/>
     public ValueTask<RespireSubscription> SubscribeAsync(RespireChannel channel,
         RespireSubscriptionOptions options = default, CancellationToken cancellationToken = default)
         => Current.SubscribeAsync(channel, options, cancellationToken);
