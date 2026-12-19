@@ -272,6 +272,7 @@ public sealed class RespirePending<T> : IDispatchObservation
         {
             return false;
         }
+
         // A gate holder restores the same state, so recheck after closing. Closed observation
         // rejects new retry state, and ReportError still completes an owner that raced in.
         if (Volatile.Read(ref _failure) is not null)
