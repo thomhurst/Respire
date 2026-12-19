@@ -286,11 +286,21 @@ public class AsyncFlushSignalTests
     {
         // Pool growth allocates Thread/StartHelper on the signaling thread. Isolate capacity
         // from the test runner without changing its limits or subtracting runtime allocations.
+        var start = CreateWakeProbeStartInfo(poolProducer ? "pool" : "dedicated");
+        await RunProbeAsync(start, TimeSpan.FromSeconds(30));
+    }
+
+    // A tier-1 recompile of a measured method that lands inside the interval runs on the
+    // measuring thread and allocates there (6 KB at one wake on CI), so the child compiles
+    // each method once, fully optimized, before measurement starts.
+    private static ProcessStartInfo CreateWakeProbeStartInfo(string mode)
+    {
         var start = CreateProbeStartInfo(Environment.ProcessPath,
             Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"), typeof(AsyncFlushSignalTests).Assembly.Location);
-        start.Environment[AllocationProbeMode] = poolProducer ? "pool" : "dedicated";
+        start.Environment[AllocationProbeMode] = mode;
         start.Environment[AllocationProbeRuntime] = Environment.Version.ToString();
-        await RunProbeAsync(start, TimeSpan.FromSeconds(30));
+        start.Environment["DOTNET_TieredCompilation"] = "0";
+        return start;
     }
 
     // A nonzero sample must explain itself: the report control injects one escaping allocation
@@ -298,10 +308,7 @@ public class AsyncFlushSignalTests
     [Test]
     public async Task DispatchedWakeFailureReportsAllocatingWakeAndRuntimeEvents()
     {
-        var start = CreateProbeStartInfo(Environment.ProcessPath,
-            Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"), typeof(AsyncFlushSignalTests).Assembly.Location);
-        start.Environment[AllocationProbeMode] = "report-control";
-        start.Environment[AllocationProbeRuntime] = Environment.Version.ToString();
+        var start = CreateWakeProbeStartInfo("report-control");
         var error = await Assert.That(() => RunProbeAsync(start, TimeSpan.FromSeconds(60)))
             .Throws<InvalidOperationException>();
         await Assert.That(error!.Message).Contains("Expected zero wake allocations");

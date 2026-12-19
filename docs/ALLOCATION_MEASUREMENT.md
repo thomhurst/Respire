@@ -58,7 +58,9 @@ warmup cannot fix:
   no-GC region. The dispatched-wake test runs a child with pool minimum and maximum both 2,
   both workers started before measurement, and fails if the worker count changes.
 - **Tiered compilation.** Tier-0 code can box struct commands through default interface
-  methods. The standalone batch start test runs its child with `DOTNET_TieredCompilation=0`.
+  methods, and a tier-1 recompile that lands inside the measured interval allocates on the
+  measuring thread (6,192 bytes at one dispatched wake on CI). The standalone batch start
+  and dispatched-wake tests run their children with `DOTNET_TieredCompilation=0`.
 - **Shared pools and thread statics.** Rent and return `ArrayPool.Shared` arrays and create
   thread-static scratch buffers on the measuring thread before the counter starts.
 - **Runner process activity.** `NotInParallel` excludes test bodies, but the runner,
