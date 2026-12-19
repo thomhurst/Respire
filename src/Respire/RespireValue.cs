@@ -3,7 +3,9 @@ using System.Buffers.Text;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Unicode;
 using Respire.Internal;
 using Respire.Protocol;
 
@@ -18,6 +20,7 @@ namespace Respire;
 public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFormattable, IUtf8SpanFormattable, ISpanParsable<RespireValue>
 {
     private const int StackallocThreshold = 256;
+    private const int ScalarTextHashLimit = 16;
 
     private enum Kind : byte
     {
@@ -687,14 +690,14 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
             return HashPayload(_bytes.Span);
         }
 
-        if (_kind == Kind.String && (_string!.Length == 0 || _string[0] <= 0x7f))
+        if (_kind == Kind.String)
         {
-            return HashText(_string);
+            return HashText(_string!);
         }
 
         var length = GetWireLength();
         byte[]? rented = null;
-        // stackalloc-audit[41033ccfcd24b0e4]: init: WriteWirePayload writes GetWireLength() bytes, the length used to size the buffer;
+        // stackalloc-audit[69da6655a98c2c23]: init: WriteWirePayload writes GetWireLength() bytes, the length used to size the buffer;
         // read: only payload[..length] is read; failure: a writer throw exits through finally before any read,
         // and the rented array is cleared on return.
         var payload = length <= StackallocThreshold
@@ -838,49 +841,121 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         return hash.ToHashCode();
     }
 
+    // HashCode.AddBytes adds each whole 4-byte group as one little-endian-read int and then adds the 0-3 trailing bytes
+    // one at a time, so feeding the UTF-8 payload in pieces whose lengths are multiples of 4 (all but the last) produces
+    // the same hash as HashPayload over the whole payload. Server invalidation pushes arrive as bytes and must find
+    // entries stored from string keys, so HashText must keep that exact parity.
     private static int HashText(string text)
     {
-        byte[]? rented = null;
-        // stackalloc-audit[cdb2bb068852047f]: init: Ascii.FromUtf16 writes `written` bytes, and the UTF-8 suffix, if any,
-        // is encoded after them (into a larger rental when needed); read: HashPayload reads payload[..written];
-        // failure: an encoder throw exits through finally before any read.
-        Span<byte> payload = text.Length <= StackallocThreshold ? stackalloc byte[StackallocThreshold]
-            : (rented = ArrayPool<byte>.Shared.Rent(text.Length));
+        var hash = new HashCode();
+        var index = 0;
 
-        try
+        // The scalar narrowing below wins on short keys, where the old buffer setup dominated. From
+        // ScalarTextHashLimit chars, Ascii.FromUtf16's vectorized narrowing into the chunk is faster.
+        if (BitConverter.IsLittleEndian && text.Length < ScalarTextHashLimit)
         {
-            if (Ascii.FromUtf16(text, payload, out var written) != OperationStatus.Done)
+            ref var first = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(text.AsSpan()));
+            var wholeGroups = text.Length & ~3;
+
+            // Four ASCII chars are eight bytes whose odd bytes are zero. Narrowing them gives the same int that
+            // AddBytes reads from their four UTF-8 bytes, without encoding into a buffer.
+            for (; index < wholeGroups; index += 4)
             {
-                // Preserve the ASCII prefix and scan only the remaining UTF-8 suffix.
-                var suffix = text.AsSpan(written);
-                var length = checked(written + Encoding.UTF8.GetByteCount(suffix));
+                var chars = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, index * sizeof(char)));
 
-                if (length > payload.Length)
+                if ((chars & 0xFF80_FF80_FF80_FF80UL) != 0)
                 {
-                    var larger = ArrayPool<byte>.Shared.Rent(length);
-                    payload[..written].CopyTo(larger);
-
-                    if (rented is not null)
-                    {
-                        ArrayPool<byte>.Shared.Return(rented, clearArray: true);
-                    }
-
-                    rented = larger;
-                    payload = larger;
+                    // index now starts the first group with a non-ASCII char; the UTF-8 path hashes from there.
+                    break;
                 }
 
-                written += Encoding.UTF8.GetBytes(suffix, payload[written..]);
+                hash.Add((int)((uint)chars & 0x0000_00FFU
+                    | (uint)(chars >> 8) & 0x0000_FF00U
+                    | (uint)(chars >> 16) & 0x00FF_0000U
+                    | (uint)(chars >> 24) & 0xFF00_0000U));
             }
 
-            return HashPayload(payload[..written]);
-        }
-        finally
-        {
-            if (rented is not null)
+            if (index == text.Length)
             {
-                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+                return hash.ToHashCode();
+            }
+
+            var tail = text.AsSpan(index);
+
+            if (tail.Length < 4 && Ascii.IsValid(tail))
+            {
+                foreach (var character in tail)
+                {
+                    hash.Add((int)character);
+                }
+
+                return hash.ToHashCode();
             }
         }
+
+        HashUtf8Remainder(ref hash, text.AsSpan(index));
+        return hash.ToHashCode();
+    }
+
+    private static void HashUtf8Remainder(ref HashCode hash, ReadOnlySpan<char> remaining)
+    {
+        // stackalloc-audit[3b27631e53d4ec0e]: init: Ascii.FromUtf16 and then Utf8.FromUtf16 write `written` bytes after
+        // the `carry` bytes copied to the front; read: AddBytes reads only chunk[..filled] (the written prefix); failure:
+        // no read follows a throw. The fixed 64 bytes leave room for at least one 4-byte scalar after a 3-byte carry, so
+        // every pass makes progress.
+        Span<byte> chunk = stackalloc byte[64];
+        var carry = 0;
+
+        // Ascii.FromUtf16 narrows an ASCII run with less per-call overhead than Utf8.FromUtf16, so it handles the run up
+        // to the first non-ASCII char, which is the whole key in the common case.
+        while (true)
+        {
+            var status = Ascii.FromUtf16(remaining, chunk[carry..], out var written);
+            remaining = remaining[written..];
+            var filled = carry + written;
+
+            if (status == OperationStatus.Done)
+            {
+                hash.AddBytes(chunk[..filled]);
+                return;
+            }
+
+            carry = AddWholeGroups(ref hash, chunk, filled);
+
+            if (status == OperationStatus.InvalidData)
+            {
+                break;
+            }
+        }
+
+        while (true)
+        {
+            // replaceInvalidSequences matches Encoding.UTF8, which writes U+FFFD for an unpaired surrogate.
+            // A surrogate pair is one scalar, so a full destination never splits it.
+            var status = Utf8.FromUtf16(remaining, chunk[carry..], out var read, out var written,
+                replaceInvalidSequences: true, isFinalBlock: true);
+            remaining = remaining[read..];
+            var filled = carry + written;
+
+            if (status == OperationStatus.Done)
+            {
+                hash.AddBytes(chunk[..filled]);
+                return;
+            }
+
+            carry = AddWholeGroups(ref hash, chunk, filled);
+        }
+    }
+
+    // Only whole 4-byte groups may be added before the end of the payload: adds them, moves the 0-3 trailing bytes to the
+    // front of the chunk, and returns how many were moved.
+    private static int AddWholeGroups(ref HashCode hash, Span<byte> chunk, int filled)
+    {
+        var whole = filled & ~3;
+        hash.AddBytes(chunk[..whole]);
+        var carry = filled - whole;
+        chunk.Slice(whole, carry).CopyTo(chunk);
+        return carry;
     }
 
     internal int GetWireLength()

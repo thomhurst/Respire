@@ -238,7 +238,8 @@
       "zero-allocation-methods": "StringHit",
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
-        "src/Respire/Internal/ClientCache*.cs"
+        "src/Respire/Internal/ClientCache*.cs",
+        "src/Respire/RespireValue.cs"
       ]
     },
     {
