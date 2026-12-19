@@ -139,6 +139,20 @@ public class PrimitiveCodecTests
         await Assert.That(() => client.DeserializeBorrowed<char>(Bulk(""))).Throws<FormatException>();
         await Assert.That(() => client.DeserializeBorrowed<char>(Bulk("AB"))).Throws<FormatException>();
         await Assert.That(() => client.DeserializeBorrowed<char>(Bulk("😀"))).Throws<FormatException>();
+        await Assert.That(() => client.DeserializeBorrowed<char>(RespValue.BulkString(new byte[] { 0x80 })))
+            .Throws<FormatException>();
+    }
+
+    [Test]
+    public async Task CharacterRead_DecodesSingleAsciiBytes()
+    {
+        await using var client = CreateClient(new CountingSerializer());
+
+        await Assert.That(client.DeserializeBorrowed<char>(Bulk("A"))).IsEqualTo('A');
+        await Assert.That(client.DeserializeBorrowed<char>(Bulk("\""))).IsEqualTo('"');
+        await Assert.That(client.DeserializeBorrowed<char>(Bulk("\0"))).IsEqualTo('\0');
+        await Assert.That(client.DeserializeBorrowed<char>(Bulk("\u007F"))).IsEqualTo('\u007F');
+        await Assert.That(client.DeserializeBorrowed<char?>(Bulk("n"))).IsEqualTo('n');
     }
 
     [Test]
@@ -288,6 +302,11 @@ public class PrimitiveCodecTests
 
         await Assert.That(deserialized).IsNull();
         await Assert.That(messageValue).IsNull();
+        await Assert.That(client.DeserializeBorrowed<long?>(Bulk("null"))).IsNull();
+        await Assert.That(client.DeserializeBorrowed<long?>(Bulk("\nnull"))).IsNull();
+        await Assert.That(client.DeserializeBorrowed<long?>(Bulk("42"))).IsEqualTo(42L);
+        await Assert.That(() => client.DeserializeBorrowed<long?>(Bulk("nul"))).Throws<FormatException>();
+        await Assert.That(() => client.DeserializeBorrowed<long?>(Bulk(""))).Throws<FormatException>();
         await Assert.That(serializer.DeserializeCalls).IsEqualTo(0);
     }
 

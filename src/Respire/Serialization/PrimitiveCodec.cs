@@ -131,6 +131,7 @@ internal static class PrimitiveCodec
 
         if (kind != PrimitiveKind.None
             && TypeCache<T>.IsNullable
+            && CanBeJsonNull(payload)
             && TrimJsonWhitespace(payload).SequenceEqual("null"u8))
         {
             result = default;
@@ -291,8 +292,18 @@ internal static class PrimitiveCodec
         throw InvalidValue<bool>();
     }
 
+    // Only "null", optionally surrounded by JSON whitespace, reads as null; any other first byte rules it out.
+    private static bool CanBeJsonNull(ReadOnlySpan<byte> payload)
+        => !payload.IsEmpty && (payload[0] == (byte)'n' || IsJsonWhitespace(payload[0]));
+
     private static char ParseCharacter(ReadOnlySpan<byte> payload)
     {
+        // A single ASCII byte is its own UTF-16 character, so it needs no decoder.
+        if (payload.Length == 1 && payload[0] < 0x80)
+        {
+            return (char)payload[0];
+        }
+
         if (payload.Length >= 2 && payload[0] == (byte)'"' && payload[^1] == (byte)'"')
         {
             try
@@ -377,6 +388,15 @@ internal static class PrimitiveCodec
     private static TValue Parse<TValue>(ReadOnlySpan<byte> payload)
         where TValue : IUtf8SpanParsable<TValue>
     {
+        // The normal wire form is a plain canonical integer: validate and accumulate it in one
+        // pass. Anything else, including an out-of-range value, takes the validating path below,
+        // which owns every rejection and edge case.
+        if (TryParseCanonicalInteger(payload, out var negative, out var magnitude)
+            && TryNarrowInteger<TValue>(negative, magnitude, out var integer))
+        {
+            return integer;
+        }
+
         payload = ValidateNumber<TValue>(payload);
 
         if (TValue.TryParse(payload, CultureInfo.InvariantCulture, out var value))
@@ -385,6 +405,155 @@ internal static class PrimitiveCodec
         }
 
         throw InvalidValue<TValue>();
+    }
+
+    /// <summary>
+    /// Reads an optional <c>-</c> followed by 1 to 19 digits with no leading zero. Nineteen
+    /// digits always fit in a <see cref="ulong"/>, so the accumulation cannot overflow.
+    /// </summary>
+    private static bool TryParseCanonicalInteger(ReadOnlySpan<byte> payload, out bool negative, out ulong magnitude)
+    {
+        magnitude = 0;
+        negative = !payload.IsEmpty && payload[0] == (byte)'-';
+        var digits = negative ? payload[1..] : payload;
+
+        if (digits.IsEmpty || digits.Length > 19 || (digits[0] == (byte)'0' && digits.Length > 1))
+        {
+            return false;
+        }
+
+        foreach (var digit in digits)
+        {
+            var value = (uint)(digit - (byte)'0');
+
+            if (value > 9)
+            {
+                return false;
+            }
+
+            magnitude = (magnitude * 10) + value;
+        }
+
+        return true;
+    }
+
+    private static bool TryNarrowInteger<TValue>(bool negative, ulong magnitude, out TValue value)
+    {
+        if (typeof(TValue) == typeof(int))
+        {
+            return TryNarrowSigned(negative, magnitude, int.MaxValue, out value);
+        }
+
+        if (typeof(TValue) == typeof(long))
+        {
+            return TryNarrowSigned(negative, magnitude, long.MaxValue, out value);
+        }
+
+        if (typeof(TValue) == typeof(short))
+        {
+            return TryNarrowSigned(negative, magnitude, short.MaxValue, out value);
+        }
+
+        if (typeof(TValue) == typeof(sbyte))
+        {
+            return TryNarrowSigned(negative, magnitude, sbyte.MaxValue, out value);
+        }
+
+        // Unsigned "-0" is rare; the validating path keeps its existing result.
+        if (!negative)
+        {
+            if (typeof(TValue) == typeof(uint))
+            {
+                return TryNarrowUnsigned(magnitude, uint.MaxValue, out value);
+            }
+
+            if (typeof(TValue) == typeof(ulong))
+            {
+                return TryNarrowUnsigned(magnitude, ulong.MaxValue, out value);
+            }
+
+            if (typeof(TValue) == typeof(ushort))
+            {
+                return TryNarrowUnsigned(magnitude, ushort.MaxValue, out value);
+            }
+
+            if (typeof(TValue) == typeof(byte))
+            {
+                return TryNarrowUnsigned(magnitude, byte.MaxValue, out value);
+            }
+        }
+
+        value = default!;
+        return false;
+    }
+
+    private static bool TryNarrowSigned<TValue>(bool negative, ulong magnitude, long maxValue, out TValue value)
+    {
+        // Two's complement allows one more negative value than positive.
+        var limit = negative ? (ulong)maxValue + 1 : (ulong)maxValue;
+
+        if (magnitude > limit)
+        {
+            value = default!;
+            return false;
+        }
+
+        var signed = negative ? unchecked((long)(0 - magnitude)) : (long)magnitude;
+        value = ConvertInteger<TValue>(signed);
+        return true;
+    }
+
+    private static bool TryNarrowUnsigned<TValue>(ulong magnitude, ulong maxValue, out TValue value)
+    {
+        if (magnitude > maxValue)
+        {
+            value = default!;
+            return false;
+        }
+
+        value = ConvertInteger<TValue>(unchecked((long)magnitude));
+        return true;
+    }
+
+    // The caller has range-checked the value; each branch folds away for its value type, so no boxing occurs.
+    private static TValue ConvertInteger<TValue>(long value)
+    {
+        if (typeof(TValue) == typeof(int))
+        {
+            return (TValue)(object)(int)value;
+        }
+
+        if (typeof(TValue) == typeof(long))
+        {
+            return (TValue)(object)value;
+        }
+
+        if (typeof(TValue) == typeof(short))
+        {
+            return (TValue)(object)(short)value;
+        }
+
+        if (typeof(TValue) == typeof(sbyte))
+        {
+            return (TValue)(object)(sbyte)value;
+        }
+
+        if (typeof(TValue) == typeof(uint))
+        {
+            return (TValue)(object)(uint)value;
+        }
+
+        if (typeof(TValue) == typeof(ulong))
+        {
+            return (TValue)(object)unchecked((ulong)value);
+        }
+
+        if (typeof(TValue) == typeof(ushort))
+        {
+            return (TValue)(object)(ushort)value;
+        }
+
+        return (TValue)(object)(byte)value;
     }
 
     private static float ParseFiniteSingle(ReadOnlySpan<byte> payload)
