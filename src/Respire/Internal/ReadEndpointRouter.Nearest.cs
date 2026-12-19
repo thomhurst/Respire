@@ -52,7 +52,7 @@ internal sealed partial class ReadEndpointRouter
             lastError = ConnectionFailures.Combine(lastError, error);
         }
 
-        var start = (uint)Interlocked.Increment(ref _nextReplica);
+        var start = (uint)Interlocked.Increment(ref _nextReplica.Value);
 
         try
         {
@@ -260,7 +260,7 @@ internal sealed partial class ReadEndpointRouter
         catch (BacklogSelectionRequiredException)
         {
             // Handoff retries selection; keep its unused ticket unless a peer advanced it.
-            Interlocked.CompareExchange(ref _nextReplica, unchecked((int)start - 1), unchecked((int)start));
+            Interlocked.CompareExchange(ref _nextReplica.Value, unchecked((int)start - 1), unchecked((int)start));
             throw;
         }
     }
@@ -333,6 +333,8 @@ internal sealed partial class ReadEndpointRouter
             {
                 ThrowIfDisposed();
                 entry = _entries.GetOrAdd(endpoint, static (value, router) => new Entry(value, router.Core, router), this);
+                // A new entry can complete the ready topology; let the next read rescan.
+                Volatile.Write(ref _incompleteReplicas, null);
             }
             // The gate pairs insertion with publication and the terminal ownership snapshot.
         }

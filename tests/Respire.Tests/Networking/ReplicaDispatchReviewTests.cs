@@ -13,8 +13,8 @@ public class ReplicaDispatchReviewTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_entriesGate")]
     private static extern ref Lock EntriesGate(ReadEndpointRouter router);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyReplica")]
-    private static extern ref ReadEndpointRouter.ReadyReplica? ReadyPublication(ReadEndpointRouter router);
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyTopology")]
+    private static extern ref ReadEndpointRouter.ReadyTopology? ReadyPublication(ReadEndpointRouter router);
 
     // Asserts or branches on RespireTelemetry.IsOperationEnabled, which any process-wide Respire ActivityListener changes.
     [NotInParallel]
