@@ -20,6 +20,7 @@ namespace Respire;
 public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFormattable, IUtf8SpanFormattable, ISpanParsable<RespireValue>
 {
     private const int StackallocThreshold = 256;
+    private const int ScalarTextHashLimit = 16;
 
     private enum Kind : byte
     {
@@ -849,7 +850,9 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         var hash = new HashCode();
         var index = 0;
 
-        if (BitConverter.IsLittleEndian)
+        // The scalar narrowing below wins on short keys, where the old buffer setup dominated. From
+        // ScalarTextHashLimit chars, Utf8.FromUtf16's vectorized ASCII transcoding into the chunk is faster.
+        if (BitConverter.IsLittleEndian && text.Length < ScalarTextHashLimit)
         {
             ref var first = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(text.AsSpan()));
             var wholeGroups = text.Length & ~3;
@@ -862,6 +865,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
 
                 if ((chars & 0xFF80_FF80_FF80_FF80UL) != 0)
                 {
+                    // index now starts the first group with a non-ASCII char; the UTF-8 path hashes from there.
                     break;
                 }
 
