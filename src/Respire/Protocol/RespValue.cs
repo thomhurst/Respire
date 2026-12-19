@@ -38,9 +38,20 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
 
         // Set only after binding a complete frame, when no child owns pooled storage.
         NoChildDispose = 16,
+
+        // Set only with NoChildDispose, by the parser, when every child is a scalar, an interned or
+        // empty string, or an unpooled empty aggregate. Such children reference nothing collectable,
+        // so their slots can return to the pool without clearing.
+        NoChildReferences = 32,
     }
 
     private const ValueFlags PooledStorage = ValueFlags.PooledPayload | ValueFlags.PooledElements;
+
+    // A parsed child with any of these flags owns storage or still needs its payload materialized.
+    private const ValueFlags ChildStorage = PooledStorage | ValueFlags.DeferredPayload;
+
+    // Parsers OR their children's flags together to choose the aggregate's disposal flags.
+    internal ValueFlags Flags => _flags;
 
     // ToOwned packs child payloads into one array up to this size; larger trees copy per child
     // so one retained child cannot pin a large shared array.
@@ -154,9 +165,20 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
     internal static RespValue EmptyAggregate(RespireDataType type)
         => new(type, elements: [], elementCount: 0);
 
-    /// <summary>Wire-path factory: elements live in an array rented from <see cref="RespirePools.ValueArrays"/>.</summary>
-    internal static RespValue PooledAggregate(RespireDataType type, RespValue[] pooledElements, int count)
-        => new(type, ValueFlags.PooledElements, elements: pooledElements, elementCount: count);
+    /// <summary>
+    /// Wire-path factory: elements live in an array rented from <see cref="RespirePools.ValueArrays"/>.
+    /// <paramref name="childFlags"/> is the union of every child's <see cref="Flags"/>. Children that own
+    /// no storage and have no deferred payload are neither disposed nor cleared when this value is.
+    /// </summary>
+    internal static RespValue PooledAggregate(RespireDataType type, RespValue[] pooledElements, int count,
+        ValueFlags childFlags)
+    {
+        var flags = (childFlags & ChildStorage) == 0
+            ? ValueFlags.PooledElements | ValueFlags.NoChildDispose | ValueFlags.NoChildReferences
+            : ValueFlags.PooledElements;
+
+        return new(type, flags, elements: pooledElements, elementCount: count);
+    }
 
     /// <summary>Parser-local wire offsets; never exposed until the complete root owns their payload.</summary>
     internal static RespValue DeferredString(RespireDataType type, int offset, int length)
@@ -528,7 +550,11 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
 
             if ((_flags & ValueFlags.PooledElements) != 0 && _elements.Length > 0)
             {
-                children.Clear();
+                if ((_flags & ValueFlags.NoChildReferences) == 0)
+                {
+                    children.Clear();
+                }
+
                 RespirePools.ValueArrays.Return(_elements);
             }
         }

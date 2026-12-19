@@ -48,6 +48,8 @@ Capacity follows children actually parsed, not declared counts:
 
 This bounds speculative storage. It is not an absolute heap budget and does not guarantee every legal
 reply fits in memory. Element arrays clear only their used slots before returning to the pool.
+An aggregate whose children are all scalars, interned or empty strings, or unpooled empty aggregates
+skips both child disposal and that clear: such slots own nothing and reference nothing collectable.
 
 ## Payload ownership
 
