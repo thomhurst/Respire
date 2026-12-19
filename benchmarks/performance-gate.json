@@ -98,6 +98,23 @@
       ]
     },
     {
+      "name": "batch-get",
+      "fixture": "benchmarks/Respire.Benchmarks/BatchGetBenchmarks.cs",
+      "filter": "*BatchGetBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "GetStringBatch,GetBytesBatch",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireBatch*.cs",
+        "src/Respire/RespirePending.cs",
+        "src/Respire/Batching/*.cs",
+        "src/Respire/Internal/DeferredOperation.cs",
+        "src/Respire/Networking/BytesPendingResponseSource.cs",
+        "src/Respire/Networking/PendingResponseSource.cs",
+        "src/Respire/Networking/RespireConnection.cs"
+      ]
+    },
+    {
       "name": "byte-get",
       "fixture": "benchmarks/Respire.Benchmarks/ByteGetBenchmarks.cs",
       "filter": "*ByteGetBenchmarks*",

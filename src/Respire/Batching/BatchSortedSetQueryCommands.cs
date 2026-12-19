@@ -48,7 +48,7 @@ internal sealed partial class BatchSortedSetCommands
 {
     public RespirePending<string?> RandomMember(RespireKey key)
         => sink.Add<Cmd1, string?>("ZRANDMEMBER", new Cmd1(RespireCommands.SortedSet.ZRANDMEMBER.Verb, sink.Client.Key(in key)),
-            static (_, reply) => ResponseReader.StringOrNull(in reply));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]

@@ -150,7 +150,7 @@ internal sealed partial class BatchKeyCommands(IPendingSink sink) : IRespireBatc
 
     public RespirePending<string?> Encoding(RespireKey key)
         => sink.Add<Cmd1, string?>("OBJECT ENCODING", new Cmd1(RespireCommands.Key.OBJECT_ENCODING.Verb, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     public RespirePending<TimeSpan?> IdleTime(RespireKey key)
         => sink.Add<Cmd1, TimeSpan?>("OBJECT IDLETIME", new Cmd1(RespireCommands.Key.OBJECT_IDLETIME.Verb, sink.Client.Key(in key)),

@@ -49,7 +49,7 @@ internal sealed partial class BatchStringCommands
 
     public RespirePending<string?> GetAndSetConditional(RespireKey key, RespireValue value, RespireValueCondition condition, RespireExpiry expiry = default)
         => sink.Add<ConditionalSetCommand, string?>("SET", StringCommands.CompareSetCommand(sink.Client, key, value, condition, expiry, true),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
@@ -67,5 +67,5 @@ internal sealed partial class BatchStringCommands
 
     public RespirePending<string?> Digest(RespireKey key)
         => sink.Add<Cmd1, string?>("DIGEST", new Cmd1(RespireCommands.String.DIGEST.Verb, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 }

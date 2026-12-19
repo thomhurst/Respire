@@ -1614,6 +1614,84 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         return true;
     }
 
+    /// <summary>
+    /// Admits a <see cref="TryEnqueueMany{TCommand}"/> member whose reply converts as
+    /// <see cref="ResponseReader.StringOrNull"/> through a <see cref="StringPendingResponseSource"/>, which
+    /// decodes a fully buffered bulk reply straight off the receive buffer. Returns null, admitting
+    /// nothing, when the command streams its payload or needs a capacity wait or a reroute; the caller then sends it through
+    /// <see cref="SendAsync{TCommand}"/>, which owns those paths.
+    /// </summary>
+    internal StringPendingResponseSource? TryAdmitStringUnderWriteGate<TCommand>(in TCommand command,
+        string commandName, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
+        CommandDeadline deadline)
+        where TCommand : struct, IRespCommand
+    {
+        if (command is IStreamingRespCommand)
+        {
+            return null;
+        }
+
+        var source = StringPendingResponseSource.Rent(commandName, observeErrors: false,
+            runContinuationsAsynchronously: _runContinuationsAsynchronously);
+        return TryAdmitBulkUnderWriteGate(in command, source, cancellationToken, observation, deadline) ? source : null;
+    }
+
+    /// <summary>
+    /// Admits a <see cref="TryEnqueueMany{TCommand}"/> member whose reply converts as
+    /// <see cref="ResponseReader.BytesOrNull"/> through a <see cref="BytesPendingResponseSource"/>, which
+    /// copies a fully buffered bulk reply once off the receive buffer. Returns null as
+    /// <see cref="TryAdmitStringUnderWriteGate{TCommand}"/> does.
+    /// </summary>
+    internal BytesPendingResponseSource? TryAdmitBytesUnderWriteGate<TCommand>(in TCommand command,
+        string commandName, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
+        CommandDeadline deadline)
+        where TCommand : struct, IRespCommand
+    {
+        if (command is IStreamingRespCommand)
+        {
+            return null;
+        }
+
+        var source = BytesPendingResponseSource.Rent(commandName, observeErrors: false,
+            runContinuationsAsynchronously: _runContinuationsAsynchronously);
+        return TryAdmitBulkUnderWriteGate(in command, source, cancellationToken, observation, deadline) ? source : null;
+    }
+
+    // The caller holds the write gate and schedules the flush. A failed admission reclaims the source.
+    private bool TryAdmitBulkUnderWriteGate<TCommand>(in TCommand command, PendingResponse source,
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
+        where TCommand : struct, IRespCommand
+    {
+        bool enqueued;
+
+        try
+        {
+            observation.UseEndpoint(new(Host, Port), cancellationToken);
+            source.ErrorAttempts = observation.Attempts;
+            enqueued = TryEnqueue(in command, source,
+                deadline.IsSet ? deadline : CommandDeadline.After(_commandTimeoutMilliseconds), out _, gateHeld: true);
+        }
+        catch (RespireConnectionRetiredException)
+        {
+            ReclaimUnpublished(source);
+            return false;
+        }
+        catch
+        {
+            ReclaimUnpublished(source);
+            throw;
+        }
+
+        if (!enqueued)
+        {
+            ReclaimUnpublished(source);
+            return false;
+        }
+
+        source.RegisterCancellation(CommandDispatchAdmission<TCommand>.GetResponseCancellationToken(in command, cancellationToken), this);
+        return true;
+    }
+
     /// <summary>Waits for admission on this exact connection, then returns the separately awaitable reply.
     /// Exclusive pipelines use this boundary to retain order across capacity and credential-renewal waits.</summary>
 #if NET

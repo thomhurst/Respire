@@ -198,7 +198,7 @@ internal sealed partial class BatchHashCommands(IPendingSink sink) : IRespireBat
     public RespirePending<string?> GetString(RespireKey key, string field)
         => sink.Add<Cmd2, string?>(
             "HGET", new Cmd2(Verbs.HGet, sink.Client.Key(in key), field),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
@@ -217,14 +217,14 @@ internal sealed partial class BatchHashCommands(IPendingSink sink) : IRespireBat
     public RespirePending<byte[]?> GetBytes(RespireKey key, string field)
         => sink.Add<Cmd2, byte[]?>(
             "HGET", new Cmd2(Verbs.HGet, sink.Client.Key(in key), field),
-            static (c, v) => ResponseReader.BytesOrNull(in v));
+            BatchReplyConverters.BytesOrNull);
 
     public RespirePending<byte[]?> GetBytes(RespireKey key, RespireKey field)
     {
         var fieldSnapshot = field.Snapshot();
         return sink.Add<Cmd2, byte[]?>(
             "HGET", new Cmd2(Verbs.HGet, sink.Client.Key(in key), fieldSnapshot.AsValue()),
-            static (c, v) => ResponseReader.BytesOrNull(in v));
+            BatchReplyConverters.BytesOrNull);
     }
 
     public RespirePending<string?[]> GetMany(RespireKey key, params ReadOnlySpan<string> fields)
@@ -287,7 +287,7 @@ internal sealed partial class BatchHashCommands(IPendingSink sink) : IRespireBat
     public RespirePending<string?> RandomField(RespireKey key)
         => sink.Add<Cmd1, string?>("HRANDFIELD",
             new Cmd1(RespireCommands.Hash.HRANDFIELD.Verb, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     public RespirePending<string[]> RandomFields(RespireKey key, long count)
         => sink.Add<Cmd2, string[]>("HRANDFIELD",

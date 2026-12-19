@@ -194,7 +194,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     public RespirePending<string?> GetString(RespireKey key)
         => Add<Cmd1, string?>(
             "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Get{T}"/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
@@ -216,7 +216,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     public RespirePending<byte[]?> GetBytes(RespireKey key)
         => Add<Cmd1, byte[]?>(
             "GET", new Cmd1(Verbs.Get, _client.Key(in key)),
-            static (c, v) => ResponseReader.BytesOrNull(in v));
+            BatchReplyConverters.BytesOrNull);
 
     /// <inheritdoc cref="IRespireBatchStringCommands.Set(RespireKey, RespireValue, RespireExpiry, RespireSetWhen)"/>
     public RespirePending<bool> Set(
@@ -1338,7 +1338,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         ConnectionPolicy.ValidateQueuedCommand(operation);
         var pending = new RespirePending<T>();
-        _ops.Add(new Op<TCommand, T>(this, operation, command, pending, convert));
+        _ops.Add(CreateOp(operation, in command, pending, convert));
         return pending;
     }
 
@@ -1379,6 +1379,9 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         internal Exception? AttemptError => _attempt?.Error;
+
+        // Retry-enabled execution captures each reply as a RespValue.
+        protected bool RetainsReplies => _attempt is not null;
 
         protected ImmediateRetryState? SnapshotState => _attempt?.Snapshot;
 
@@ -1538,14 +1541,134 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
     }
 
-    private sealed class Op<TCommand, T>(
+    // Shared bulk converters select an op whose standalone batch replies decode off the receive buffer.
+    private Op CreateOp<TCommand, T>(string operation, in TCommand command, RespirePending<T> pending,
+        Func<RespireClient, RespValue, T> convert)
+        where TCommand : struct, IRespCommand
+    {
+        if (ReferenceEquals(convert, BatchReplyConverters.StringOrNull))
+        {
+            return new DirectStringOp<TCommand>(this, operation, command, (RespirePending<string?>)(object)pending);
+        }
+
+        if (ReferenceEquals(convert, BatchReplyConverters.BytesOrNull))
+        {
+            return new DirectBytesOp<TCommand>(this, operation, command, (RespirePending<byte[]?>)(object)pending);
+        }
+
+        return new ConvertedOp<TCommand, T>(this, operation, command, pending, convert);
+    }
+
+    private sealed class ConvertedOp<TCommand, T>(
         RespireBatch batch,
         string operation,
         TCommand command,
         RespirePending<T> pending,
-        Func<RespireClient, RespValue, T> convert) : Op(batch, operation)
+        Func<RespireClient, RespValue, T> convert) : Op<TCommand, T>(batch, operation, command, pending)
         where TCommand : struct, IRespCommand
     {
+        protected override T Convert(RespireClient client, RespValue value) => convert(client, value);
+    }
+
+    /// <summary>
+    /// A <c>bulk string | null | error</c> member converted as <see cref="ResponseReader.StringOrNull"/>. Standalone
+    /// bulk admission completes it through a <see cref="StringPendingResponseSource"/>, which decodes a fully
+    /// buffered reply off the receive buffer and converts any other reply as <see cref="ResponseReader.StringOrNull"/>.
+    /// </summary>
+    private sealed class DirectStringOp<TCommand>(RespireBatch batch, string operation, TCommand command, RespirePending<string?> pending)
+        : Op<TCommand, string?>(batch, operation, command, pending)
+        where TCommand : struct, IRespCommand
+    {
+        // Set between bulk admission and reply completion, in place of a converter delegate.
+        private StringPendingResponseSource? _directSource;
+
+        protected override string? Convert(RespireClient client, RespValue value) => ResponseReader.StringOrNull(in value);
+
+        private protected override bool TryStartDirectSend(RespireConnection connection, in MutationCommand<TCommand> command,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
+        {
+            _directSource = connection.TryAdmitStringUnderWriteGate(in command, Operation, cancellationToken, observation, deadline);
+            return _directSource is not null;
+        }
+
+        private protected override bool TryPeekDirectReply(out ValueTask<string?> reply)
+        {
+            if (_directSource is not { } source)
+            {
+                reply = default;
+                return false;
+            }
+
+            reply = source.Task;
+            return true;
+        }
+
+        private protected override void ReleaseDirectReply() => _directSource = null;
+    }
+
+    /// <summary>
+    /// A <c>bulk string | null | error</c> member converted as <see cref="ResponseReader.BytesOrNull"/>. Standalone
+    /// bulk admission completes it through a <see cref="BytesPendingResponseSource"/>, which copies a fully
+    /// buffered reply once off the receive buffer and converts any other reply as <see cref="ResponseReader.BytesOrNull"/>.
+    /// </summary>
+    private sealed class DirectBytesOp<TCommand>(RespireBatch batch, string operation, TCommand command, RespirePending<byte[]?> pending)
+        : Op<TCommand, byte[]?>(batch, operation, command, pending)
+        where TCommand : struct, IRespCommand
+    {
+        // Set between bulk admission and reply completion, in place of a converter delegate.
+        private BytesPendingResponseSource? _directSource;
+
+        protected override byte[]? Convert(RespireClient client, RespValue value) => ResponseReader.BytesOrNull(in value);
+
+        private protected override bool TryStartDirectSend(RespireConnection connection, in MutationCommand<TCommand> command,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
+        {
+            _directSource = connection.TryAdmitBytesUnderWriteGate(in command, Operation, cancellationToken, observation, deadline);
+            return _directSource is not null;
+        }
+
+        private protected override bool TryPeekDirectReply(out ValueTask<byte[]?> reply)
+        {
+            if (_directSource is not { } source)
+            {
+                reply = default;
+                return false;
+            }
+
+            reply = source.Task;
+            return true;
+        }
+
+        private protected override void ReleaseDirectReply() => _directSource = null;
+    }
+
+    private abstract class Op<TCommand, T>(
+        RespireBatch batch,
+        string operation,
+        TCommand command,
+        RespirePending<T> pending) : Op(batch, operation)
+        where TCommand : struct, IRespCommand
+    {
+        protected abstract T Convert(RespireClient client, RespValue value);
+
+        /// <summary>Admits this member under the batch write gate through a source that completes with
+        /// <typeparamref name="T"/> directly. Returns false, admitting nothing, to use the general send.</summary>
+        private protected virtual bool TryStartDirectSend(RespireConnection connection, in MutationCommand<TCommand> command,
+            CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline) => false;
+
+        /// <summary>Reads, without consuming, the reply of a member that <see cref="TryStartDirectSend"/> admitted.
+        /// The caller must call <see cref="ReleaseDirectReply"/> before it reads the result.</summary>
+        private protected virtual bool TryPeekDirectReply(out ValueTask<T> reply)
+        {
+            reply = default;
+            return false;
+        }
+
+        /// <summary>Forgets the reply that <see cref="TryPeekDirectReply"/> returned, once the caller owns it.</summary>
+        private protected virtual void ReleaseDirectReply()
+        {
+        }
+
         internal override ClientSideCacheCoordinator.MutationScope ClassifyMutation()
             => ClientSideCacheCoordinator.ClassifyMutation(Operation, in command);
 
@@ -1813,6 +1936,13 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                 return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, admittedUnderWriteGate);
             }
 
+            // TryCompleteSent or CompleteSendAsync reads the direct reply in place of this placeholder.
+            if (admittedUnderWriteGate && !RetainsReplies
+                && TryStartDirectSend(connection, in bound, cancellationToken, observation, deadline))
+            {
+                return default;
+            }
+
             return connection.SendAsync(in bound, cancellationToken,
                 commandName: Operation, observation: observation, commandDeadline: deadline, admittedUnderWriteGate: admittedUnderWriteGate);
         }
@@ -1879,6 +2009,13 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             try
             {
+                if (TryPeekDirectReply(out var direct))
+                {
+                    ReleaseDirectReply();
+                    pending.Succeed(await direct.ConfigureAwait(false));
+                    return null;
+                }
+
                 if (SendScriptSource is { } sendScriptSource)
                 {
                     reply = FallBackToScriptSourceAsync(reply, Observation, sendScriptSource);
@@ -1895,6 +2032,28 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         public override bool TryCompleteSent(RespireClient client, ValueTask<RespValue> reply)
         {
+            // A direct send returned a completed placeholder; its reply lives in the direct source.
+            if (TryPeekDirectReply(out var direct))
+            {
+                if (!direct.IsCompletedSuccessfully)
+                {
+                    return false;
+                }
+
+                ReleaseDirectReply();
+
+                try
+                {
+                    pending.Succeed(direct.Result);
+                }
+                catch (Exception ex)
+                {
+                    Fail(ex);
+                }
+
+                return true;
+            }
+
             if (!reply.IsCompletedSuccessfully || SendScriptSource is not null)
             {
                 return false;
@@ -1925,7 +2084,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 try
                 {
-                    pending.Succeed(convert(client, value));
+                    pending.Succeed(Convert(client, value));
                     return null;
                 }
                 catch (Exception ex)
