@@ -619,6 +619,53 @@ public class ClientSideCacheCoordinatorTests
     }
 
     [Test]
+    public async Task CapacityEviction_MovesPastTheEvictedEntry()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions
+        {
+            MaxEntries = 4,
+            MaxSizeBytes = 1_000_000,
+            LocalExpiration = null,
+        });
+        string[] keys = ["key:0", "key:1", "key:2", "key:3", "key:4"];
+
+        foreach (var key in keys)
+        {
+            Insert(cache, key, "value");
+        }
+
+        var evicted = keys.Single(key => !cache.TryGet(new RespireKey(key), out _));
+
+        // A reinserted key returns to the same bucket. Restarting eviction at the first bucket
+        // would evict it again; the eviction hand must move on to another entry instead.
+        Insert(cache, evicted, "value");
+
+        await Assert.That(cache.TryGet(new RespireKey(evicted), out _)).IsTrue();
+        await Assert.That(cache.Count).IsEqualTo(4);
+        await Assert.That(cache.GetStatistics().Evictions).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Count_TracksInsertsReplacementsAndInvalidations()
+    {
+        var cache = new ClientSideCacheCoordinator(new RespireClientSideCacheOptions { LocalExpiration = null });
+
+        Insert(cache, "value", "one");
+        Insert(cache, "value", "two");
+        await Assert.That(cache.Count).IsEqualTo(1);
+
+        InsertQuery(cache, "length", RespValue.Integer(3));
+        InsertQuery(cache, "length", RespValue.Integer(4));
+        await Assert.That(cache.Count).IsEqualTo(2);
+
+        cache.Invalidate(new RespireKey("value"));
+        await Assert.That(cache.Count).IsEqualTo(1);
+
+        cache.Invalidate(new RespireKey("length"));
+        await Assert.That(cache.Count).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task ConcurrentInserts_DoNotEscapeEntryBound()
     {
         for (var iteration = 0; iteration < 100; iteration++)

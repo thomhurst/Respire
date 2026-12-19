@@ -262,12 +262,15 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     private long _invalidations;
     private long _evictions;
     private long _continuityFlushes;
+    // Cached so full flushes do not allocate a new delegate for each replacement store.
+    private readonly Action<CacheRemoval> _recordRemoval;
 
     public ClientSideCacheCoordinator(RespireClientSideCacheOptions options)
     {
         _options = options;
         _keyPrefixes = ClientCachePrefixSet.Create(options.KeyPrefixes);
-        _store = new CacheStore(options, RecordRemoval);
+        _recordRemoval = RecordRemoval;
+        _store = new CacheStore(options, _recordRemoval);
     }
 
     public int Count => Volatile.Read(ref _store).Count;
@@ -1207,6 +1210,8 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
     {
         BeginSharedReadInvalidation();
         int removed;
+        // The replacement is unpublished until the exchange below, so build it outside _queryLock.
+        var replacement = new CacheStore(_options, _recordRemoval);
 
         try
         {
@@ -1219,7 +1224,6 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
                 Interlocked.Increment(ref _continuityEpoch);
                 Interlocked.Increment(ref _queryEpoch);
-                var replacement = new CacheStore(_options, RecordRemoval);
                 // Retirement takes the old store's _removalLock while _queryLock is held;
                 // preserve this query-then-removal order for publication and full flushes.
                 removed = Interlocked.Exchange(ref _store, replacement).Retire();
@@ -1617,7 +1621,19 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // Publish before the first insertion and never reset after removals. A zero value
         // lets write-only clients skip store gates; the coordinator still fences pending reads.
         private int _hasPublishedEntries;
+        // Like _hasPublishedEntries, but only for query entries, so GET-only stores skip the
+        // dependency gate on invalidation.
+        private int _hasQueryEntries;
+        // Entries in both maps. ConcurrentDictionary.Count takes every bucket lock, so trimming
+        // reads this instead. Written only under _removalLock, next to the map change it counts.
+        private int _count;
         private long _sizeBytes;
+        // Eviction hand, owned by the single trimmer (_trimming). It resumes where the previous
+        // eviction stopped and sweeps _entries then _queries, so capacity pressure rotates through
+        // every entry instead of restarting at bucket 0 and evicting the same keys each time.
+        private IEnumerator<KeyValuePair<RespireKey, CacheEntry>>? _entryCursor;
+        private IEnumerator<KeyValuePair<ClientCacheCommandKey, QueryCacheEntry>>? _queryCursor;
+        private bool _sweepingQueries;
         // Read and transition only under _removalLock; Retire is the only transition.
         private StoreState _state;
 
@@ -1633,7 +1649,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             _recordRemoval = recordRemoval;
         }
 
-        public int Count => _entries.Count + _queries.Count;
+        public int Count => Volatile.Read(ref _count);
 
         public long SizeBytes => Interlocked.Read(ref _sizeBytes);
 
@@ -1898,6 +1914,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                 }
                 else if (_entries.TryAdd(key, entry))
                 {
+                    Volatile.Write(ref _count, _count + 1);
                     Interlocked.Add(ref _sizeBytes, size);
                 }
             }
@@ -1959,6 +1976,11 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                         Volatile.Write(ref _hasPublishedEntries, 1);
                     }
 
+                    if (_hasQueryEntries == 0)
+                    {
+                        Volatile.Write(ref _hasQueryEntries, 1);
+                    }
+
                     if (_queries.TryGetValue(query, out var previous))
                     {
                         if (!_queries.TryUpdate(query, entry, previous))
@@ -1971,6 +1993,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
                     }
                     else if (_queries.TryAdd(query, entry))
                     {
+                        Volatile.Write(ref _count, _count + 1);
                         Interlocked.Add(ref _sizeBytes, entry.Size);
                     }
                     else
@@ -2021,6 +2044,13 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
             if (reportRemoval)
             {
                 removed++;
+            }
+
+            // A GET-only store has no dependencies. The coordinator holds _queryLock for both
+            // query publication and invalidation, so this read cannot miss a racing publication.
+            if (Volatile.Read(ref _hasQueryEntries) == 0)
+            {
+                return removed;
             }
 
             lock (_dependencyLock)
@@ -2086,6 +2116,7 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
         // against stale bytes. Reporting stays outside the gates and excludes retired stores.
         private bool AccountRemoval(long size)
         {
+            Volatile.Write(ref _count, _count - 1);
             Interlocked.Add(ref _sizeBytes, -size);
             return _state == StoreState.Active;
         }
@@ -2178,40 +2209,66 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
         private void TrimToCapacity()
         {
+            var idleSweeps = 0;
+
             while (IsOverCapacity)
             {
-                var removed = false;
-
-                foreach (var pair in _entries)
+                if (_sweepingQueries ? TryEvictNextQuery() : TryEvictNextEntry())
                 {
-                    var key = pair.Key;
-                    removed |= Remove(in key, pair.Value, CacheRemoval.Capacity);
-
-                    if (!IsOverCapacity)
-                    {
-                        break;
-                    }
+                    idleSweeps = 0;
+                    continue;
                 }
 
-                if (IsOverCapacity)
-                {
-                    foreach (var pair in _queries)
-                    {
-                        var query = pair.Key;
-                        removed |= Remove(in query, pair.Value, CacheRemoval.Capacity);
+                // The hand reached the end of one map without a removal. The first such sweep
+                // may have started midway, so three cover both maps in full: stop when
+                // concurrent replacements leave nothing that matches its enumerated value.
+                _sweepingQueries = !_sweepingQueries;
 
-                        if (!IsOverCapacity)
-                        {
-                            break;
-                        }
-                    }
-                }
-
-                if (!removed)
+                if (++idleSweeps == 3)
                 {
                     return;
                 }
             }
+        }
+
+        private bool TryEvictNextEntry()
+        {
+            var cursor = _entryCursor ??= _entries.GetEnumerator();
+
+            while (cursor.MoveNext())
+            {
+                var pair = cursor.Current;
+                var key = pair.Key;
+
+                if (Remove(in key, pair.Value, CacheRemoval.Capacity))
+                {
+                    return true;
+                }
+            }
+
+            cursor.Dispose();
+            _entryCursor = null;
+            return false;
+        }
+
+        private bool TryEvictNextQuery()
+        {
+            var cursor = _queryCursor ??= _queries.GetEnumerator();
+
+            while (cursor.MoveNext())
+            {
+                var pair = cursor.Current;
+                var query = pair.Key;
+
+                if (Remove(in query, pair.Value, CacheRemoval.Capacity))
+                {
+                    return true;
+                }
+            }
+
+            cursor.Dispose();
+            _queryCursor = null;
+            return false;
         }
     }
 

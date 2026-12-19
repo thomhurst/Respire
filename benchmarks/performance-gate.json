@@ -157,6 +157,17 @@
       ]
     },
     {
+      "name": "cache-capacity",
+      "fixture": "benchmarks/Respire.Benchmarks/ClientCacheCapacityBenchmarks.cs",
+      "filter": "*ClientCacheCapacityBenchmarks*",
+      "expected-case-count": 3,
+      "expected-methods": "InsertAtCapacity,InsertAtCapacityConcurrent,InvalidatePopulatedGetOnly",
+      "paths": [
+        "src/Respire/RespireClientSideCache*.cs",
+        "src/Respire/Internal/ClientCache*.cs"
+      ]
+    },
+    {
       "name": "cache-invalidation",
       "fixture": "benchmarks/Respire.Benchmarks/ClientCacheInvalidationBenchmarks.cs",
       "filter": "*ClientCacheInvalidationBenchmarks*",
