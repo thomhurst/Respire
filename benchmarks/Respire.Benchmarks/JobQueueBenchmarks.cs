@@ -20,6 +20,7 @@ public class JobQueueBenchmarks
         redis.call('XDEL', KEYS[2], ARGV[2])
         return 1
         """);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(1);
     private readonly string _jobId = "job";
     private readonly string _payload = new('x', 128);
     private readonly CancellationTokenSource _stop = new();
@@ -52,9 +53,14 @@ public class JobQueueBenchmarks
         });
         var name = "benchmark-" + Guid.NewGuid().ToString("N");
         var services = new ServiceCollection().AddSingleton<IRespireClient>(_client);
+        // The worker finds a new job on its next poll, so default poll intervals make one operation
+        // last up to a second, and BenchmarkDotNet then measures allocation over a single invocation.
+        // One-off background work (recovery scans, timers, thread-pool growth) in that window
+        // tripled the bytes per operation between runs. A one-millisecond poll keeps each operation
+        // short, so every measurement averages many invocations.
         services.AddRespireJobQueue<Handler, string>(name, Encoding.UTF8.GetBytes, Encoding.UTF8.GetString,
-            new() { ConsumerName = "benchmark", ConsumerCount = 1, BatchSize = 1 },
-            SchedulingEnabled ? new RespireJobQueueOptions() : null);
+            new() { ConsumerName = "benchmark", ConsumerCount = 1, BatchSize = 1, ReadWait = PollInterval },
+            SchedulingEnabled ? new RespireJobQueueOptions { SchedulingPollInterval = PollInterval } : null);
         _provider = services.BuildServiceProvider();
         _queue = _provider.GetRequiredKeyedService<RespireJobQueue<string>>(name);
         _worker = _provider.GetServices<IHostedService>().Single();
