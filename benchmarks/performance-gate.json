@@ -212,6 +212,7 @@
       "expected-case-count": 6,
       "expected-methods": "ColdStringMiss,ColdMissAndFirstReuse,WarmStringHit",
       "zero-allocation-methods": "WarmStringHit",
+      "allocation-tolerance": 64,
       "retained-memory": true,
       "retained-memory-stages": "before-connect,connected-idle,after-first-reuse,after-dispose",
       "paths": [
@@ -584,6 +585,7 @@
       "filter": "*LargeCommandSerializationBenchmarks*",
       "expected-case-count": 6,
       "expected-methods": "Set10KiB,Set1MiB,Set5MiB,LargeThenSmallPipeline,ConcurrentSmallSetPipelines,SustainedSet5MiB",
+      "allocation-tolerance": 32,
       "retained-memory": true,
       "retained-memory-stages": "before-connect,connected-idle,after-sustained,after-dispose",
       "large-set-stress": true,

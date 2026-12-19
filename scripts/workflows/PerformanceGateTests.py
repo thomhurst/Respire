@@ -501,7 +501,9 @@ class DetectionTests(unittest.TestCase):
         # Suspected at zero tolerance on a change that cannot reach either fixture (A / candidate / B bytes per operation).
         noise = {"cache-query-hash": ("CachedFields=0&ReuseHashFields=False", [(3936, 4037, 3965), (3998, 4051, 4005)]),
                  "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)]),
-                 "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)])}
+                 "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)]),
+                 "cache-publication": ("Coalesce=True", [(3751, 3767, 3742)]),
+                 "large-command-serialization": ("", [(161, 163, 160), (173, 184, 172)])}
         catalog = load_catalog()
         for name, (parameters, measurements) in noise.items():
             for a, candidate, b in measurements:
