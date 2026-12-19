@@ -92,6 +92,9 @@ internal struct DeferredValueTaskSourceCore<TResult>
 
     private bool Publish()
     {
+        // As in ManualResetValueTaskSourceCore, a second publish has already overwritten the
+        // stored result or error before this throws. Callers reserve completion first, so it
+        // indicates a bug rather than a race.
         if (_completed)
         {
             throw new InvalidOperationException("The operation has already completed.");

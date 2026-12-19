@@ -209,6 +209,65 @@ public class CompletionSchedulerTests
     }
 
     [Test]
+    public async Task CancellationRacingThePublishOfAWaitingReplyRunsTheContinuationExactlyOnce()
+    {
+        const int Iterations = 2000;
+        var cancelled = 0;
+        var delivered = 0;
+
+        for (var iteration = 0; iteration < Iterations; iteration++)
+        {
+            var source = new PendingResponsePool(1).Rent();
+            var task = source.Task;
+            var invocations = 0;
+            using var invoked = new ManualResetEventSlim();
+            task.GetAwaiter().UnsafeOnCompleted(() =>
+            {
+                Interlocked.Increment(ref invocations);
+                invoked.Set();
+            });
+            var scheduler = new CompletionScheduler();
+            using var start = new Barrier(2);
+            var canceller = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                return source.TrySetCanceled(new CancellationToken(true));
+            });
+            start.SignalAndWait();
+            scheduler.Add(source, RespValue.Integer(iteration));
+            var cancelWon = await canceller;
+
+            // A reply that reserved first is queued only as an invocation: cancellation cannot
+            // complete it again, and the runner invokes its continuation once.
+            await Assert.That(scheduler.FlushDeferred()).IsEqualTo(!cancelWon);
+
+            if (!cancelWon)
+            {
+                scheduler.Execute();
+            }
+
+            await Assert.That(invoked.Wait(TimeSpan.FromSeconds(5))).IsTrue();
+            await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
+
+            if (cancelWon)
+            {
+                cancelled++;
+                await Assert.That(async () => await task).Throws<OperationCanceledException>();
+            }
+            else
+            {
+                delivered++;
+                using var reply = await task;
+                await Assert.That(reply.AsInteger()).IsEqualTo(iteration);
+            }
+
+            await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
+        }
+
+        await Assert.That(cancelled + delivered).IsEqualTo(Iterations);
+    }
+
+    [Test]
     public async Task MultiReplyIntermediateRepliesDrainWithoutQueueing()
     {
         var source = MultiReplyPendingResponseSource.Rent(3, 0, "MULTI/EXEC");
