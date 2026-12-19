@@ -155,6 +155,7 @@ report.
 | Tier-0 boxing through default interface methods | 136 per call for `IncrementCommand` | Child process with `DOTNET_TieredCompilation=0`. |
 | `ArrayPool.Shared` miss (per-thread slot and per-core stacks can be trimmed by gen-2 GCs) | Array size | Rent and return on the measuring thread before measuring. |
 | First command serialized on a thread (thread-static 4 KiB scratch buffer) | 4,216 | Create it on the measuring thread before measuring. |
+| Response-source pool miss: a caller that has its reply can rent the next source before the receive loop drops its reference to the previous one | 312 per miss for `MultiReplyPendingResponseSource` on x64 | Leave several sources in the pool with overlapping warmup commands, so one still held by the receive loop does not empty it. |
 
 The cast cache flush happens on the finalizer thread after the GC, so a priming cast without
 the finalizer wait can still miss. Shared canonical generic code (for example
