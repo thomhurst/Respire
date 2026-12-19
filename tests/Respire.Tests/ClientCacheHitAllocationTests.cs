@@ -320,20 +320,23 @@ public class ClientCacheHitAllocationTests
     [Test]
     public async Task DecodedHashTextOverTheLimitStillReturnsAndTrimsTheEntry()
     {
+        var measured = new ClientSideCacheCoordinator(new());
+        PublishHashField(measured, RespValue.BulkString(new byte[100]));
+        // The binary entry fits the limit; its decoded text adds 224 bytes and does not.
+        var limit = measured.SizeBytes + 100;
 #pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.
         await using var client = RespireClient.Create(new RespireOptions
         {
             Endpoints = [new("127.0.0.1", 1)],
-            ClientSideCache = new() { MaxSizeBytes = 400 },
+            ClientSideCache = new() { MaxSizeBytes = limit },
         });
 #pragma warning restore RESP010
         var cache = client.Core.ClientCache!;
-        // The binary entry fits the limit; its decoded text adds 224 bytes and does not.
         PublishHashField(cache, RespValue.BulkString(new byte[100]));
         await Assert.That(cache.Count).IsEqualTo(1);
-        await Assert.That(cache.SizeBytes).IsLessThanOrEqualTo(400);
+        await Assert.That(cache.SizeBytes).IsLessThanOrEqualTo(limit);
         await Assert.That((await client.Hashes.GetStringAsync("hash", "field"))!.Length).IsEqualTo(100);
-        await Assert.That(cache.SizeBytes).IsLessThanOrEqualTo(400);
+        await Assert.That(cache.SizeBytes).IsLessThanOrEqualTo(limit);
         await Assert.That(cache.Count).IsEqualTo(0);
         await Assert.That(cache.SizeBytes).IsEqualTo(0);
     }

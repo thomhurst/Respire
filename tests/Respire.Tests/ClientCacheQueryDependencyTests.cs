@@ -33,7 +33,7 @@ public class ClientCacheQueryDependencyTests
 
         try
         {
-            register.Invoke(cache, [request.Query, dependencies, lease]);
+            register.Invoke(cache, [ClientCacheQueryKey.Create(request.Query), dependencies, lease]);
         }
         catch (TargetInvocationException error) { failure = error.InnerException; }
         finally { gate.GetType().GetMethod("Exit")!.Invoke(gate, null); }
@@ -553,6 +553,99 @@ public class ClientCacheQueryDependencyTests
     }
 
     internal static int PendingDependencies(ClientSideCacheCoordinator cache) => cache.InspectForTests().PendingQueryDependencyCount;
+
+    [Test]
+    public async Task QueriesSharingADependencyAreAllInvalidated()
+    {
+        var store = new ClientSideCacheCoordinator.CacheStore(new(), _ =>
+        {
+        });
+        RespireKey key = "hash";
+        Publish(store, "HGET", key, "first");
+        Publish(store, "HGET", key, "second");
+        Publish(store, "HGET", key, "first");
+        await Assert.That(store.Count).IsEqualTo(2);
+        await Assert.That(store.Invalidate(in key)).IsEqualTo(2);
+        await Assert.That(store.Count).IsEqualTo(0);
+        await Assert.That(store.SizeBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacedQueryNoLongerDependsOnItsPreviousKey(bool shared)
+    {
+        var store = new ClientSideCacheCoordinator.CacheStore(new(), _ =>
+        {
+        });
+        RespireKey previous = "previous";
+        RespireKey current = "current";
+        Publish(store, "HGET", previous, "first");
+
+        if (shared)
+        {
+            Publish(store, "HGET", previous, "second");
+        }
+
+        Publish(store, "HGET", previous, "first", current);
+        await Assert.That(store.Invalidate(in previous)).IsEqualTo(shared ? 1 : 0);
+        await Assert.That(store.Count).IsEqualTo(1);
+        await Assert.That(store.Invalidate(in current)).IsEqualTo(1);
+        await Assert.That(store.Count).IsEqualTo(0);
+        await Assert.That(store.SizeBytes).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task QueryEntrySizeAccountsForTheStoredKeyAndDependency()
+    {
+        var store = new ClientSideCacheCoordinator.CacheStore(new(), _ =>
+        {
+        });
+        var query = ClientCacheQueryKey.Create(new ClientCacheCommandKey("EXISTS", "key"));
+        using var response = RespValue.Integer(1);
+
+        RespireKey dependency = "key";
+        const int entryOverhead = 64;
+        const int dependencyOverhead = 64;
+
+        await Assert.That(store.TryCreateEntry(query, [dependency], in response, null, out var entry)).IsTrue();
+        await Assert.That(entry!.Size).IsEqualTo(
+            entryOverhead + query.OwnedSize + response.GetOwnedSize() + dependencyOverhead + dependency.WireLength);
+    }
+
+    [Test]
+    public async Task ReplacedQueryKeepsTheStoredKeySnapshot()
+    {
+        var store = new ClientSideCacheCoordinator.CacheStore(new(), _ =>
+        {
+        });
+        RespireKey key = "hash";
+        var stored = Publish(store, "HGET", key, "field");
+        var replacement = Publish(store, "HGET", key, "field");
+        var lookup = new ClientCacheCommandKey("HGET", key.AsValue(), "field");
+
+        await Assert.That(ReferenceEquals(stored, replacement)).IsFalse();
+        await Assert.That(store.TryGetEntry(in lookup, out var entry)).IsTrue();
+        await Assert.That(ReferenceEquals(entry!.Query, stored)).IsTrue();
+        await Assert.That(store.SizeBytes).IsEqualTo(entry.Size);
+        await Assert.That(store.Invalidate(in key)).IsEqualTo(1);
+        await Assert.That(store.SizeBytes).IsEqualTo(0);
+    }
+
+    private static ClientCacheQueryKey Publish(
+        ClientSideCacheCoordinator.CacheStore store, string operation, RespireKey key, string field,
+        RespireKey? dependency = null)
+    {
+        var query = ClientCacheQueryKey.Create(new ClientCacheCommandKey(operation, key.AsValue(), field));
+        using var response = RespValue.BulkString("value"u8.ToArray());
+
+        if (!store.TryCreateEntry(query, [dependency ?? key], in response, null, out var entry) || !store.Set(entry))
+        {
+            throw new InvalidOperationException("The query was not published.");
+        }
+
+        return query;
+    }
 
     private static ClientSideCacheCoordinator.QueryRequest Request(string operation)
     {
