@@ -144,6 +144,9 @@ public class StandaloneReplicaReadyTests
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyTopology")]
     private static extern ref ReadEndpointRouter.ReadyTopology? ReadyPublication(ReadEndpointRouter router);
 
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_incompleteReplicas")]
+    private static extern ref RespireEndpoint[]? IncompleteReplicas(ReadEndpointRouter router);
+
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SetEndpoints")]
     private static extern void SetEndpoints(ReadEndpointRouter router, IEnumerable<RespireEndpoint> endpoints);
 
@@ -225,14 +228,22 @@ public class StandaloneReplicaReadyTests
 
         // With one replica the cursor cannot change the choice, so ready reads skip the atomic.
         await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(before);
-        Volatile.Write(ref PublishedReplicas(router), [new("127.0.0.1", first.Port), new("127.0.0.1", second.Port)]);
+        RespireEndpoint[] grown = [new("127.0.0.1", first.Port), new("127.0.0.1", second.Port)];
+        Volatile.Write(ref PublishedReplicas(router), grown);
         // The second replica has no entry yet, so the selector serves and creates it.
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
         await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(before);
+        // Later misses compare this array by reference instead of rescanning the entries.
+        await Assert.That(Volatile.Read(ref IncompleteReplicas(router))).IsSameReferenceAs(grown);
+        await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
         var expected = (uint)unchecked(before + 1) % 2 == 0 ? first.Port : second.Port;
         await Assert.That((await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default)).Port).IsEqualTo(expected);
         await Assert.That((await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default)).Port)
             .IsEqualTo(expected == first.Port ? second.Port : first.Port);
+        // Creating the missing entry clears the marker, so the next read publishes the full topology.
+        await Assert.That(Volatile.Read(ref IncompleteReplicas(router))).IsNull();
+        await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNotNull();
+        await Assert.That(Volatile.Read(ref ReadyPublication(router))!.Entries.Length).IsEqualTo(2);
     }
 
     [Test]

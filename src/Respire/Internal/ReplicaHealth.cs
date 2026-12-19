@@ -32,6 +32,10 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     // Reconnects publish new connection objects, which are validated before use; dead
     // connections drop out with their weak keys.
     private readonly ConditionalWeakTable<TConnection, StrongBox<long>> _validated = new();
+    // Serializes Record so _latest and _validated change together: otherwise a replica record
+    // racing a not-a-replica record for the same connection could leave _latest naming a
+    // connection the table had just forgotten. Check stays lock-free.
+    private readonly Lock _recordGate = new();
     // The most recent record, checked before the weak table so a warm read on that socket needs
     // no table lookup. It keeps one superseded connection reachable until the next record.
     private Validation? _latest;
@@ -87,19 +91,31 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     {
         if (!isReplica)
         {
-            if (Volatile.Read(ref _latest) is { } latest && ReferenceEquals(latest.Connection, connection))
+            lock (_recordGate)
             {
-                Interlocked.CompareExchange(ref _latest, null, latest);
+                // Clear the fast path before the table, so no reader finds the connection in
+                // _latest after the table has forgotten it.
+                if (ReferenceEquals(_latest?.Connection, connection))
+                {
+                    Volatile.Write(ref _latest, null);
+                }
+
+                _validated.Remove(connection);
             }
 
-            _validated.Remove(connection);
             return false;
         }
 
-        _replicationLinkDown = !linkUp;
         var box = new StrongBox<long>(checkedAt);
-        _validated.AddOrUpdate(connection, box);
-        Volatile.Write(ref _latest, new Validation(connection, box));
+        var validation = new Validation(connection, box);
+
+        lock (_recordGate)
+        {
+            _replicationLinkDown = !linkUp;
+            _validated.AddOrUpdate(connection, box);
+            Volatile.Write(ref _latest, validation);
+        }
+
         Volatile.Write(ref _failedAt, 0);
         return true;
     }

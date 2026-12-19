@@ -32,6 +32,9 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
         : [];
     private readonly SelectionCursor _nextReplica = new();
     private ReadyTopology? _readyTopology;
+    // The replica array whose entries were last found incomplete, written under _entriesGate.
+    // Adding an entry clears it, so a miss costs one reference comparison until then.
+    private RespireEndpoint[]? _incompleteReplicas;
     private int _disposed;
     private int _backgroundRefresh;
     // Consecutive failed Sentinel discoveries; grows the retry delay during an outage.
@@ -389,20 +392,12 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
 
     private ReadyTopology? CaptureReadyTopology()
     {
-        // Until the selector has created every entry, a read misses here without taking the gate.
+        // Until the selector has created every entry, reads after the first miss skip the gate.
         var known = Volatile.Read(ref _replicas);
 
-        if (known.Length == 0)
+        if (known.Length == 0 || ReferenceEquals(known, Volatile.Read(ref _incompleteReplicas)))
         {
             return null;
-        }
-
-        foreach (var endpoint in known)
-        {
-            if (!_entries.ContainsKey(endpoint))
-            {
-                return null;
-            }
         }
 
         lock (_entriesGate)
@@ -429,6 +424,7 @@ internal sealed partial class ReadEndpointRouter(ClientCore core) : IAsyncDispos
             {
                 if (!_entries.TryGetValue(endpoints[i], out var entry))
                 {
+                    Volatile.Write(ref _incompleteReplicas, endpoints);
                     return null;
                 }
 
