@@ -183,6 +183,16 @@ public class RespValueOwnershipTests
     }
 
     [Test]
+    public async Task AggregatesBuiltWithoutChildFlagsStillDisposeAndClearTheirChildren()
+    {
+        // Callers that cannot report child flags, such as hand-built test replies, keep the conservative path.
+        var elements = new RespValue[] { RespValue.Integer(7) };
+        var value = RespValue.PooledAggregate(RespireDataType.Array, elements, 1);
+
+        await Assert.That(Flags(value)).IsEqualTo(RespValue.ValueFlags.PooledElements);
+    }
+
+    [Test]
     public async Task SharedFrameChildrenAreClearedEvenWhenTheyNeedNoDisposal()
     {
         // The interned +OK owns nothing, but +HELLO borrows the root's pooled frame.

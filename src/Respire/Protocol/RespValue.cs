@@ -167,6 +167,13 @@ internal readonly struct RespValue : IEquatable<RespValue>, IDisposable
 
     /// <summary>
     /// Wire-path factory: elements live in an array rented from <see cref="RespirePools.ValueArrays"/>.
+    /// Without the children's flags, disposal conservatively disposes and clears every child.
+    /// </summary>
+    internal static RespValue PooledAggregate(RespireDataType type, RespValue[] pooledElements, int count)
+        => new(type, ValueFlags.PooledElements, elements: pooledElements, elementCount: count);
+
+    /// <summary>
+    /// Wire-path factory: elements live in an array rented from <see cref="RespirePools.ValueArrays"/>.
     /// <paramref name="childFlags"/> is the union of every child's <see cref="Flags"/>. Children that own
     /// no storage and have no deferred payload are neither disposed nor cleared when this value is.
     /// </summary>
