@@ -2,10 +2,14 @@ using System.Diagnostics;
 using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using Respire.Internal;
+using Respire.Networking;
 
 namespace Respire.Benchmarks;
 
-/// <summary>Validated standalone replica routes and actual reads, with primary controls.</summary>
+/// <summary>
+/// Validated standalone replica routes and actual reads, with primary controls, for one replica on one
+/// connection, two replicas on one connection each, and one replica on two connections.
+/// </summary>
 [MemoryDiagnoser]
 [ThreadingDiagnoser]
 public class StandaloneReplicaRoutingBenchmarks
@@ -16,8 +20,13 @@ public class StandaloneReplicaRoutingBenchmarks
     private readonly Process _process = Process.GetCurrentProcess();
     private RespireClient _client = null!;
     private IRespireClient _replica = null!;
+    private RespireClient _twoReplicaClient = null!;
+    private IRespireClient _twoReplicas = null!;
+    private RespireClient _twoConnectionClient = null!;
+    private IRespireClient _twoConnections = null!;
     private int _primaryPort;
     private int _replicaPort;
+    private int _secondReplicaPort;
     private TimeSpan _cpuAt;
     private long _startedAt;
     private long _operations;
@@ -29,17 +38,13 @@ public class StandaloneReplicaRoutingBenchmarks
         var host = Environment.GetEnvironmentVariable("REDIS_HOST") ?? "127.0.0.1";
         _primaryPort = int.TryParse(Environment.GetEnvironmentVariable("REDIS_PORT"), out var port) ? port : 6380;
         _replicaPort = int.TryParse(Environment.GetEnvironmentVariable("REDIS_REPLICA_PORT"), out port) ? port : 6381;
-        _client = await RespireClient.ConnectAsync(new RespireOptions
-        {
-            Endpoints = [new(host, _primaryPort)],
-            ReplicaEndpoints = [new(host, _replicaPort)],
-            Protocol = RespireProtocol.Resp2,
-            Connections = 1,
-            ThreadPoolMonitoring = false,
-            // These cases isolate prepared reads. Expiry/revalidation is covered by routing tests.
-            ReplicaRefreshInterval = TimeSpan.FromHours(1),
-        }).ConfigureAwait(false);
+        _secondReplicaPort = int.TryParse(Environment.GetEnvironmentVariable("REDIS_SECOND_REPLICA_PORT"), out port) ? port : 6382;
+        _client = await ConnectAsync(host, [_replicaPort], connections: 1).ConfigureAwait(false);
         _replica = _client.WithReadFrom(RespireReadFrom.Replica);
+        _twoReplicaClient = await ConnectAsync(host, [_replicaPort, _secondReplicaPort], connections: 1).ConfigureAwait(false);
+        _twoReplicas = _twoReplicaClient.WithReadFrom(RespireReadFrom.Replica);
+        _twoConnectionClient = await ConnectAsync(host, [_replicaPort], connections: 2).ConfigureAwait(false);
+        _twoConnections = _twoConnectionClient.WithReadFrom(RespireReadFrom.Replica);
 
         if (RespireTelemetry.IsOperationEnabled("GET"))
         {
@@ -53,19 +58,34 @@ public class StandaloneReplicaRoutingBenchmarks
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
-        while (await _replica.GetStringAsync(_key, deadline.Token).ConfigureAwait(false) != _payload)
-        {
-            await Task.Delay(10, deadline.Token).ConfigureAwait(false);
-        }
+        await WaitForReplicaAsync(_replica, deadline.Token).ConfigureAwait(false);
+        await WaitForReplicaAsync(_twoReplicas, deadline.Token).ConfigureAwait(false);
+        await WaitForReplicaAsync(_twoConnections, deadline.Token).ConfigureAwait(false);
 
         for (var i = 0; i < 50; i++)
         {
             if (await _client.GetStringAsync(_key).ConfigureAwait(false) != _payload
                 || await _replica.GetStringAsync(_key).ConfigureAwait(false) != _payload
-                || PreparedReplicaRoute() != _replicaPort || PreparedPrimaryRoute() != _primaryPort)
+                || await _twoReplicas.GetStringAsync(_key).ConfigureAwait(false) != _payload
+                || await _twoConnections.GetStringAsync(_key).ConfigureAwait(false) != _payload
+                || PreparedReplicaRoute() != _replicaPort || PreparedPrimaryRoute() != _primaryPort
+                || await PreparedTwoConnectionReplicaRoute().ConfigureAwait(false) != _replicaPort)
             {
                 throw new InvalidOperationException("A standalone read selected the wrong role or returned a wrong reply.");
             }
+        }
+
+        // Reads take one round-robin ticket each, so consecutive selections alternate replicas.
+        var twoReplicaPorts = new HashSet<int>();
+
+        for (var i = 0; i < 4; i++)
+        {
+            twoReplicaPorts.Add(await PreparedTwoReplicaRoute().ConfigureAwait(false));
+        }
+
+        if (!twoReplicaPorts.SetEquals([_replicaPort, _secondReplicaPort]))
+        {
+            throw new InvalidOperationException("Two-replica selection did not use both replicas.");
         }
 
         if ((await ReplicaStringConcurrent50().ConfigureAwait(false)).Any(value => value != _payload)
@@ -93,6 +113,49 @@ public class StandaloneReplicaRoutingBenchmarks
     {
         Count(nameof(PreparedPrimaryRoute), 1);
         return PreparedRoute(RespireReadFrom.Primary, _primaryPort);
+    }
+
+    // On a build where these topologies have no synchronous ready path, selection may
+    // complete asynchronously. Await it then, so one fixture measures both builds.
+    [Benchmark]
+    public ValueTask<int> PreparedTwoReplicaRoute()
+    {
+        Count(nameof(PreparedTwoReplicaRoute), 1);
+        return PreparedReplicaRoute(_twoReplicaClient);
+    }
+
+    [Benchmark]
+    public ValueTask<int> PreparedTwoConnectionReplicaRoute()
+    {
+        Count(nameof(PreparedTwoConnectionReplicaRoute), 1);
+        return PreparedReplicaRoute(_twoConnectionClient);
+    }
+
+    private ValueTask<int> PreparedReplicaRoute(RespireClient client)
+    {
+        var pending = client.Core.ReadRouter.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default);
+
+        if (!pending.IsCompletedSuccessfully)
+        {
+            return AwaitReplicaRouteAsync(pending);
+        }
+
+#pragma warning disable RESP009 // The completion check above guarantees this result is available without blocking.
+        return new(ReplicaPort(pending.GetAwaiter().GetResult()));
+#pragma warning restore RESP009
+    }
+
+    private async ValueTask<int> AwaitReplicaRouteAsync(ValueTask<RespireConnection> pending) =>
+        ReplicaPort(await pending.ConfigureAwait(false));
+
+    private int ReplicaPort(RespireConnection connection)
+    {
+        if (connection.Port != _replicaPort && connection.Port != _secondReplicaPort)
+        {
+            throw new InvalidOperationException("A prepared standalone selection chose the wrong role.");
+        }
+
+        return connection.Port;
     }
 
     private int PreparedRoute(RespireReadFrom policy, int expectedPort)
@@ -130,6 +193,20 @@ public class StandaloneReplicaRoutingBenchmarks
         return _client.GetStringAsync(_key);
     }
 
+    [Benchmark]
+    public ValueTask<string?> TwoReplicaStringSingle()
+    {
+        Count(nameof(TwoReplicaStringSingle), 1);
+        return _twoReplicas.GetStringAsync(_key);
+    }
+
+    [Benchmark]
+    public ValueTask<string?> TwoConnectionReplicaStringSingle()
+    {
+        Count(nameof(TwoConnectionReplicaStringSingle), 1);
+        return _twoConnections.GetStringAsync(_key);
+    }
+
     [Benchmark(OperationsPerInvoke = 50)]
     public Task<string?[]> ReplicaStringConcurrent50()
     {
@@ -156,6 +233,26 @@ public class StandaloneReplicaRoutingBenchmarks
         return Task.WhenAll(_reads);
     }
 
+    private ValueTask<RespireClient> ConnectAsync(string host, int[] replicaPorts, int connections) =>
+        RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = [new(host, _primaryPort)],
+            ReplicaEndpoints = [.. replicaPorts.Select(replicaPort => new RespireEndpoint(host, replicaPort))],
+            Protocol = RespireProtocol.Resp2,
+            Connections = connections,
+            ThreadPoolMonitoring = false,
+            // These cases isolate prepared reads. Expiry/revalidation is covered by routing tests.
+            ReplicaRefreshInterval = TimeSpan.FromHours(1),
+        });
+
+    private async Task WaitForReplicaAsync(IRespireClient replica, CancellationToken cancellationToken)
+    {
+        while (await replica.GetStringAsync(_key, cancellationToken).ConfigureAwait(false) != _payload)
+        {
+            await Task.Delay(10, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private void Count(string operation, int count)
     {
         _operation = operation;
@@ -177,9 +274,12 @@ public class StandaloneReplicaRoutingBenchmarks
 
         try
         {
-            if (_client is not null)
+            foreach (var client in new[] { _client, _twoReplicaClient, _twoConnectionClient })
             {
-                await _client.DisposeAsync().ConfigureAwait(false);
+                if (client is not null)
+                {
+                    await client.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
         finally { _process.Dispose(); }
