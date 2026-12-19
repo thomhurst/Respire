@@ -171,11 +171,11 @@ public class ClusterReadyResponseTests
     public async Task SuccessfulReplyConvertedOnResultRunsInCallerFlow()
     {
         // A converted sender's pending source runs the caller's converter when its result is read,
-        // so even a successful reply must be consumed in the caller's flow.
+        // so a successful reply is consumed in the caller's flow too.
         await using var harness = await Harness.StartAsync();
         var reply = new FlowRecordingReply();
         Flow.Value = "caller";
-        var pending = harness.Create(new(reply, 0), new Probe { ConvertsOnResult = true });
+        var pending = harness.Create(new(reply, 0), new Probe());
         Flow.Value = null;
         ExecutionContext.SuppressFlow();
 
@@ -326,7 +326,6 @@ public class ClusterReadyResponseTests
         public int Conversions;
         public Exception? Failure;
         public string? ObservedFlow;
-        public bool ConvertsOnResult;
     }
 
     // Stands in for a converted pending source: reading its result runs code, as a converter does.
@@ -389,8 +388,6 @@ public class ClusterReadyResponseTests
     private readonly struct ProbeSend(Probe probe) : RespireClient.IClusterReadySend<string?>
     {
         public bool TransferOwnership => false;
-
-        public bool ConvertsOnResult => probe.ConvertsOnResult;
 
         public string? Convert(in RespValue response)
         {

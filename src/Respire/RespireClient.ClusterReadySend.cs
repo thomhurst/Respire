@@ -195,7 +195,6 @@ public sealed partial class RespireClient
         private RespireConnection? _connection;
         private ExecutionContext? _context;
         private ValueTask<TResult> _response;
-        private Exception? _replyFailure;
         private ValueTask<RespValue> _recovery;
         private bool _recovering;
 
@@ -255,38 +254,6 @@ public sealed partial class RespireClient
 
         private void Complete()
         {
-            // A sender that converted on the connection runs no caller code when its reply is read, and
-            // awaiters restore their own context, so a successful reply publishes from here. Built-in
-            // sources also report a RESP error such as MOVED as a successful status and throw only when
-            // read; that failure, which can replay the command, is handled in the caller's flow. So are
-            // a recovery reply and a reply whose GetResult runs the caller's converter.
-            if (!_recovering && !_sender.ConvertsOnResult && _response.IsCompletedSuccessfully)
-            {
-                var response = _response;
-                _response = default;
-                TResult result;
-
-                try
-                {
-                    result = response.GetAwaiter().GetResult();
-                }
-                catch (Exception error)
-                {
-                    _replyFailure = error;
-                    ConsumeInCallerFlow();
-                    return;
-                }
-
-                Publish(result, null);
-            }
-            else
-            {
-                ConsumeInCallerFlow();
-            }
-        }
-
-        private void ConsumeInCallerFlow()
-        {
             if (_context is { } context)
             {
                 ExecutionContext.Run(context, static state => ((ClusterReadyResponse<TCommand, TResult, TSend>)state!).Consume(), this);
@@ -312,26 +279,14 @@ public sealed partial class RespireClient
                 }
                 else
                 {
-                    // Complete() may already have read a failed reply outside the caller's flow.
-                    var error = _replyFailure;
-                    _replyFailure = null;
+                    var response = _response;
+                    _response = default;
 
-                    if (error is null)
+                    try
                     {
-                        var response = _response;
-                        _response = default;
-
-                        try
-                        {
-                            result = response.GetAwaiter().GetResult();
-                        }
-                        catch (Exception readError)
-                        {
-                            error = readError;
-                        }
+                        result = response.GetAwaiter().GetResult();
                     }
-
-                    if (error is not null)
+                    catch (Exception error)
                     {
                         switch (ClassifyReadyClusterFailure(_cluster!, error, _slot, _cancellationToken))
                         {
@@ -463,15 +418,6 @@ public sealed partial class RespireClient
         {
             get;
         }
-
-        /// <summary>
-        /// True when reading the sent reply's result runs caller code, so a completed reply must
-        /// still be consumed in the caller's flow.
-        /// </summary>
-        bool ConvertsOnResult
-        {
-            get;
-        }
     }
 
     // Only this variant invokes caller code; built-in string/bytes senders need no converter exception wrapper.
@@ -479,9 +425,6 @@ public sealed partial class RespireClient
         TState state, ResponseConverter<TState, TResult> converter, bool transferOwnership) : IClusterReadySend<TResult>
     {
         public bool TransferOwnership => transferOwnership;
-
-        // The converted pending source runs the converter when its result is read.
-        public bool ConvertsOnResult => true;
 
         public TResult Convert(in RespValue response) => converter(state, in response);
 
