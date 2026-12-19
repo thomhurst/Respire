@@ -20,7 +20,7 @@ internal sealed partial class BatchKeyCommands
 {
     public RespirePending<byte[]?> Dump(RespireKey key)
         => sink.Add<Cmd1, byte[]?>("DUMP", new Cmd1(RespireCommands.Key.DUMP.Verb, sink.Client.Key(in key)),
-            static (_, reply) => ResponseReader.BytesOrNull(in reply));
+            BatchReplyConverters.BytesOrNull);
 
     public RespirePending<bool> Restore(RespireKey key, ReadOnlyMemory<byte> payload,
         RespireExpiry expiry = default, RespireRestoreOptions options = default)
