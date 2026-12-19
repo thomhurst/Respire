@@ -206,6 +206,8 @@
       "expected-case-count": 6,
       "expected-methods": "ReadBatch",
       "redis-server": true,
+      "allocation-tolerance": 512,
+      "allocation-tolerance-parameters": "CachedFields=0,CachedFields=2",
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/RespireClient.HashCache.cs",
@@ -503,6 +505,7 @@
       "expected-case-count": 2,
       "expected-methods": "EnqueueAndConsume",
       "redis-server": true,
+      "allocation-tolerance": 4096,
       "paths": [
         "src/Respire.Streaming/RespireJobQueue*.cs",
         "src/Respire.Streaming/RespireJob.cs",

@@ -380,6 +380,24 @@ class DetectionTests(unittest.TestCase):
                                    for allocated in (24, 48, 24))), 5.0, 128, scoped)
         self.assertIn("tolerance 0 B", findings[0]["detail"])
 
+    def test_catalog_tolerances_clear_measured_baseline_noise(self):
+        # Suspected at zero tolerance on a change that cannot reach either fixture (A / candidate / B bytes per operation).
+        noise = {"cache-query-hash": ("CachedFields=0&ReuseHashFields=False", [(3936, 4037, 3965), (3998, 4051, 4005)]),
+                 "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)])}
+        catalog = load_catalog()
+        for name, (parameters, measurements) in noise.items():
+            _, tolerance, scoped = limits(catalog, name)
+            for a, candidate, b in measurements:
+                with self.subTest(name=name, candidate=candidate):
+                    cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (a, candidate, b)]
+                    self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0)], ["allocation"])
+                    self.assertEqual(detect(phases(*cases), 5.0, tolerance, scoped), [])
+
+    def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
+        _, tolerance, scoped = limits(load_catalog(), "cache-query-hash")
+        cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 97, 96)]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
+
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
         self.assertEqual(findings[0]["detail"], "346962 B per operation against 346720 B (A) and 346706 B (B); "
