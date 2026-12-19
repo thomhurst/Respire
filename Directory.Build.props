@@ -25,6 +25,9 @@
          experimental features. This props file is not distributed to package consumers. -->
     <NoWarn>$(NoWarn);RSP0001;RSP0002;RSP0003;RSP0004;RSP0005;RSP0006</NoWarn>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true' Or '$(TF_BUILD)' == 'true'">true</ContinuousIntegrationBuild>
+    <!-- FluentAssertions otherwise writes an agent skill into .claude/skills on every build,
+         leaving an untracked directory in each checkout. -->
+    <FluentAssertionsSkill>false</FluentAssertionsSkill>
   </PropertyGroup>
 
   <PropertyGroup>
