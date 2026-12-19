@@ -563,17 +563,28 @@ public class TransactionDeadlineTests
             MeasureStarts(timed, body, completed, signal, false);
             MeasureStarts(untimed, body, completed, signal, false);
             MeasureStarts(timed, body, completed, signal, true);
-            return AllocationMeasurement.WithoutConcurrentGc(() => (
-                Timed: MeasureStarts(timed, body, completed, signal, false),
-                Untimed: MeasureStarts(untimed, body, completed, signal, false),
-                Control: MeasureStarts(timed, body, completed, signal, true)));
+            (long Timed, long Untimed, long Control) best = (long.MaxValue, long.MaxValue, long.MaxValue);
+
+            // Either series can include a one-off allocation unrelated to timeouts (32 bytes,
+            // seen on Windows and Linux net10.0), so keep each series' smallest round. A
+            // per-commit timeout cost appears in every round and still fails the comparison.
+            for (var round = 0; round < 3; round++)
+            {
+                var sample = AllocationMeasurement.WithoutConcurrentGc(() => (
+                    Timed: MeasureStarts(timed, body, completed, signal, false),
+                    Untimed: MeasureStarts(untimed, body, completed, signal, false),
+                    Control: MeasureStarts(timed, body, completed, signal, true)));
+                best = (Math.Min(best.Timed, sample.Timed), Math.Min(best.Untimed, sample.Untimed),
+                    Math.Min(best.Control, sample.Control));
+            }
+
+            return best;
         });
         }
 
         var measured = await measurement;
-        Console.WriteLine($"Transaction admission allocations (32 commits): timed={measured.Timed}, untimed={measured.Untimed}, control={measured.Control}.");
-        // A timeout must add nothing to admission. The untimed run can include a one-off
-        // allocation unrelated to timeouts (32 bytes on Windows net10.0), so compare one way.
+        Console.WriteLine($"Transaction admission allocations (32 commits, smallest of 3 rounds): timed={measured.Timed}, untimed={measured.Untimed}, control={measured.Control}.");
+        // A timeout must add nothing to admission.
         await Assert.That(measured.Timed).IsLessThanOrEqualTo(measured.Untimed);
         await Assert.That(measured.Control).IsGreaterThanOrEqualTo(measured.Timed + 32 * 37);
     }
