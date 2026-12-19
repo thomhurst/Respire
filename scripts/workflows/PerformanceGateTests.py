@@ -130,9 +130,9 @@ class CatalogTests(unittest.TestCase):
 
     def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_zero(self):
         catalog = json.loads(json.dumps(SAMPLE))
-        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset(), frozenset(), frozenset()))
         catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
-        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset()))
         self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
 
     def test_allocation_tolerance_parameters_scope_the_tolerance(self):
@@ -141,8 +141,35 @@ class CatalogTests(unittest.TestCase):
                                       "allocation-tolerance-parameters": "Scenario=CoalescedSingle,Scenario=CoalescedBurst"})
         self.assertEqual([error for error in validate(catalog) if "allocation-tolerance" in error], [])
         self.assertEqual(limits(catalog, "parser"),
-                         (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"})))
+                         (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"}), frozenset(), frozenset()))
         self.assertNotIn("allocation_tolerance_parameters", matrix(catalog, ["parser"])["include"][0])
+
+    def test_method_scopes_limit_the_threshold_and_the_tolerance(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][1].update({"regression-threshold": 20, "regression-threshold-methods": "Hit",
+                                      "allocation-tolerance": 64, "allocation-tolerance-methods": "Hit,Miss"})
+        self.assertEqual(validate(catalog), [])
+        self.assertEqual(limits(catalog, "cache"), (20.0, 64, frozenset(), frozenset({"Hit"}), frozenset({"Hit", "Miss"})))
+        entry = matrix(catalog, ["cache"])["include"][0]
+        self.assertNotIn("regression_threshold_methods", entry)
+        self.assertNotIn("allocation_tolerance_methods", entry)
+
+    def test_method_scopes_must_name_expected_methods_beside_their_setting(self):
+        for key, setting in (("regression-threshold-methods", "regression-threshold"),
+                             ("allocation-tolerance-methods", "allocation-tolerance")):
+            shape = f"cache: {key} must be comma-separated expected methods"
+            needs = f"cache: {key} needs a positive {setting}"
+            for options, expected in (({setting: 10, key: "Hit,Miss"}, []),
+                                      ({setting: 10, key: "Hit,"}, [shape]),
+                                      ({setting: 10, key: "Hit Miss"}, [shape]),
+                                      ({setting: 10, key: "Other"}, [shape]),
+                                      ({setting: 10, key: ["Hit"]}, [shape]),
+                                      ({key: "Hit"}, [needs]),
+                                      ({setting: 0, key: "Hit"}, [needs])):
+                with self.subTest(key=key, options=options):
+                    catalog = json.loads(json.dumps(SAMPLE))
+                    catalog["classes"][1].update(options)
+                    self.assertEqual([error for error in validate(catalog) if key in error], expected)
 
     def test_allocation_tolerance_parameters_must_be_assignments_beside_a_tolerance(self):
         shape = "parser: allocation-tolerance-parameters must be comma-separated Name=Value parameters"
@@ -386,17 +413,61 @@ class DetectionTests(unittest.TestCase):
                  "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)])}
         catalog = load_catalog()
         for name, (parameters, measurements) in noise.items():
-            _, tolerance, scoped = limits(catalog, name)
             for a, candidate, b in measurements:
                 with self.subTest(name=name, candidate=candidate):
                     cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (a, candidate, b)]
                     self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0)], ["allocation"])
-                    self.assertEqual(detect(phases(*cases), 5.0, tolerance, scoped), [])
+                    self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
 
     def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
-        _, tolerance, scoped = limits(load_catalog(), "cache-query-hash")
         cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 97, 96)]
-        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
+        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *limits(load_catalog(), "cache-query-hash"))],
+                         ["allocation"])
+
+    def test_threshold_methods_scope_the_class_threshold(self):
+        def kinds(method):
+            cases = [case(*interval, method=method) for interval in ((100, 98, 102), (112, 110, 114), (100, 98, 102))]
+            return [finding["kind"] for finding in detect(phases(*cases), 20.0, 0, frozenset(), frozenset({"Hit"}))]
+
+        self.assertEqual(kinds("Hit"), [])
+        self.assertEqual(kinds("Miss"), ["latency"])
+        cases = [case(*interval, method="Miss") for interval in ((100, 98, 102), (112, 110, 114), (100, 98, 102))]
+        self.assertIn("(threshold 5%)", detect(phases(*cases), 20.0, 0, frozenset(), frozenset({"Hit"}))[0]["detail"])
+
+    def test_tolerance_methods_scope_the_tolerance_beside_parameters(self):
+        def kinds(method, parameters="Size=1", scoped_parameters=frozenset()):
+            cases = [case(100, 98, 102, allocated, method=method, parameters=parameters) for allocated in (1, 64, 1)]
+            return [finding["kind"] for finding in detect(phases(*cases), 5.0, 128, scoped_parameters, frozenset(), frozenset({"Hit"}))]
+
+        self.assertEqual(kinds("Hit"), [])
+        self.assertEqual(kinds("Miss"), ["allocation"])
+        self.assertEqual(kinds("Miss", "Scenario=Coalesced", frozenset({"Scenario=Coalesced"})), [])
+
+    def test_catalog_classes_clear_measured_noise_on_unchanged_code(self):
+        # Confirmed on changes that cannot reach the fixture: latency as (mean, lower, upper) ns, allocation as bytes per operation.
+        catalog = load_catalog()
+        noise = {"cache-classification": ("ClassifyRawCatalogSet", [(3.95, 3.90, 4.00), (4.43, 4.106, 4.75), (3.96, 3.91, 4.003)],
+                                          [0, 0, 0]),
+                 "large-command-serialization": ("LargeThenSmallPipeline", [(100, 98, 102)] * 3, [174, 364, 171])}
+        for name, (method, intervals, allocated) in noise.items():
+            with self.subTest(name=name):
+                cases = [case(*interval, allocated=bytes_, method=method, parameters="")
+                         for interval, bytes_ in zip(intervals, allocated)]
+                self.assertNotEqual(detect(phases(*cases), 5.0), [])
+                self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
+
+        cases = [case(100, 98, 102, allocated, method="Set5MiB", parameters="") for allocated in (1, 2, 1)]
+        self.assertEqual(detect(phases(*cases), *limits(catalog, "large-command-serialization")), [])
+
+    def test_catalog_scopes_keep_the_default_limits_for_other_methods(self):
+        catalog = load_catalog()
+        slower = [case(*interval, method="TypedSetConcurrent50Cache", parameters="")
+                  for interval in ((100, 98, 102), (110, 108, 112), (100, 98, 102))]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*slower), *limits(catalog, "cache-classification"))],
+                         ["latency"])
+        grown = [case(100, 98, 102, allocated, method="Set10KiB", parameters="") for allocated in (96, 97, 96)]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*grown), *limits(catalog, "large-command-serialization"))],
+                         ["allocation"])
 
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
