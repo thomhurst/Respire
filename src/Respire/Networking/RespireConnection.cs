@@ -5099,12 +5099,20 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     continue;
                 }
 
-                // The timeout appears elapsed. Sample again: a reply, a read or a restart since the first
-                // sample moves the start, and the claim fails if a reply is published after this sample.
+                // The timeout appears elapsed. Check suppression before sampling again: a consumer stall writes
+                // its restart before it re-enables the watchdog, so a stall that ends before this check is
+                // visible to the sample, and one that ends after it was still suppressing the watchdog here.
+                // A reply, a read or a restart since the first sample moves the start, and the claim fails if a
+                // reply is published after the sample. A read that lands between the sample and the claim
+                // arrived after the connection was silent for the whole timeout, so the claim may still win.
+                if (Volatile.Read(ref _responseTimeoutSuppressions) != 0)
+                {
+                    continue;
+                }
+
                 now = Environment.TickCount64;
 
                 if (!_receiveProgress.TryGetPendingDeadline(out var receivedReplies, out deadlineStart)
-                    || Volatile.Read(ref _responseTimeoutSuppressions) != 0
                     || TimeSpan.FromMilliseconds(now - deadlineStart) < MaintenanceTimeout(timeout, now, out _, out _)
                     || !_receiveProgress.TryClaimTimeout(receivedReplies))
                 {
