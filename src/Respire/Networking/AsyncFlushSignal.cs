@@ -107,8 +107,10 @@ internal sealed class AsyncFlushSignal : IValueTaskSource, IThreadPoolWorkItem
         {
             // Queue this instance rather than a delegate and state: the state overload wraps
             // them in a new work item on every wake. Only one wake can be outstanding, because
-            // the waiter cannot re-arm until this one has run.
-            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: true);
+            // the waiter cannot re-arm until this one has run. Use the global queue: a busy
+            // producer's local queue holds the wake until that producer yields or another
+            // worker steals it, which can split one burst into several serial round trips.
+            ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: false);
         }
     }
 

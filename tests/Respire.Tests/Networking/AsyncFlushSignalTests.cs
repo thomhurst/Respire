@@ -277,7 +277,7 @@ public class AsyncFlushSignalTests
         await Assert.That(signal.WaitAsync().IsCompleted).IsFalse();
     }
 
-    // Check both global (non-pool producer) and local (pool producer) dispatch queues.
+    // Check wakes signaled from a dedicated thread and from a thread-pool thread.
     // The measurement runs in a child process, which isolates its pool, GC and no-GC region.
     [Test]
     [Arguments(false)]
