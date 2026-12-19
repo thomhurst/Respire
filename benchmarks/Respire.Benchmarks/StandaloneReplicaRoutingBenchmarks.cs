@@ -59,8 +59,16 @@ public class StandaloneReplicaRoutingBenchmarks
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
 
         await WaitForReplicaAsync(_replica, deadline.Token).ConfigureAwait(false);
-        await WaitForReplicaAsync(_twoReplicas, deadline.Token).ConfigureAwait(false);
         await WaitForReplicaAsync(_twoConnections, deadline.Token).ConfigureAwait(false);
+
+        // The two-replica client spreads reads across both servers, so one matching read does not show
+        // that the second replica has the payload. Wait on that replica alone.
+        var secondReplicaClient = await ConnectAsync(host, [_secondReplicaPort], connections: 1).ConfigureAwait(false);
+
+        await using (secondReplicaClient.ConfigureAwait(false))
+        {
+            await WaitForReplicaAsync(secondReplicaClient.WithReadFrom(RespireReadFrom.Replica), deadline.Token).ConfigureAwait(false);
+        }
 
         for (var i = 0; i < 50; i++)
         {
