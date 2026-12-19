@@ -503,7 +503,8 @@ class DetectionTests(unittest.TestCase):
                  "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)]),
                  "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)]),
                  "cache-publication": ("Coalesce=True", [(3751, 3767, 3742)]),
-                 "large-command-serialization": ("", [(161, 163, 160), (173, 184, 172)])}
+                 "large-command-serialization": ("", [(161, 163, 160), (173, 184, 172)]),
+                 "idle-read-watchdog-pipelines": ("WatchdogEnabled=True", [(209, 211, 209), (212, 214, 211)])}
         catalog = load_catalog()
         for name, (parameters, measurements) in noise.items():
             for a, candidate, b in measurements:
@@ -511,6 +512,11 @@ class DetectionTests(unittest.TestCase):
                     cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (a, candidate, b)]
                     self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, 0)], ["allocation"])
                     self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
+
+    def test_cache_publication_tolerance_skips_the_uncoalesced_cases(self):
+        _, tolerance, scoped = limits(load_catalog(), "cache-publication")
+        cases = [case(100, 98, 102, allocated, parameters="Coalesce=False") for allocated in (3751, 3767, 3742)]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
 
     def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
         cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 120, 96)]

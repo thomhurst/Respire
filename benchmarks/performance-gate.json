@@ -213,6 +213,7 @@
       "expected-methods": "ColdStringMiss,ColdMissAndFirstReuse,WarmStringHit",
       "zero-allocation-methods": "WarmStringHit",
       "allocation-tolerance": 64,
+      "allocation-tolerance-parameters": "Coalesce=True",
       "retained-memory": true,
       "retained-memory-stages": "before-connect,connected-idle,after-first-reuse,after-dispose",
       "paths": [
@@ -484,6 +485,7 @@
       "filter": "*IdleReadWatchdogBenchmarks*GetPipeline*",
       "expected-case-count": 4,
       "expected-methods": "GetPipeline,ConcurrentGetPipelines",
+      "allocation-tolerance": 8,
       "paths": [
         "src/Respire/Networking/RespireConnection.cs",
         "src/Respire/Networking/RespireConnection.ReceiveDeadline.cs",

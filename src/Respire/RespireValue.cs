@@ -21,6 +21,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
 {
     private const int StackallocThreshold = 256;
     private const int ScalarTextHashLimit = 16;
+    private const int TextHashChunkLength = 64;
 
     private enum Kind : byte
     {
@@ -847,50 +848,76 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
     // entries stored from string keys, so HashText must keep that exact parity.
     private static int HashText(string text)
     {
+        // The scalar narrowing wins on short keys, where buffer setup dominated. From ScalarTextHashLimit chars,
+        // Ascii.FromUtf16's vectorized narrowing is faster.
+        if (BitConverter.IsLittleEndian && text.Length < ScalarTextHashLimit)
+        {
+            return HashShortText(text);
+        }
+
+        // A key that fits one chunk is narrowed into it and hashed with a fresh HashCode, as the old buffered hash
+        // did. On x64 this is faster than streaming the same key through HashUtf8Remainder's carried HashCode.
+        if (text.Length <= TextHashChunkLength)
+        {
+            // stackalloc-audit[e51e6bd4b436c612]: init: Ascii.FromUtf16 writes `written` bytes; read: HashPayload reads
+            // only payload[..written], and only when the whole key was narrowed; failure: no read follows a throw.
+            Span<byte> payload = stackalloc byte[TextHashChunkLength];
+
+            if (Ascii.FromUtf16(text, payload, out var written) == OperationStatus.Done)
+            {
+                return HashPayload(payload[..written]);
+            }
+        }
+
+        // Longer or non-ASCII keys. A non-ASCII key of up to one chunk narrows its ASCII prefix again here; such keys
+        // are rare, and restarting keeps the parity argument to one path.
+        var hash = new HashCode();
+        HashUtf8Remainder(ref hash, text);
+        return hash.ToHashCode();
+    }
+
+    // Little-endian only: narrows each group of four chars in registers.
+    private static int HashShortText(string text)
+    {
         var hash = new HashCode();
         var index = 0;
 
-        // The scalar narrowing below wins on short keys, where the old buffer setup dominated. From
-        // ScalarTextHashLimit chars, Ascii.FromUtf16's vectorized narrowing into the chunk is faster.
-        if (BitConverter.IsLittleEndian && text.Length < ScalarTextHashLimit)
+        ref var first = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(text.AsSpan()));
+        var wholeGroups = text.Length & ~3;
+
+        // Four ASCII chars are eight bytes whose odd bytes are zero. Narrowing them gives the same int that
+        // AddBytes reads from their four UTF-8 bytes, without encoding into a buffer.
+        for (; index < wholeGroups; index += 4)
         {
-            ref var first = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(text.AsSpan()));
-            var wholeGroups = text.Length & ~3;
+            var chars = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, index * sizeof(char)));
 
-            // Four ASCII chars are eight bytes whose odd bytes are zero. Narrowing them gives the same int that
-            // AddBytes reads from their four UTF-8 bytes, without encoding into a buffer.
-            for (; index < wholeGroups; index += 4)
+            if ((chars & 0xFF80_FF80_FF80_FF80UL) != 0)
             {
-                var chars = Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref first, index * sizeof(char)));
-
-                if ((chars & 0xFF80_FF80_FF80_FF80UL) != 0)
-                {
-                    // index now starts the first group with a non-ASCII char; the UTF-8 path hashes from there.
-                    break;
-                }
-
-                hash.Add((int)((uint)chars & 0x0000_00FFU
-                    | (uint)(chars >> 8) & 0x0000_FF00U
-                    | (uint)(chars >> 16) & 0x00FF_0000U
-                    | (uint)(chars >> 24) & 0xFF00_0000U));
+                // index now starts the first group with a non-ASCII char; the UTF-8 path hashes from there.
+                break;
             }
 
-            if (index == text.Length)
+            hash.Add((int)((uint)chars & 0x0000_00FFU
+                | (uint)(chars >> 8) & 0x0000_FF00U
+                | (uint)(chars >> 16) & 0x00FF_0000U
+                | (uint)(chars >> 24) & 0xFF00_0000U));
+        }
+
+        if (index == text.Length)
+        {
+            return hash.ToHashCode();
+        }
+
+        var tail = text.AsSpan(index);
+
+        if (tail.Length < 4 && Ascii.IsValid(tail))
+        {
+            foreach (var character in tail)
             {
-                return hash.ToHashCode();
+                hash.Add((int)character);
             }
 
-            var tail = text.AsSpan(index);
-
-            if (tail.Length < 4 && Ascii.IsValid(tail))
-            {
-                foreach (var character in tail)
-                {
-                    hash.Add((int)character);
-                }
-
-                return hash.ToHashCode();
-            }
+            return hash.ToHashCode();
         }
 
         HashUtf8Remainder(ref hash, text.AsSpan(index));
@@ -899,11 +926,11 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
 
     private static void HashUtf8Remainder(ref HashCode hash, ReadOnlySpan<char> remaining)
     {
-        // stackalloc-audit[3b27631e53d4ec0e]: init: Ascii.FromUtf16 and then Utf8.FromUtf16 write `written` bytes after
+        // stackalloc-audit[e460ab5feaa889c9]: init: Ascii.FromUtf16 and then Utf8.FromUtf16 write `written` bytes after
         // the `carry` bytes copied to the front; read: AddBytes reads only chunk[..filled] (the written prefix); failure:
-        // no read follows a throw. The fixed 64 bytes leave room for at least one 4-byte scalar after a 3-byte carry, so
-        // every pass makes progress.
-        Span<byte> chunk = stackalloc byte[64];
+        // no read follows a throw. The TextHashChunkLength (64) bytes leave room for at least one 4-byte scalar after a
+        // 3-byte carry, so every pass makes progress.
+        Span<byte> chunk = stackalloc byte[TextHashChunkLength];
         var carry = 0;
 
         // Ascii.FromUtf16 narrows an ASCII run with less per-call overhead than Utf8.FromUtf16, so it handles the run up
