@@ -254,10 +254,11 @@ public sealed partial class RespireClient
 
         private void Complete()
         {
-            // A successful reply publishes without running caller code: awaiters restore their own
-            // context. Only a failure, which can replay the command or convert a recovery reply,
-            // needs the caller's flow.
-            if (!_recovering && _response.IsCompletedSuccessfully)
+            // A successful reply from a sender that converted on the connection publishes without
+            // running caller code: awaiters restore their own context. A failure, which can replay the
+            // command or convert a recovery reply, and a reply whose GetResult runs the caller's
+            // converter both need the caller's flow.
+            if (!_recovering && !_sender.ConvertsOnResult && _response.IsCompletedSuccessfully)
             {
                 Consume();
             }
@@ -425,6 +426,15 @@ public sealed partial class RespireClient
         {
             get;
         }
+
+        /// <summary>
+        /// True when reading the sent reply's result runs caller code, so a completed reply must
+        /// still be consumed in the caller's flow.
+        /// </summary>
+        bool ConvertsOnResult
+        {
+            get;
+        }
     }
 
     // Only this variant invokes caller code; built-in string/bytes senders need no converter exception wrapper.
@@ -432,6 +442,9 @@ public sealed partial class RespireClient
         TState state, ResponseConverter<TState, TResult> converter, bool transferOwnership) : IClusterReadySend<TResult>
     {
         public bool TransferOwnership => transferOwnership;
+
+        // The converted pending source runs the converter when its result is read.
+        public bool ConvertsOnResult => true;
 
         public TResult Convert(in RespValue response) => converter(state, in response);
 

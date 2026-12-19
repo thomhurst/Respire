@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading.Tasks.Sources;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
@@ -120,7 +121,7 @@ public class ClusterReadyResponseTests
     [Test]
     public async Task RecoveryConvertsInCallerFlow()
     {
-        // A successful first reply skips the caller's flow; a replayed reply's converter still runs in it.
+        // A replayed reply's converter runs in the caller's flow, wherever the failed reply completed.
         await using var harness = await Harness.StartAsync();
         var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         var probe = new Probe();
@@ -147,17 +148,58 @@ public class ClusterReadyResponseTests
     {
         await using var harness = await Harness.StartAsync();
         var reply = new TaskCompletionSource<string?>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Flow.Value = "caller";
         var pending = harness.Create(new(reply.Task), new Probe());
-        var completion = Task.Run(() =>
+        var completion = Task.Run(async () =>
         {
+            await release.Task.ConfigureAwait(false);
             Flow.Value = "completer";
             reply.SetResult("value");
         });
 
-        await Assert.That(await pending).IsEqualTo("value");
-        await Assert.That(Flow.Value).IsEqualTo("caller");
+        // The awaiter registers its continuation while the reply is still pending.
+        var resumed = ResumeAsync(pending);
+        await Assert.That(resumed.IsCompleted).IsFalse();
+        release.SetResult();
+
+        await Assert.That(await resumed.WaitAsync(harness.Timeout)).IsEqualTo("caller");
         await completion;
+    }
+
+    [Test]
+    public async Task SuccessfulReplyConvertedOnResultRunsInCallerFlow()
+    {
+        // A converted sender's pending source runs the caller's converter when its result is read,
+        // so even a successful reply must be consumed in the caller's flow.
+        await using var harness = await Harness.StartAsync();
+        var reply = new FlowRecordingReply();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply, 0), new Probe { ConvertsOnResult = true });
+        Flow.Value = null;
+        ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _ = Task.Run(() =>
+            {
+                Flow.Value = "completer";
+                reply.SetResult("value");
+            });
+        }
+        finally
+        {
+            ExecutionContext.RestoreFlow();
+        }
+
+        await Assert.That(await pending.AsTask().WaitAsync(harness.Timeout)).IsEqualTo("value");
+        await Assert.That(reply.ObservedFlow).IsEqualTo("caller");
+    }
+
+    private static async Task<string?> ResumeAsync(ValueTask<string?> pending)
+    {
+        await pending;
+        return Flow.Value;
     }
 
     [Test]
@@ -252,11 +294,36 @@ public class ClusterReadyResponseTests
         public int Conversions;
         public Exception? Failure;
         public string? ObservedFlow;
+        public bool ConvertsOnResult;
+    }
+
+    // Stands in for a converted pending source: reading its result runs code, as a converter does.
+    private sealed class FlowRecordingReply : IValueTaskSource<string?>
+    {
+        private ManualResetValueTaskSourceCore<string?> _core;
+
+        public string? ObservedFlow;
+
+        public void SetResult(string? value) => _core.SetResult(value);
+
+        public string? GetResult(short token)
+        {
+            ObservedFlow = Flow.Value;
+            return _core.GetResult(token);
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags)
+            => _core.OnCompleted(continuation, state, token, flags);
     }
 
     private readonly struct ProbeSend(Probe probe) : RespireClient.IClusterReadySend<string?>
     {
         public bool TransferOwnership => false;
+
+        public bool ConvertsOnResult => probe.ConvertsOnResult;
 
         public string? Convert(in RespValue response)
         {
