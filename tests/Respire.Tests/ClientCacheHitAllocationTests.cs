@@ -117,7 +117,7 @@ public class ClientCacheHitAllocationTests
         statistics = cache.GetStatistics();
         await Assert.That(statistics.Hits).IsEqualTo(16_001);
         await Assert.That(statistics.Misses).IsEqualTo(32_000);
-        await Assert.That(cache.RequestCounterCellCount).IsLessThanOrEqualTo(2);
+        await Assert.That(cache.InspectForTests().RequestCounterCellCount).IsLessThanOrEqualTo(2);
     }
 
     [Test]

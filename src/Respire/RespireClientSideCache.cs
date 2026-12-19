@@ -276,8 +276,6 @@ internal sealed partial class ClientSideCacheCoordinator : IRespireClientSideCac
 
     public long SizeBytes => Volatile.Read(ref _store).SizeBytes;
 
-    internal int RequestCounterCellCount => _requests.CellCount;
-
     public RespireClientSideCacheStatistics GetStatistics()
     {
         var store = Volatile.Read(ref _store);
