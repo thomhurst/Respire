@@ -406,36 +406,36 @@ internal sealed partial class RespireConnection
             {
                 ThrowIfStreamingUnavailable(rejectRetired: true);
 
-                var start = _activeBuffer.Count;
+                var start = _gated.ActiveBuffer.Count;
                 startedBatch = start == 0 && _inflight.Count == 0;
 
                 try
                 {
-                    var writer = new RespWriter(_activeBuffer, command.GetWriteSizeHint());
+                    var writer = new RespWriter(_gated.ActiveBuffer, command.GetWriteSizeHint());
                     command.Write(ref writer);
                     writer.Complete();
                 }
                 catch
                 {
-                    _activeBuffer.TruncateTo(start);
+                    _gated.ActiveBuffer.TruncateTo(start);
                     throw;
                 }
 
-                var writeStart = StampWritePosition(source, _activeBuffer.Count - start);
+                var writeStart = StampWritePosition(source, _gated.ActiveBuffer.Count - start);
                 writeObservation?.RecordQueued(this, writeStart, _producerProgress.EnqueuedBytes);
                 StampDeadline(source, deadline);
                 // Streaming admission reserved a slot and blocks competing writers; keep the
                 // checked enqueue as the single runtime guard for invariant violations.
                 if (!_inflight.TryEnqueue(source, _producerProgress.EnqueuedBytes))
                 {
-                    _activeBuffer.TruncateTo(start);
+                    _gated.ActiveBuffer.TruncateTo(start);
                     Volatile.Write(ref _producerProgress.EnqueuedBytes, writeStart);
                     throw new InvalidOperationException("No in-flight slot remained for the ASKING prelude.");
                 }
 
                 if (_responseTimeout is not null)
                 {
-                    _activeReplyCount++;
+                    _gated.ActiveReplyCount++;
                 }
             }
         }
@@ -796,26 +796,26 @@ internal sealed partial class RespireConnection
                 // Reject retirement before touching the stream source, so a retry starts clean.
                 ThrowIfStreamingUnavailable(rejectRetired: true);
 
-                if (_activeBuffer.Count > 0)
+                if (_gated.ActiveBuffer.Count > 0)
                 {
-                    write = _activeBuffer.WriteCompletion;
+                    write = _gated.ActiveBuffer.WriteCompletion;
                     schedule = true;
                 }
-                else if (Volatile.Read(ref _sending))
+                else if (Volatile.Read(ref _gated.Sending))
                 {
-                    write = _spareBuffer.WriteCompletion;
+                    write = _gated.SpareBuffer.WriteCompletion;
                     // The race this closes: the flush loop swaps the buffers under _writeGate,
-                    // writes the old active buffer (now _spareBuffer) to the socket outside the
-                    // lock, then clears _sending and completes and resets that buffer's
+                    // writes the old active buffer (now _gated.SpareBuffer) to the socket outside the
+                    // lock, then clears _gated.Sending and completes and resets that buffer's
                     // WriteCompletion, also outside the lock. If that happens between the
-                    // _sending read above and the WriteCompletion read here, this waiter belongs
+                    // _gated.Sending read above and the WriteCompletion read here, this waiter belongs
                     // to the buffer's *next* send and would park until an unrelated later flush.
-                    // _sending is cleared before the completion is reset, and the full fence keeps
-                    // the WriteCompletion read ahead of the second _sending read, so a stale
+                    // _gated.Sending is cleared before the completion is reset, and the full fence keeps
+                    // the WriteCompletion read ahead of the second _gated.Sending read, so a stale
                     // waiter is always paired with a cleared flag here and the loop re-evaluates.
                     Interlocked.MemoryBarrier();
 
-                    if (!Volatile.Read(ref _sending))
+                    if (!Volatile.Read(ref _gated.Sending))
                     {
                         continue;
                     }
@@ -898,7 +898,7 @@ internal sealed partial class RespireConnection
             // Before the header is queued a retired connection rejects the upload so the router
             // can retry it; after that the command was accepted, and retirement drains it.
             ThrowIfStreamingUnavailable(rejectRetired: includeStart);
-            var start = _activeBuffer.Count;
+            var start = _gated.ActiveBuffer.Count;
             var enqueuedStart = _producerProgress.EnqueuedBytes;
             // An earlier reply may still be pending after its frame has been sent and the flush
             // loop has parked; a header wakes inline whenever it starts an empty buffer.
@@ -915,14 +915,14 @@ internal sealed partial class RespireConnection
                 {
                     // Header serialization can touch caller-owned memory; the rollback below keeps
                     // a later command from flushing a partial RESP frame.
-                    var writer = new RespWriter(_activeBuffer, command.GetStartWriteSizeHint());
+                    var writer = new RespWriter(_gated.ActiveBuffer, command.GetStartWriteSizeHint());
                     command.WriteStart(ref writer);
                     writer.Complete();
                 }
 
                 foreach (var segment in payload)
                 {
-                    _activeBuffer.Append(segment.Span);
+                    _gated.ActiveBuffer.Append(segment.Span);
                 }
 
                 if (endSource is not null)
@@ -933,25 +933,25 @@ internal sealed partial class RespireConnection
                     // because a delayed timer callback has not set it yet; that read takes no lock.
                     if (completionDeadline?.HasElapsed() == true)
                     {
-                        _activeBuffer.TruncateTo(start);
+                        _gated.ActiveBuffer.TruncateTo(start);
                         startedBatch = false;
                         return null;
                     }
 
                     // The rollback below removes this call's appends.
                     completionCancellation.ThrowIfCancellationRequested();
-                    var writer = new RespWriter(_activeBuffer, StreamedSetCommand.GetEndWriteSizeHint());
+                    var writer = new RespWriter(_gated.ActiveBuffer, StreamedSetCommand.GetEndWriteSizeHint());
                     command.WriteEnd(ref writer);
                     writer.Complete();
                 }
             }
             catch
             {
-                _activeBuffer.TruncateTo(start);
+                _gated.ActiveBuffer.TruncateTo(start);
                 throw;
             }
 
-            var enqueuedEnd = enqueuedStart + _activeBuffer.Count - start;
+            var enqueuedEnd = enqueuedStart + _gated.ActiveBuffer.Count - start;
 
             if (endSource is not null)
             {
@@ -965,13 +965,13 @@ internal sealed partial class RespireConnection
 
                 if (!_inflight.TryEnqueue(endSource, enqueuedEnd))
                 {
-                    _activeBuffer.TruncateTo(start);
+                    _gated.ActiveBuffer.TruncateTo(start);
                     throw new InvalidOperationException("No in-flight slot remained for streamed SET response.");
                 }
                 // Count the reply only once it is published, so a failed enqueue cannot leak a count.
                 if (_responseTimeout is not null)
                 {
-                    _activeReplyCount++;
+                    _gated.ActiveReplyCount++;
                 }
             }
 
@@ -984,7 +984,7 @@ internal sealed partial class RespireConnection
                 writeObservation?.RecordQueued(this, requestWriteStart, enqueuedEnd);
             }
 
-            return _activeBuffer.WriteCompletion;
+            return _gated.ActiveBuffer.WriteCompletion;
         }
     }
 }

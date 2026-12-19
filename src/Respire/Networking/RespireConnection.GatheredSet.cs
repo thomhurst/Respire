@@ -29,26 +29,26 @@ internal sealed partial class RespireConnection
                 return false;
             }
 
-            if (!_activeBuffer.PrepareBorrowedPayload())
+            if (!_gated.ActiveBuffer.PrepareBorrowedPayload())
             {
                 return TryEnqueueDirect(in command, command.GetWriteSizeHint(), source, deadline,
                     out startedBatch, out writeTask, trackWrite, discardRepliesBefore, retainRepliesBefore,
                     discardedOperation, discardedErrorAttempts, writeObservation, gateHeld: true);
             }
 
-            var mark = _activeBuffer.Count;
+            var mark = _gated.ActiveBuffer.Count;
             startedBatch = mark == 0 && _inflight.IsEmptyForProducer();
             int offset;
             int frameLength;
 
             try
             {
-                offset = command.WriteEnvelope(_activeBuffer);
-                frameLength = checked(_activeBuffer.Count - mark + command.Payload.Count);
+                offset = command.WriteEnvelope(_gated.ActiveBuffer);
+                frameLength = checked(_gated.ActiveBuffer.Count - mark + command.Payload.Count);
             }
-            catch { _activeBuffer.TruncateTo(mark); throw; }
+            catch { _gated.ActiveBuffer.TruncateTo(mark); throw; }
 
-            if (_gatheredWriteTimeout is not null && !_activeBuffer.HasBorrowedPayloads)
+            if (_gatheredWriteTimeout is not null && !_gated.ActiveBuffer.HasBorrowedPayloads)
             {
                 // Arm when ownership is accepted, even if a preceding copied buffer is stalled.
                 // Further enqueues must not postpone a stall already being watched.
@@ -58,11 +58,11 @@ internal sealed partial class RespireConnection
                 }
             }
 
-            _activeBuffer.AddBorrowedPayload(offset, command.Payload, command.Lease);
+            _gated.ActiveBuffer.AddBorrowedPayload(offset, command.Payload, command.Lease);
 
             if (_responseTimeout is not null)
             {
-                _activeReplyCount += discardRepliesBefore + 1;
+                _gated.ActiveReplyCount += discardRepliesBefore + 1;
             }
 
             var start = StampWritePosition(source, frameLength);
@@ -85,7 +85,7 @@ internal sealed partial class RespireConnection
 
             if (trackWrite)
             {
-                writeTask = _activeBuffer.WriteCompletion;
+                writeTask = _gated.ActiveBuffer.WriteCompletion;
             }
 
             return true;
