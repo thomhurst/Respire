@@ -851,7 +851,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         var index = 0;
 
         // The scalar narrowing below wins on short keys, where the old buffer setup dominated. From
-        // ScalarTextHashLimit chars, Utf8.FromUtf16's vectorized ASCII transcoding into the chunk is faster.
+        // ScalarTextHashLimit chars, Ascii.FromUtf16's vectorized narrowing into the chunk is faster.
         if (BitConverter.IsLittleEndian && text.Length < ScalarTextHashLimit)
         {
             ref var first = ref Unsafe.As<char, byte>(ref MemoryMarshal.GetReference(text.AsSpan()));
@@ -899,11 +899,34 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
 
     private static void HashUtf8Remainder(ref HashCode hash, ReadOnlySpan<char> remaining)
     {
-        // stackalloc-audit[f8f83f811a2326d6]: init: Utf8.FromUtf16 writes `written` bytes after the `carry` bytes copied to
-        // the front; read: AddBytes reads only chunk[..filled] (the written prefix); failure: no read follows a throw.
-        // The fixed 64 bytes leave room for at least one 4-byte scalar after a 3-byte carry, so every pass makes progress.
+        // stackalloc-audit[3b27631e53d4ec0e]: init: Ascii.FromUtf16 and then Utf8.FromUtf16 write `written` bytes after
+        // the `carry` bytes copied to the front; read: AddBytes reads only chunk[..filled] (the written prefix); failure:
+        // no read follows a throw. The fixed 64 bytes leave room for at least one 4-byte scalar after a 3-byte carry, so
+        // every pass makes progress.
         Span<byte> chunk = stackalloc byte[64];
         var carry = 0;
+
+        // Ascii.FromUtf16 narrows an ASCII run with less per-call overhead than Utf8.FromUtf16, so it handles the run up
+        // to the first non-ASCII char, which is the whole key in the common case.
+        while (true)
+        {
+            var status = Ascii.FromUtf16(remaining, chunk[carry..], out var written);
+            remaining = remaining[written..];
+            var filled = carry + written;
+
+            if (status == OperationStatus.Done)
+            {
+                hash.AddBytes(chunk[..filled]);
+                return;
+            }
+
+            carry = AddWholeGroups(ref hash, chunk, filled);
+
+            if (status == OperationStatus.InvalidData)
+            {
+                break;
+            }
+        }
 
         while (true)
         {
@@ -920,12 +943,19 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
                 return;
             }
 
-            // Only whole 4-byte groups may be added before the end; carry the 0-3 trailing bytes into the next pass.
-            var whole = filled & ~3;
-            hash.AddBytes(chunk[..whole]);
-            carry = filled - whole;
-            chunk.Slice(whole, carry).CopyTo(chunk);
+            carry = AddWholeGroups(ref hash, chunk, filled);
         }
+    }
+
+    // Only whole 4-byte groups may be added before the end of the payload: adds them, moves the 0-3 trailing bytes to the
+    // front of the chunk, and returns how many were moved.
+    private static int AddWholeGroups(ref HashCode hash, Span<byte> chunk, int filled)
+    {
+        var whole = filled & ~3;
+        hash.AddBytes(chunk[..whole]);
+        var carry = filled - whole;
+        chunk.Slice(whole, carry).CopyTo(chunk);
+        return carry;
     }
 
     internal int GetWireLength()
