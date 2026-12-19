@@ -1492,65 +1492,6 @@ public class ConnectionMetricTests
         await Assert.That(measured.Item2).IsGreaterThan(0L);
     }
 
-    [NotInParallel]
-    [Test]
-    public async Task WatchdogCloseCallbackReleasesTheReceiveDeadlineGate()
-    {
-        using var configuration = new MetricConfigurationScope();
-        await using var server = new FakeRespServer(1, FakeRespServer.PongReply) { SuppressReply = _ => true };
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
-            new() { Protocol = RespireProtocol.Resp2, ResponseTimeout = TimeSpan.FromMilliseconds(100) });
-        var gate = (Lock)typeof(RespireConnection).GetField("_receiveDeadlineGate",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(connection)!;
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, current) =>
-        {
-            if (instrument.Meter.Name == "Respire" && instrument.Name == "redis.client.connection.closed")
-            {
-                current.EnableMeasurementEvents(instrument);
-            }
-        };
-        listener.SetMeasurementEventCallback<long>((_, _, _, _) =>
-        {
-            entered.TrySetResult();
-            release.Task.GetAwaiter().GetResult();
-        });
-        listener.Start();
-        var pending = connection.SendAsync(new Commands.RawCommand(FakeRespServer.PingFrame)).AsTask();
-        Task? gateCheck = null;
-
-        try
-        {
-            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            gateCheck = Task.Run(() =>
-            {
-                lock (gate)
-                {
-                }
-            });
-            await gateCheck.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        finally
-        {
-            release.TrySetResult();
-
-            if (gateCheck is not null)
-            {
-                await gateCheck.WaitAsync(TimeSpan.FromSeconds(5));
-            }
-
-            try
-            {
-                using var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
-            }
-            catch (RespireConnectionException) { }
-        }
-
-        await Assert.That(connection.IsConnected).IsFalse();
-    }
-
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static long MeasureDisabled(RespireConnection connection)
     {

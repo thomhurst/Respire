@@ -113,7 +113,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private readonly ReceiveProgress _receiveProgress = new();
     // Role holders own the coordination objects. These readonly aliases avoid extra
     // holder loads on hot paths.
-    private readonly Lock _receiveDeadlineGate;
     private readonly AsyncFlushSignal _flushSignal;
     private readonly AsyncCapacitySignal _capacitySignal;
     private readonly CompletionScheduler _completions;
@@ -148,28 +147,37 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         internal int GatheredWriteBufferCount;
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    // Reply progress for the response deadline. The receive loop writes the fields from 64 and the flush
+    // loop writes the fields from 160, at least 64 bytes apart at any object alignment, so neither loop
+    // invalidates the other's counters on the hot path. The watchdog reads them and claims a timeout
+    // with one CAS.
+    [StructLayout(LayoutKind.Explicit, Size = 256)]
     private sealed partial class ReceiveProgress
     {
         [FieldOffset(0)]
-        internal readonly Lock DeadlineGate = new();
-        [FieldOffset(8)]
         internal readonly AsyncCapacitySignal CapacitySignal = new();
-        [FieldOffset(16)]
+        [FieldOffset(8)]
         internal readonly CompletionScheduler Completions = new();
-        [FieldOffset(24)]
-        internal long SentReplyCount;
         // Received count, or TimeoutClaimed (-1) after the watchdog's terminal CAS.
-        [FieldOffset(32)]
-        internal long ReceivedReplyCount;
-        [FieldOffset(40)]
-        internal long DeadlineTimestamp;
         [FieldOffset(64)]
+        internal long ReceivedReplyCount;
+        // Environment.TickCount64 of the latest receive. Written before the replies it carries are published.
+        [FieldOffset(72)]
         internal long LastReadTimestamp = -1;
+        // Environment.TickCount64 when the receive loop resumed after a consumer stall.
+        [FieldOffset(80)]
+        internal long RestartTimestamp;
         // Replies the receive loop completed in its current drain but has not yet published
         // to ReceivedReplyCount and the capacity signal. Only the receive loop touches it.
-        [FieldOffset(72)]
+        [FieldOffset(88)]
         internal int UnpublishedReplyCount;
+        // Replies whose commands the flush loop has written. Only the flush loop writes it.
+        [FieldOffset(160)]
+        internal long SentReplyCount;
+        // Environment.TickCount64 when the connection went from idle to waiting for replies.
+        // Written before the SentReplyCount that starts the interval.
+        [FieldOffset(168)]
+        internal long PendingSinceTimestamp;
     }
 
     // Delivery before the next receive on an idle connection (see DeliverThenReceive).
@@ -401,7 +409,6 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         Socket? socket, Stream? stream, string host, int port, RespireConnectionOptions options, ILogger? logger,
         RespireEndpoint? factoryEndpoint = null)
     {
-        _receiveDeadlineGate = _receiveProgress.DeadlineGate;
         _flushSignal = _flushProgress.Signal;
         _capacitySignal = _receiveProgress.CapacitySignal;
         _completions = _receiveProgress.Completions;
@@ -5068,16 +5075,15 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     continue;
                 }
 
-                var deadlineStart = Volatile.Read(ref _receiveProgress.DeadlineTimestamp);
-
-                if (deadlineStart == 0)
+                if (!_receiveProgress.TryGetPendingDeadline(out _, out var deadlineStart))
                 {
                     await DelayWatchdogAsync(timeout, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
-                var effectiveTimeout = MaintenanceTimeout(timeout, Environment.TickCount64, out var window, out _);
-                var elapsed = Stopwatch.GetElapsedTime(deadlineStart);
+                var now = Environment.TickCount64;
+                var effectiveTimeout = MaintenanceTimeout(timeout, now, out var window, out _);
+                var elapsed = TimeSpan.FromMilliseconds(now - deadlineStart);
                 var delay = GetWatchdogDelay(effectiveTimeout, elapsed);
 
                 if (window > 0)
@@ -5093,25 +5099,21 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                     continue;
                 }
 
-                bool closed;
+                // The timeout appears elapsed. Sample again: a reply, a read or a restart since the first
+                // sample moves the start, and the claim fails if a reply is published after this sample.
+                now = Environment.TickCount64;
 
-                lock (_receiveDeadlineGate)
+                if (!_receiveProgress.TryGetPendingDeadline(out var receivedReplies, out deadlineStart)
+                    || Volatile.Read(ref _responseTimeoutSuppressions) != 0
+                    || TimeSpan.FromMilliseconds(now - deadlineStart) < MaintenanceTimeout(timeout, now, out _, out _)
+                    || !_receiveProgress.TryClaimTimeout(receivedReplies))
                 {
-                    var receivedReplies = Volatile.Read(ref _receiveProgress.ReceivedReplyCount);
-
-                    if (deadlineStart != _receiveProgress.DeadlineTimestamp
-                        || _receiveProgress.SentReplyCount <= receivedReplies
-                        || Volatile.Read(ref _responseTimeoutSuppressions) != 0
-                        || Stopwatch.GetElapsedTime(deadlineStart) < MaintenanceTimeout(timeout, Environment.TickCount64, out _, out _)
-                        || !_receiveProgress.TryClaimTimeout(receivedReplies))
-                    {
-                        continue;
-                    }
-
-                    closed = Abort(new RespireConnectionException(
-                        $"Connection to {Host}:{Port} received no data for {effectiveTimeout} while responses were pending."),
-                        publishConnectionMetrics: false);
+                    continue;
                 }
+
+                var closed = Abort(new RespireConnectionException(
+                    $"Connection to {Host}:{Port} received no data for {effectiveTimeout} while responses were pending."),
+                    publishConnectionMetrics: false);
 
                 if (closed)
                 {
@@ -5364,10 +5366,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ResetReceiveDeadline()
-    {
-        Volatile.Write(ref _receiveProgress.LastReadTimestamp, Environment.TickCount64);
-        RestartResponseDeadline();
-    }
+        => Volatile.Write(ref _receiveProgress.LastReadTimestamp, Environment.TickCount64);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void RestartResponseDeadline()
