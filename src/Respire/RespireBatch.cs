@@ -1439,6 +1439,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         public override void Fail(Exception error)
             => pending.Fail(command is GeoSearchCommand { IsPolygon: true } ? GeoCommands.PolygonError(error) : error);
 
+        public override bool TryCloseSucceeded() => pending.TryCloseSucceeded();
+
         public override bool ReportError() => pending.ReportError();
 
         public override void AllowErrorInspection() => pending.AllowErrorInspection();
