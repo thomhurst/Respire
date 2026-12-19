@@ -9,8 +9,9 @@ internal sealed partial class ClusterRouter
     // Slot identity survives owner replacement. Unkeyed work has its own queue.
     private readonly ConcurrentDictionary<int, RespireConnectionMultiplexer.ReconnectBacklog> _backlogs = new();
     private int _hasBacklogConnection;
-    // Set before the first queue is published and never cleared, so ready sends skip the
-    // dictionary probe until a backlog exists. IsEmpty would take every bucket lock.
+    // Written under _nodesGate with the first queue and never cleared, so ready sends skip the
+    // dictionary probe until a backlog exists. A reader that misses the flag would also have
+    // missed the queue. IsEmpty would take every bucket lock.
     private int _hasBacklogs;
 
     internal bool IsBacklogDraining(int? slot)
