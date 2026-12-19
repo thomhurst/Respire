@@ -63,7 +63,11 @@ public class NearestReadSelectionBenchmarks
 
         int[] expected = Route == "Cluster" ? [ClusterPort] : [StandalonePrimaryPort, StandaloneReplicaPort];
 
-        if (!ports.IsSubsetOf(expected) || ports.Count == 0)
+        // The wide band rotates across every in-band candidate, so a standalone band case that never
+        // reaches the replica would measure one candidate instead of the primary-and-replica route.
+        var requireAll = Route == "Standalone" && LatencyBand;
+
+        if (!ports.IsSubsetOf(expected) || ports.Count == 0 || (requireAll && !ports.SetEquals(expected)))
         {
             throw new InvalidOperationException($"Nearest selection returned unexpected ports: {string.Join(',', ports)}.");
         }
