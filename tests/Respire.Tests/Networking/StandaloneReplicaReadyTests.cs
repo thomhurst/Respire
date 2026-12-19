@@ -137,10 +137,12 @@ public class StandaloneReplicaReadyTests
     private static extern ref RespireEndpoint[] PublishedReplicas(ReadEndpointRouter router);
 
     [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_nextReplica")]
-    private static extern ref int ReplicaCursor(ReadEndpointRouter router);
+    private static extern ref ReadEndpointRouter.SelectionCursor ReplicaCursorField(ReadEndpointRouter router);
 
-    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyReplica")]
-    private static extern ref ReadEndpointRouter.ReadyReplica? ReadyPublication(ReadEndpointRouter router);
+    private static ref int ReplicaCursor(ReadEndpointRouter router) => ref ReplicaCursorField(router).Value;
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_readyTopology")]
+    private static extern ref ReadEndpointRouter.ReadyTopology? ReadyPublication(ReadEndpointRouter router);
 
     [UnsafeAccessor(UnsafeAccessorKind.Method, Name = "SetEndpoints")]
     private static extern void SetEndpoints(ReadEndpointRouter router, IEnumerable<RespireEndpoint> endpoints);
@@ -174,14 +176,14 @@ public class StandaloneReplicaReadyTests
         var connection = await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default);
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(connection);
         var old = Volatile.Read(ref ReadyPublication(router))!;
-        SetEndpoints(router, [old.Entry.Endpoint]);
+        SetEndpoints(router, [old.Entries[0].Endpoint]);
         await Assert.That(Volatile.Read(ref ReadyPublication(router))).IsNull();
-        await Assert.That(old.Entry.TryGetReadyConnection(old)).IsNull();
+        await Assert.That(old.Entries[0].TryGetReadyConnection(old)).IsNull();
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(connection);
         var current = Volatile.Read(ref ReadyPublication(router))!;
-        await Assert.That(current.Entry).IsSameReferenceAs(old.Entry);
-        await Assert.That(current.Entry.TryGetReadyConnection(current)).IsSameReferenceAs(connection);
-        await Assert.That(old.Entry.TryGetReadyConnection(old)).IsNull();
+        await Assert.That(current.Entries[0]).IsSameReferenceAs(old.Entries[0]);
+        await Assert.That(current.Entries[0].TryGetReadyConnection(current)).IsSameReferenceAs(connection);
+        await Assert.That(old.Entries[0].TryGetReadyConnection(old)).IsNull();
     }
 
     [Test]
@@ -195,18 +197,18 @@ public class StandaloneReplicaReadyTests
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(oldConnection);
         var old = Volatile.Read(ref ReadyPublication(router))!;
         SetEndpoints(router, []);
-        await Assert.That(old.Entry.TryGetReadyConnection(old)).IsNull();
-        SetEndpoints(router, [old.Entry.Endpoint]);
+        await Assert.That(old.Entries[0].TryGetReadyConnection(old)).IsNull();
+        SetEndpoints(router, [old.Entries[0].Endpoint]);
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
         var connection = await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default);
         await Assert.That(connection).IsNotSameReferenceAs(oldConnection);
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(connection);
-        await Assert.That(Volatile.Read(ref ReadyPublication(router))!.Entry).IsNotSameReferenceAs(old.Entry);
-        await Assert.That(old.Entry.TryGetReadyConnection(old)).IsNull();
+        await Assert.That(Volatile.Read(ref ReadyPublication(router))!.Entries[0]).IsNotSameReferenceAs(old.Entries[0]);
+        await Assert.That(old.Entries[0].TryGetReadyConnection(old)).IsNull();
     }
 
     [Test]
-    public async Task ReadyReadsKeepTheCursorWhenTopologyGrows()
+    public async Task SingleReplicaReadyReadsLeaveTheCursorWhenTopologyGrows()
     {
         await using var primary = Server();
         await using var first = Server();
@@ -221,10 +223,13 @@ public class StandaloneReplicaReadyTests
             await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(prepared);
         }
 
-        await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(unchecked(before + 4));
+        // With one replica the cursor cannot change the choice, so ready reads skip the atomic.
+        await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(before);
         Volatile.Write(ref PublishedReplicas(router), [new("127.0.0.1", first.Port), new("127.0.0.1", second.Port)]);
+        // The second replica has no entry yet, so the selector serves and creates it.
         await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
-        var expected = (uint)unchecked(before + 5) % 2 == 0 ? first.Port : second.Port;
+        await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(before);
+        var expected = (uint)unchecked(before + 1) % 2 == 0 ? first.Port : second.Port;
         await Assert.That((await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default)).Port).IsEqualTo(expected);
         await Assert.That((await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default)).Port)
             .IsEqualTo(expected == first.Port ? second.Port : first.Port);
@@ -356,9 +361,6 @@ public class StandaloneReplicaReadyTests
         await using var second = Server();
         await using var client = await RespireClient.ConnectAsync(Options(primary, first, second) with { Connections = connections });
         var router = client.Core.ReadRouter;
-        await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default);
-        await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default);
-        await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
         var ports = new int[8];
 
         for (var i = 0; i < ports.Length; i++)
@@ -368,7 +370,101 @@ public class StandaloneReplicaReadyTests
 
         await Assert.That(ports.Count(port => port == first.Port)).IsEqualTo(4);
         await Assert.That(ports.Count(port => port == second.Port)).IsEqualTo(4);
+        // Every socket of every replica is validated now; ready reads keep both rotations.
+        var ready = new RespireConnection[8];
+
+        for (var i = 0; i < ready.Length; i++)
+        {
+            ready[i] = router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)!;
+            await Assert.That(ready[i]).IsNotNull();
+
+            if (i > 0)
+            {
+                await Assert.That(ready[i].Port).IsNotEqualTo(ready[i - 1].Port);
+            }
+        }
+
+        await Assert.That(ready.Count(connection => connection.Port == first.Port)).IsEqualTo(4);
+        await Assert.That(ready.Distinct().Count()).IsEqualTo(2 * connections);
+        var publication = Volatile.Read(ref ReadyPublication(router));
+        await Assert.That(publication!.Entries.Length).IsEqualTo(2);
     }
+
+    [Test]
+    public async Task SingleReplicaReadyReadsRotateEverySocket()
+    {
+        await using var primary = Server();
+        await using var replica = Server();
+        await using var client = await RespireClient.ConnectAsync(Options(primary, replica) with { Connections = 2 });
+        var router = client.Core.ReadRouter;
+        var warmed = new HashSet<RespireConnection>();
+
+        for (var i = 0; i < 4; i++)
+        {
+            warmed.Add(await router.GetConnectionAsync(RespireReadFrom.Replica, default, observation: default));
+        }
+
+        await Assert.That(warmed.Count).IsEqualTo(2);
+        var previous = router.TryAcquireReadyConnection(RespireReadFrom.Replica, default);
+        await Assert.That(previous).IsNotNull();
+
+        for (var i = 0; i < 6; i++)
+        {
+            var next = router.TryAcquireReadyConnection(RespireReadFrom.Replica, default);
+            await Assert.That(next).IsNotNull();
+            await Assert.That(next).IsNotSameReferenceAs(previous);
+            await Assert.That(warmed).Contains(next!);
+            previous = next;
+        }
+    }
+
+    [Test]
+    [Arguments("cooldown")]
+    [Arguments("unvalidated")]
+    public async Task IneligibleReplicaReturnsItsTicketToTheSelector(string reason)
+    {
+        await using var primary = Server();
+        await using var first = Server();
+        await using var second = Server();
+        await using var client = await RespireClient.ConnectAsync(Options(primary, first, second));
+        var router = client.Core.ReadRouter;
+        var endpoints = ReadEndpointRouter.Order(client.Core.Options.ReplicaEndpoints);
+        RespireConnection? healthy = null;
+
+        for (var i = 0; i < 2; i++)
+        {
+            var selection = await router.GetReplicaFromEndpointsAsync([endpoints[i]], default, observation: default);
+
+            if (i == 0)
+            {
+                healthy = selection.Connection;
+            }
+            else if (reason == "cooldown")
+            {
+                selection.Replica!.MarkFailed();
+            }
+            else
+            {
+                // Forget this replica's validation so its socket needs ROLE again.
+                ForgetValidation(selection.Replica!, selection.Connection);
+            }
+        }
+
+        // Pin the next ticket on the ineligible replica, then on the healthy one.
+        Volatile.Write(ref ReplicaCursor(router), 0);
+        await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsNull();
+        // The miss handed back its ticket, so the selector starts at the same replica.
+        await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(0);
+        Volatile.Write(ref ReplicaCursor(router), 1);
+        await Assert.That(router.TryAcquireReadyConnection(RespireReadFrom.Replica, default)).IsSameReferenceAs(healthy);
+        await Assert.That(Volatile.Read(ref ReplicaCursor(router))).IsEqualTo(2);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_health")]
+    private static extern ref ReplicaHealth<RespireConnection> Health(ReadEndpointRouter.Entry entry);
+
+    private static void ForgetValidation(ReadEndpointRouter.Entry entry, RespireConnection connection)
+        => Health(entry).Record(connection, System.Diagnostics.Stopwatch.GetTimestamp(), isReplica: false, linkUp: false);
 
     // Process-wide telemetry listener or metric configuration; captured data is not filtered to this test.
     [NotInParallel]

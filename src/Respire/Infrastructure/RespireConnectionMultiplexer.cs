@@ -540,6 +540,37 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     internal void RestoreReadSelectionRotation(uint rotation)
         => Interlocked.CompareExchange(ref _rotation.Next, unchecked(rotation - 1), rotation);
 
+    // A ready replica read takes the socket GetConnection() would take next, but never schedules a
+    // reconnect or throws: on a miss it hands the ticket back and the normal selector runs.
+    internal RespireConnection? TryGetReadySelectionConnection(out uint? rotation)
+    {
+        rotation = null;
+
+        if (Volatile.Read(ref _lifecycleState) != ConnectedState)
+        {
+            return null;
+        }
+
+        if (_connections.Length == 1)
+        {
+            return Volatile.Read(ref _connections[0]) is { IsAcceptingCommands: true } single ? single : null;
+        }
+
+        var start = Interlocked.Increment(ref _rotation.Next);
+        var slot = _connectionMask >= 0
+            ? (int)(start & (uint)_connectionMask)
+            : (int)(start % (uint)_connections.Length);
+
+        if (Volatile.Read(ref _connections[slot]) is { IsAcceptingCommands: true } connection)
+        {
+            rotation = start;
+            return connection;
+        }
+
+        RestoreReadSelectionRotation(start);
+        return null;
+    }
+
     // Diagnostics must not schedule reconnects or initialize an unused connection slot.
     internal RespireConnection? GetExistingHealthConnection()
     {

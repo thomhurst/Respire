@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Respire.Protocol;
 
@@ -31,6 +32,9 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     // Reconnects publish new connection objects, which are validated before use; dead
     // connections drop out with their weak keys.
     private readonly ConditionalWeakTable<TConnection, StrongBox<long>> _validated = new();
+    // The most recent record, checked before the weak table so a warm read on that socket needs
+    // no table lookup. It keeps one superseded connection reachable until the next record.
+    private Validation? _latest;
     private long _failedAt;
     private volatile bool _replicationLinkDown;
 
@@ -40,7 +44,7 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     /// <summary>Classifies <paramref name="connection"/> against <paramref name="interval"/>.</summary>
     internal ReplicaValidation Check(TConnection connection, TimeSpan interval)
     {
-        if (!_validated.TryGetValue(connection, out var checkedAt))
+        if (!TryGetCheckedAt(connection, out var checkedAt))
         {
             return ReplicaValidation.Required;
         }
@@ -56,7 +60,18 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     }
 
     /// <summary>True when this connection has passed ROLE at least once.</summary>
-    internal bool WasValidated(TConnection connection) => _validated.TryGetValue(connection, out _);
+    internal bool WasValidated(TConnection connection) => TryGetCheckedAt(connection, out _);
+
+    private bool TryGetCheckedAt(TConnection connection, [NotNullWhen(true)] out StrongBox<long>? checkedAt)
+    {
+        if (Volatile.Read(ref _latest) is { } latest && ReferenceEquals(latest.Connection, connection))
+        {
+            checkedAt = latest.CheckedAt;
+            return true;
+        }
+
+        return _validated.TryGetValue(connection, out checkedAt);
+    }
 
     /// <summary>Records a ROLE reply taken at <paramref name="checkedAt"/> (a Stopwatch timestamp).</summary>
     /// <returns>False, and forgets the connection, when the node is not a replica.</returns>
@@ -72,12 +87,19 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     {
         if (!isReplica)
         {
+            if (Volatile.Read(ref _latest) is { } latest && ReferenceEquals(latest.Connection, connection))
+            {
+                Interlocked.CompareExchange(ref _latest, null, latest);
+            }
+
             _validated.Remove(connection);
             return false;
         }
 
         _replicationLinkDown = !linkUp;
-        _validated.AddOrUpdate(connection, new StrongBox<long>(checkedAt));
+        var box = new StrongBox<long>(checkedAt);
+        _validated.AddOrUpdate(connection, box);
+        Volatile.Write(ref _latest, new Validation(connection, box));
         Volatile.Write(ref _failedAt, 0);
         return true;
     }
@@ -90,6 +112,19 @@ internal sealed class ReplicaHealth<TConnection> where TConnection : class
     {
         var failedAt = Volatile.Read(ref _failedAt);
         return failedAt != 0 && Stopwatch.GetElapsedTime(failedAt) < cooldown;
+    }
+
+    private sealed class Validation(TConnection connection, StrongBox<long> checkedAt)
+    {
+        internal TConnection Connection
+        {
+            get;
+        } = connection;
+
+        internal StrongBox<long> CheckedAt
+        {
+            get;
+        } = checkedAt;
     }
 
     // ROLE on a replica: ["slave" | "replica", primary-host, primary-port, link-state, offset].
