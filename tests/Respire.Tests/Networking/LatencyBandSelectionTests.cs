@@ -79,6 +79,7 @@ public class LatencyBandSelectionTests
         initial.QueueSample(2, ValueTask.FromResult(ReadLatencyResult.Measured(10)));
         _ = initial.TryGet(out _);
         var snapshot = initial.CaptureSnapshot(RespireReadFrom.Replica, null, static value => new("host", value));
+        initial.ReleaseBand();
         var before = GC.GetAllocatedBytesForCurrentThread();
 
         for (uint start = 0; start < 1_000; start++)
@@ -97,6 +98,8 @@ public class LatencyBandSelectionTests
                 throw new InvalidOperationException("The warm band changed unexpectedly.");
             }
 
+            selection.ReleaseBand();
+
             if (allocate)
             {
                 GC.KeepAlive(new byte[37]);
@@ -104,6 +107,52 @@ public class LatencyBandSelectionTests
         }
 
         return GC.GetAllocatedBytesForCurrentThread() - before;
+    }
+
+    [Test]
+    [Arguments(3)]
+    [Arguments(12)]
+    public async Task BandKeepsCandidateOrderWhenSamplesArriveOutOfOrder(int candidateCount)
+    {
+        var selection = new NearestReadSelection<int>(1, candidateCount, TimeSpan.Zero);
+        // Completed probes arrive in reverse topology order, and one candidate repeats with a later sample.
+        for (var order = candidateCount - 1; order >= 0; order--)
+        {
+            selection.Consider(order, ReadLatencyResult.Measured(10), order: order);
+        }
+
+        selection.Consider(-1, ReadLatencyResult.Measured(10), order: 0);
+
+        await Assert.That(selection.TryGet(out var selected)).IsTrue();
+        // Start 1 picks the second band member in topology order: the repeat of order 0.
+        await Assert.That(selected).IsEqualTo(-1);
+        var snapshot = selection.CaptureSnapshot(RespireReadFrom.Replica, null, static value => new("host", value + 1));
+        int[] expected = [1, 0, .. Enumerable.Range(2, candidateCount - 1)];
+        await Assert.That(string.Join(',', snapshot.EligibleEndpoints.Select(endpoint => endpoint.Port))).IsEqualTo(string.Join(',', expected));
+    }
+
+    [Test]
+    public async Task ReleasedBandIsClearedBeforeTheNextSelectionReusesIt()
+    {
+        var large = new NearestReadSelection<string>(0, 12, TimeSpan.Zero);
+
+        while (large.TryNext(out var index))
+        {
+            large.QueueSample("old-" + index, ValueTask.FromResult(ReadLatencyResult.Measured(10)));
+        }
+
+        await Assert.That(large.TryGet(out _)).IsTrue();
+        large.ReleaseBand();
+        large.ReleaseBand();
+
+        var small = new NearestReadSelection<string>(0, 2, TimeSpan.Zero);
+        small.QueueSample("a", ValueTask.FromResult(ReadLatencyResult.Measured(10)));
+        small.QueueSample("b", ValueTask.FromResult(ReadLatencyResult.Measured(10)));
+        await Assert.That(small.TryGet(out var selected)).IsTrue();
+        await Assert.That(selected).IsEqualTo("a");
+        var snapshot = small.CaptureSnapshot(RespireReadFrom.Replica, null, static value => new(value, 1));
+        await Assert.That(string.Join(',', snapshot.EligibleEndpoints.Select(endpoint => endpoint.Host))).IsEqualTo("a,b");
+        small.ReleaseBand();
     }
 
     [Test]

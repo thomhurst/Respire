@@ -755,6 +755,23 @@
       ]
     },
     {
+      "name": "nearest-read-selection",
+      "fixture": "benchmarks/Respire.Benchmarks/NearestReadSelectionBenchmarks.cs",
+      "filter": "*NearestReadSelectionBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "Select",
+      "topology-script": "benchmarks/Respire.Benchmarks/infra/response-routing.sh",
+      "paths": [
+        "benchmarks/Respire.Benchmarks/infra/response-routing.sh",
+        "src/Respire/Internal/ReadLatencySampler.cs",
+        "src/Respire/Internal/NearestReadSelection.cs",
+        "src/Respire/Internal/ReadEndpointRouter*.cs",
+        "src/Respire/Internal/ClusterRouter.Nearest.cs",
+        "src/Respire/Internal/ClusterRouter.ReadRouting.cs",
+        "src/Respire/Internal/ReadFallbackPolicy.cs"
+      ]
+    },
+    {
       "name": "sentinel-routing",
       "fixture": "benchmarks/Respire.Benchmarks/SentinelReadyRoutingBenchmarks.cs",
       "filter": "*SentinelReadyRoutingBenchmarks*",

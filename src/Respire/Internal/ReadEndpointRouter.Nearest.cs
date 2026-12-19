@@ -62,6 +62,7 @@ internal sealed partial class ReadEndpointRouter
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 Selection selection;
+                ReadLatencySampler<RespireConnection>.Sample? sample = null;
 
                 if (index == 0)
                 {
@@ -71,8 +72,8 @@ internal sealed partial class ReadEndpointRouter
                     }
                     // The round-robin primary socket can have a pending probe while a sibling is idle. With no
                     // idle sibling, keep that socket so its probe can still answer within the budget.
-                    selection = NearestReadSelection.AvoidPendingProbe(selectedPrimary.Primary!, selectedPrimary.Connection, sampler, preferredZone)
-                        is { } idle ? selectedPrimary with { Connection = idle } : selectedPrimary;
+                    selection = NearestReadSelection.AvoidPendingProbe(selectedPrimary.Primary!, selectedPrimary.Connection, sampler, preferredZone,
+                        out sample) is { } idle ? selectedPrimary with { Connection = idle } : selectedPrimary;
                 }
                 else
                 {
@@ -126,7 +127,7 @@ internal sealed partial class ReadEndpointRouter
                     continue;
                 }
 
-                var latency = sampler.GetLatencyAsync(selection.Connection, default, probeDeadline: deadline);
+                var latency = sampler.GetLatencyAsync(selection.Connection, sample, default, probeDeadline: deadline);
 
                 if (selection.Connection.IsAcceptingCommands && selection.Replica?.IsRoleEligible(selection.Connection) != false)
                 {
@@ -207,11 +208,14 @@ internal sealed partial class ReadEndpointRouter
                         }
                     }
 
+                    best.ReleaseBand();
                     return selected;
                 }
 
                 lastError ??= new RespireConnectionException("The read topology changed during selection.");
             }
+
+            best.ReleaseBand();
 
             if (readyOnly)
             {

@@ -22,9 +22,33 @@ internal static class NearestReadSelection
     /// </summary>
     internal static RespireConnection? AvoidPendingProbe(RespireConnectionMultiplexer multiplexer, RespireConnection selected,
         ReadLatencySampler<RespireConnection>? sampler, string? preferredZone = null)
+        => AvoidPendingProbe(multiplexer, selected, sampler, preferredZone, out _);
+
+    /// <inheritdoc cref="AvoidPendingProbe(RespireConnectionMultiplexer, RespireConnection, ReadLatencySampler{RespireConnection}?, string?)"/>
+    /// <param name="multiplexer">The pool that owns <paramref name="selected"/>.</param>
+    /// <param name="selected">The connection chosen by the pool's normal rotation.</param>
+    /// <param name="sampler">The Nearest sampler, or null when latency sampling is not used.</param>
+    /// <param name="preferredZone">The availability zone whose sockets siblings come from.</param>
+    /// <param name="sample">
+    /// The sample record of the returned connection when it is <paramref name="selected"/>; pass it to
+    /// the sampler's latency read to avoid a second lookup. Null when a sibling or nothing is returned.
+    /// </param>
+    internal static RespireConnection? AvoidPendingProbe(RespireConnectionMultiplexer multiplexer, RespireConnection selected,
+        ReadLatencySampler<RespireConnection>? sampler, string? preferredZone,
+        out ReadLatencySampler<RespireConnection>.Sample? sample)
     {
-        if (sampler is null || !sampler.IsOccupied(selected))
+        sample = null;
+
+        if (sampler is null)
         {
+            return selected;
+        }
+
+        var selectedSample = sampler.GetSample(selected);
+
+        if (!selectedSample.IsOccupied)
+        {
+            sample = selectedSample;
             return selected;
         }
 
@@ -136,6 +160,10 @@ internal static class NearestReadSelection
 internal struct NearestReadSelection<T>
 {
     private const int InlineBandCapacity = 8;
+    // One band buffer per thread. A selection takes it when it starts and returns it when the caller
+    // calls ReleaseBand, so warm latency-band reads reuse it and minimum-only reads never touch it.
+    [ThreadStatic]
+    private static BandStorage? t_cachedBand;
     private T _selected;
     private long _latency;
     private bool _linked;
@@ -152,14 +180,26 @@ internal struct NearestReadSelection<T>
     private readonly uint _start;
     private int _currentIndex;
     private bool _enumerating;
-    private BandBuffer _inlineBand;
-    private List<BandSample>? _overflowBand;
+    private BandStorage? _band;
     private int _bandCount;
 
     [InlineArray(InlineBandCapacity)]
     private struct BandBuffer
     {
         private BandSample _element0;
+    }
+
+    /// <summary>Band members in candidate order: small groups stay inline, larger ones use the overflow list.</summary>
+    private sealed class BandStorage
+    {
+        internal BandBuffer Inline;
+        internal List<BandSample>? Overflow;
+
+        internal void Clear(int count)
+        {
+            ((Span<BandSample>)Inline)[..Math.Min(count, InlineBandCapacity)].Clear();
+            Overflow?.Clear();
+        }
     }
 
     internal readonly record struct PendingSample(T Candidate, ValueTask<ReadLatencyResult> Latency, bool Linked, int Order, int Priority);
@@ -208,6 +248,30 @@ internal struct NearestReadSelection<T>
         _start = start;
         _tolerance = tolerance?.Ticks;
         _candidateCount = _remaining = candidateCount;
+
+        if (_tolerance is not null)
+        {
+            _band = t_cachedBand ?? new();
+            t_cachedBand = null;
+        }
+    }
+
+    /// <summary>
+    /// Returns the band buffer to this thread's cache once the caller has finished with the band
+    /// (after <see cref="TryGet"/>, <see cref="AllBandCandidatesMatch"/> and <see cref="CaptureSnapshot"/>).
+    /// A selection that is never released only loses the reuse.
+    /// </summary>
+    internal void ReleaseBand()
+    {
+        if (_band is not { } band)
+        {
+            return;
+        }
+
+        band.Clear(_bandCount);
+        _band = null;
+        _bandCount = 0;
+        t_cachedBand = band;
     }
 
     internal bool TryNext(out int index)
@@ -237,18 +301,7 @@ internal struct NearestReadSelection<T>
 
         if (_tolerance is not null)
         {
-            var value = new BandSample(candidate, latency, linked, order, priority);
-
-            if (_bandCount < InlineBandCapacity)
-            {
-                _inlineBand[_bandCount] = value;
-            }
-            else
-            {
-                (_overflowBand ??= []).Add(value);
-            }
-
-            _bandCount++;
+            AddToBand(new BandSample(candidate, latency, linked, order, priority));
         }
 
         if (_hasValue && (priority > _priority || priority == _priority
@@ -272,38 +325,14 @@ internal struct NearestReadSelection<T>
 
         if (_bandCount > 0)
         {
-            // Candidate indices are stable even though probes start in rotated order.
-            // Rotate within the eligible set, so gaps left by slow nodes do not bias traffic.
-            // Small replica groups stay inline. Larger groups combine their overflow only here.
-            Span<BandSample> band = _inlineBand[..Math.Min(_bandCount, InlineBandCapacity)];
-
-            if (_overflowBand is not null)
-            {
-                var combined = new BandSample[_bandCount];
-                band.CopyTo(combined);
-                _overflowBand.CopyTo(combined, InlineBandCapacity);
-                band = combined;
-            }
-
-            band.Sort(static (left, right) => left.Order.CompareTo(right.Order));
-
-            for (var index = 0; index < band.Length; index++)
-            {
-                if (index < InlineBandCapacity)
-                {
-                    _inlineBand[index] = band[index];
-                }
-                else
-                {
-                    _overflowBand![index - InlineBandCapacity] = band[index];
-                }
-            }
-
+            // Candidate indices are stable even though probes start in rotated order. The band is
+            // kept in candidate order as samples arrive. Rotate within the eligible set, so gaps left
+            // by slow nodes do not bias traffic.
             var count = 0;
 
-            foreach (var sample in band)
+            for (var index = 0; index < _bandCount; index++)
             {
-                if (IsInBand(sample))
+                if (IsInBand(BandAt(index)))
                 {
                     count++;
                 }
@@ -311,8 +340,10 @@ internal struct NearestReadSelection<T>
 
             var offset = count == 0 ? 0 : (int)(_start % (uint)count);
 
-            foreach (var sample in band)
+            for (var index = 0; index < _bandCount; index++)
             {
+                var sample = BandAt(index);
+
                 if (!IsInBand(sample) || offset-- != 0)
                 {
                     continue;
@@ -324,6 +355,31 @@ internal struct NearestReadSelection<T>
         }
 
         return _hasValue;
+    }
+
+    // Insertion keeps the band sorted by candidate order. Equal orders keep arrival order.
+    private void AddToBand(BandSample value)
+    {
+        var band = _band!;
+        var position = _bandCount;
+
+        while (position > 0 && BandAt(position - 1).Order > value.Order)
+        {
+            position--;
+        }
+
+        if (_bandCount >= InlineBandCapacity)
+        {
+            (band.Overflow ??= []).Add(default);
+        }
+
+        for (var index = _bandCount; index > position; index--)
+        {
+            SetBandAt(index, BandAt(index - 1));
+        }
+
+        SetBandAt(position, value);
+        _bandCount++;
     }
 
     // Subtraction cannot overflow: usable measured ticks are nonnegative, and the minimum
@@ -349,7 +405,7 @@ internal struct NearestReadSelection<T>
         return true;
     }
 
-    /// <summary>Captures the band in topology order after <see cref="TryGet"/> has sorted it.</summary>
+    /// <summary>Captures the band in topology order.</summary>
     internal RespireReadRoutingSnapshot CaptureSnapshot(RespireReadFrom policy, int? slot,
         Func<T, RespireEndpoint> endpoint, RespireReadRoutingSnapshot? previous = null)
     {
@@ -391,6 +447,18 @@ internal struct NearestReadSelection<T>
         return new(policy, slot, Array.AsReadOnly(eligible));
     }
 
-    private BandSample BandAt(int index) => index < InlineBandCapacity
-        ? _inlineBand[index] : _overflowBand![index - InlineBandCapacity];
+    private readonly BandSample BandAt(int index) => index < InlineBandCapacity
+        ? _band!.Inline[index] : _band!.Overflow![index - InlineBandCapacity];
+
+    private readonly void SetBandAt(int index, BandSample value)
+    {
+        if (index < InlineBandCapacity)
+        {
+            _band!.Inline[index] = value;
+        }
+        else
+        {
+            _band!.Overflow![index - InlineBandCapacity] = value;
+        }
+    }
 }
