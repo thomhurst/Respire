@@ -805,19 +805,27 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                         core.Options.Database, sentinelStarted, operationError);
                 }
 
-                if (core.Sentinel is not null && _ops.Count == 0 && ConditionalExec is null && (!validateEmptyWatch || _watchConnection is null))
+                try
                 {
-                    _commit.Telemetry.Complete(_commit.TelemetryOperation, host: null, port: 6379,
-                        database: core.Options.Database, error: operationError, batchSize: 0);
+                    if (core.Sentinel is not null && _ops.Count == 0 && ConditionalExec is null && (!validateEmptyWatch || _watchConnection is null))
+                    {
+                        _commit.Telemetry.Complete(_commit.TelemetryOperation, host: null, port: 6379,
+                            database: core.Options.Database, error: operationError, batchSize: 0);
+                    }
+                    else
+                    {
+                        _commit.Telemetry.Complete(
+                            core,
+                            _commit.TelemetryOperation,
+                            error: operationError,
+                            connection: _commit.Connection,
+                            batchSize: _ops.Count == 1 ? null : _ops.Count);
+                    }
                 }
-                else
+                finally
                 {
-                    _commit.Telemetry.Complete(
-                        core,
-                        _commit.TelemetryOperation,
-                        error: operationError,
-                        connection: _commit.Connection,
-                        batchSize: _ops.Count == 1 ? null : _ops.Count);
+                    // The transaction can outlive its commit; drop the connection, activity and error it holds.
+                    _commit = default;
                 }
             }
         }

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Networking;
+using Respire.Testing;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -88,5 +89,31 @@ public class TransactionCommitShapeTests
 
         await Assert.That(stateMachines).IsEqualTo(2);
         await Assert.That(closures).IsEmpty();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CompletedCommitReleasesItsSharedState(bool fail)
+    {
+        await using var server = new RespireFakeServer();
+#pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
+#pragma warning restore RESP010
+        using var fault = fail ? server.InjectFault("EXEC", RespireFakeFault.Disconnect(afterExecution: false)) : null;
+        await using var transaction = client.CreateTransaction();
+        transaction.Increment("counter");
+
+        // A kept transaction must not keep the connection, activity or error of its finished commit.
+        if (fail)
+        {
+            await Assert.That(async () => await transaction.CommitAsync()).Throws<RespireConnectionException>();
+        }
+        else
+        {
+            await transaction.CommitAsync();
+        }
+
+        await Assert.That(transaction.InspectForTests().CommitStateCleared).IsTrue();
     }
 }
