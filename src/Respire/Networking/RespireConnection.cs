@@ -2843,7 +2843,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         // A batch member already holds the gate, so scratch would only add a copy. A TLS gathered
         // SET is an 8 KiB or larger raw value with no encoding work to move outside the gate.
-        if (gateHeld || gatheredSet || writeSizeHint > ScratchRetainLimit)
+        // A transaction block is already serialized: scratch would copy every queued command twice.
+        if (gateHeld || gatheredSet || typeof(TCommand) == typeof(TransactionCommand)
+            || writeSizeHint > ScratchRetainLimit)
         {
             return TryEnqueueDirect(
                 in command,
