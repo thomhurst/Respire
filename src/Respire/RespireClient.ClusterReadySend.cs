@@ -195,6 +195,7 @@ public sealed partial class RespireClient
         private RespireConnection? _connection;
         private ExecutionContext? _context;
         private ValueTask<TResult> _response;
+        private Exception? _replyFailure;
         private ValueTask<RespValue> _recovery;
         private bool _recovering;
 
@@ -254,15 +255,39 @@ public sealed partial class RespireClient
 
         private void Complete()
         {
-            // A successful reply from a sender that converted on the connection publishes without
-            // running caller code: awaiters restore their own context. A failure, which can replay the
-            // command or convert a recovery reply, and a reply whose GetResult runs the caller's
-            // converter both need the caller's flow.
+            // A sender that converted on the connection runs no caller code when its reply is read, and
+            // awaiters restore their own context, so a successful reply publishes from here. Built-in
+            // sources also report a RESP error such as MOVED as a successful status and throw only when
+            // read; that failure, which can replay the command, is handled in the caller's flow. So are
+            // a recovery reply and a reply whose GetResult runs the caller's converter.
             if (!_recovering && !_sender.ConvertsOnResult && _response.IsCompletedSuccessfully)
             {
-                Consume();
+                var response = _response;
+                _response = default;
+                TResult result;
+
+                try
+                {
+                    result = response.GetAwaiter().GetResult();
+                }
+                catch (Exception error)
+                {
+                    _replyFailure = error;
+                    ConsumeInCallerFlow();
+                    return;
+                }
+
+                Publish(result, null);
             }
-            else if (_context is { } context)
+            else
+            {
+                ConsumeInCallerFlow();
+            }
+        }
+
+        private void ConsumeInCallerFlow()
+        {
+            if (_context is { } context)
             {
                 ExecutionContext.Run(context, static state => ((ClusterReadyResponse<TCommand, TResult, TSend>)state!).Consume(), this);
             }
@@ -287,14 +312,26 @@ public sealed partial class RespireClient
                 }
                 else
                 {
-                    var response = _response;
-                    _response = default;
+                    // Complete() may already have read a failed reply outside the caller's flow.
+                    var error = _replyFailure;
+                    _replyFailure = null;
 
-                    try
+                    if (error is null)
                     {
-                        result = response.GetAwaiter().GetResult();
+                        var response = _response;
+                        _response = default;
+
+                        try
+                        {
+                            result = response.GetAwaiter().GetResult();
+                        }
+                        catch (Exception readError)
+                        {
+                            error = readError;
+                        }
                     }
-                    catch (Exception error)
+
+                    if (error is not null)
                     {
                         switch (ClassifyReadyClusterFailure(_cluster!, error, _slot, _cancellationToken))
                         {
