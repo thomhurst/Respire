@@ -1,4 +1,5 @@
 using System.Reflection;
+using System.Runtime.InteropServices;
 using Respire.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
@@ -9,99 +10,72 @@ namespace Respire.Tests.Networking;
 public class ReceiveDeadlineTests
 {
     [Test]
-    public async Task NonFinalReplyDoesNotWaitForTheWatchdogGate()
+    public async Task PendingRepliesKeepTheDeadlineUntilTheLastReplyArrives()
     {
         var state = new DeadlineState();
+        await Assert.That(state.TryGetPending(out _)).IsFalse();
+
+        var before = Environment.TickCount64;
         state.Send(2);
-        using var started = new ManualResetEventSlim();
-        using var finished = new ManualResetEventSlim();
-        Exception? failure = null;
-        var receiver = new Thread(() =>
-        {
-            started.Set();
 
-            try
-            {
-                state.Receive();
-            }
-            catch (Exception error) { failure = error; }
-            finally { finished.Set(); }
-        })
-        { IsBackground = true };
-        bool completed;
+        await Assert.That(state.TryGetPending(out var start)).IsTrue();
+        await Assert.That(start).IsGreaterThanOrEqualTo(before);
 
-        lock (state.Gate)
-        {
-            receiver.Start();
+        state.Receive();
+        await Assert.That(state.TryGetPending(out var afterFirst)).IsTrue();
+        await Assert.That(afterFirst).IsEqualTo(start);
 
-            if (!started.Wait(TimeSpan.FromSeconds(5)))
-            {
-                throw new TimeoutException("Receiver did not start.");
-            }
-
-            completed = finished.Wait(TimeSpan.FromSeconds(5));
-        }
-
-        if (!receiver.Join(TimeSpan.FromSeconds(5)))
-        {
-            throw new TimeoutException("Receiver did not finish.");
-        }
-
-        await Assert.That(failure).IsNull();
-        await Assert.That(completed).IsTrue();
-        await Assert.That(state.Received).IsEqualTo(1L);
-        await Assert.That(state.Timestamp).IsGreaterThan(0L);
+        state.Receive();
+        await Assert.That(state.TryGetPending(out _)).IsFalse();
     }
 
     [Test]
-    public async Task NewWriteRearmsBeforeFinalReplyCleanupAcquiresTheGate()
+    public async Task WritesWhileRepliesArePendingDoNotMoveTheStart()
     {
         var state = new DeadlineState();
         state.Send(1);
-        var oldTimestamp = state.Timestamp;
-        using var started = new ManualResetEventSlim();
-        Exception? failure = null;
-        var receiver = new Thread(() =>
-        {
-            started.Set();
+        state.PendingSince = 5;
 
-            try
-            {
-                state.Receive();
-            }
-            catch (Exception error) { failure = error; }
-        })
-        { IsBackground = true };
-        bool counted;
-        long newTimestamp;
-
-        lock (state.Gate)
-        {
-            receiver.Start();
-
-            if (!started.Wait(TimeSpan.FromSeconds(5)))
-            {
-                throw new TimeoutException("Receiver did not start.");
-            }
-
-            counted = SpinWait.SpinUntil(() => state.Received == 1, TimeSpan.FromSeconds(5));
-            state.Send(1); // Reentrant gate: final-reply cleanup is still blocked.
-            newTimestamp = state.Timestamp;
-        }
-
-        if (!receiver.Join(TimeSpan.FromSeconds(5)))
-        {
-            throw new TimeoutException("Receiver did not finish.");
-        }
-
-        await Assert.That(failure).IsNull();
-        await Assert.That(counted).IsTrue();
-        await Assert.That(newTimestamp).IsGreaterThan(oldTimestamp);
-        await Assert.That(state.Timestamp).IsEqualTo(newTimestamp);
-        await Assert.That(state.Sent).IsEqualTo(2L);
-        await Assert.That(state.Received).IsEqualTo(1L);
+        state.Send(1);
         state.Receive();
-        await Assert.That(state.Timestamp).IsEqualTo(0L);
+
+        await Assert.That(state.PendingSince).IsEqualTo(5L);
+        await Assert.That(state.TryGetPending(out var start)).IsTrue();
+        await Assert.That(start).IsEqualTo(5L);
+    }
+
+    [Test]
+    public async Task AWriteAfterAnIdleGapStartsANewInterval()
+    {
+        var state = new DeadlineState();
+        state.Send(1);
+        state.Receive();
+        state.LastRead = 1;
+        state.PendingSince = 1;
+
+        var before = Environment.TickCount64;
+        state.Send(1);
+
+        await Assert.That(state.TryGetPending(out var start)).IsTrue();
+        await Assert.That(start).IsGreaterThanOrEqualTo(before);
+    }
+
+    [Test]
+    public async Task AReadOrARestartMovesThePendingStart()
+    {
+        var state = new DeadlineState();
+        state.Send(1);
+        state.PendingSince = 10;
+        state.LastRead = 20;
+
+        await Assert.That(state.TryGetPending(out var afterRead)).IsTrue();
+        await Assert.That(afterRead).IsEqualTo(20L);
+
+        var before = Environment.TickCount64;
+        state.Restart();
+
+        await Assert.That(state.TryGetPending(out var afterRestart)).IsTrue();
+        await Assert.That(afterRestart).IsGreaterThanOrEqualTo(before);
     }
 
     [Test]
@@ -110,21 +84,16 @@ public class ReceiveDeadlineTests
         var state = new DeadlineState();
         state.Receive();
         state.Send(1);
-        await Assert.That(state.Timestamp).IsEqualTo(0L);
 
-        lock (state.Gate)
-        {
-            if (state.Claim(1))
-            {
-                throw new InvalidOperationException("An idle connection claimed a timeout.");
-            }
-        }
+        await Assert.That(state.TryGetPending(out _)).IsFalse();
+        await Assert.That(state.Claim(1)).IsFalse();
 
         state.Send(1);
-        await Assert.That(state.Timestamp).IsGreaterThan(0L);
+        await Assert.That(state.TryGetPending(out _)).IsTrue();
+
         state.Receive();
         state.Restart();
-        await Assert.That(state.Timestamp).IsEqualTo(0L);
+        await Assert.That(state.TryGetPending(out _)).IsFalse();
     }
 
     [Test]
@@ -133,32 +102,21 @@ public class ReceiveDeadlineTests
         var state = new DeadlineState();
         state.Send(2);
         state.Receive();
-        bool stale;
-        bool current;
 
-        lock (state.Gate)
-        {
-            stale = state.Claim(0);
-            current = state.Claim(1);
-        }
+        var stale = state.Claim(0);
+        var current = state.Claim(1);
 
         await Assert.That(stale).IsFalse();
         await Assert.That(current).IsTrue();
-        var timestamp = state.Timestamp;
+
         state.Receive();
         state.Send(1);
         state.Restart();
+
         await Assert.That(state.Received).IsEqualTo(-1L);
         await Assert.That(state.Sent).IsEqualTo(2L);
-        await Assert.That(state.Timestamp).IsEqualTo(timestamp);
-
-        lock (state.Gate)
-        {
-            if (state.Claim(-1))
-            {
-                throw new InvalidOperationException("A committed timeout was claimed twice.");
-            }
-        }
+        await Assert.That(state.TryGetPending(out _)).IsFalse();
+        await Assert.That(state.Claim(-1)).IsFalse();
     }
 
     [Test]
@@ -182,11 +140,7 @@ public class ReceiveDeadlineTests
             {
                 ready.Signal();
                 start.Wait();
-
-                lock (state.Gate)
-                {
-                    claimed = state.Claim(0);
-                }
+                claimed = state.Claim(0);
             })
             { IsBackground = true };
             receiver.Start();
@@ -207,12 +161,42 @@ public class ReceiveDeadlineTests
             }
 
             await Assert.That(state.Received).IsEqualTo(claimed ? -1L : 1L);
-
-            if (!claimed)
-            {
-                await Assert.That(state.Timestamp).IsEqualTo(0L);
-            }
+            await Assert.That(state.TryGetPending(out _)).IsFalse();
         }
+    }
+
+    [Test]
+    public async Task ASuppressionThatStartsAndEndsChangesTheSuppressionState()
+    {
+        long state = 0;
+        var beforeStall = state;
+
+        RespireConnection.ResponseTimeoutSuppression.Begin(ref state);
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsTrue();
+
+        RespireConnection.ResponseTimeoutSuppression.Begin(ref state);
+        RespireConnection.ResponseTimeoutSuppression.End(ref state);
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsTrue();
+
+        RespireConnection.ResponseTimeoutSuppression.End(ref state);
+
+        // The watchdog's final claim compares against the state it read before sampling, so a whole stall
+        // between that read and the claim must still be visible.
+        await Assert.That(RespireConnection.ResponseTimeoutSuppression.IsActive(state)).IsFalse();
+        await Assert.That(state).IsNotEqualTo(beforeStall);
+    }
+
+    [Test]
+    public async Task SendAndReceiveCountersCannotShareACacheLine()
+    {
+        var firstFlushField = Math.Min(DeadlineState.OffsetOf("SentReplyCount"), DeadlineState.OffsetOf("PendingSinceTimestamp"));
+        var receiveFieldsEnd = new[] { "ReceivedReplyCount", "LastReadTimestamp", "RestartTimestamp" }
+            .Max(field => DeadlineState.OffsetOf(field) + sizeof(long));
+        receiveFieldsEnd = Math.Max(receiveFieldsEnd, DeadlineState.OffsetOf("UnpublishedReplyCount") + sizeof(int));
+
+        // Fields 64 bytes apart never share a 64-byte line, wherever the GC places the object.
+        await Assert.That(firstFlushField - receiveFieldsEnd).IsGreaterThanOrEqualTo(64);
+        await Assert.That(DeadlineState.OffsetOf("ReceivedReplyCount")).IsGreaterThanOrEqualTo(64);
     }
 
     // Reflect only the private protocol helper, not an operational owner's state.
@@ -224,12 +208,9 @@ public class ReceiveDeadlineTests
         private readonly object _state = Activator.CreateInstance(StateType, nonPublic: true)!;
         private readonly FieldInfo _sent = StateType.GetField("SentReplyCount", Members)!;
         private readonly FieldInfo _received = StateType.GetField("ReceivedReplyCount", Members)!;
-        private readonly FieldInfo _timestamp = StateType.GetField("DeadlineTimestamp", Members)!;
-
-        public Lock Gate
-        {
-            get;
-        }
+        private readonly FieldInfo _pendingSince = StateType.GetField("PendingSinceTimestamp", Members)!;
+        private readonly FieldInfo _lastRead = StateType.GetField("LastReadTimestamp", Members)!;
+        private readonly MethodInfo _tryGetPending = StateType.GetMethod("TryGetPendingDeadline", Members)!;
 
         public Action<int> Send
         {
@@ -255,16 +236,34 @@ public class ReceiveDeadlineTests
 
         public long Received => (long)_received.GetValue(_state)!;
 
-        public long Timestamp => (long)_timestamp.GetValue(_state)!;
+        public long PendingSince
+        {
+            get => (long)_pendingSince.GetValue(_state)!;
+            set => _pendingSince.SetValue(_state, value);
+        }
+
+        public long LastRead
+        {
+            set => _lastRead.SetValue(_state, value);
+        }
 
         public DeadlineState()
         {
-            Gate = (Lock)StateType.GetField("DeadlineGate", Members)!.GetValue(_state)!;
             Send = StateType.GetMethod("MarkRepliesSent", Members)!.CreateDelegate<Action<int>>(_state);
             var receive = StateType.GetMethod("MarkRepliesReceived", Members)!.CreateDelegate<Action<int>>(_state);
             Receive = () => receive(1);
             Restart = StateType.GetMethod("RestartDeadline", Members)!.CreateDelegate<Action>(_state);
             Claim = StateType.GetMethod("TryClaimTimeout", Members)!.CreateDelegate<Func<long, bool>>(_state);
+        }
+
+        public static int OffsetOf(string field) => StateType.GetField(field, Members)!.GetCustomAttribute<FieldOffsetAttribute>()!.Value;
+
+        public bool TryGetPending(out long start)
+        {
+            var arguments = new object?[] { 0L, 0L };
+            var pending = (bool)_tryGetPending.Invoke(_state, arguments)!;
+            start = (long)arguments[1]!;
+            return pending;
         }
     }
 }

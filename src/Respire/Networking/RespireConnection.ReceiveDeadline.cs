@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Respire.Networking;
 
 internal sealed partial class RespireConnection
@@ -28,93 +26,103 @@ internal sealed partial class RespireConnection
 
     internal readonly record struct ReceiveSample(long CompletedReplies, bool Waiting);
 
+    /// <summary>
+    /// Tracks consumer stalls and blocking commands that suspend the response deadline. The low 32 bits count
+    /// active suppressions, and each start also advances the high 32 bits, so every start and end changes the
+    /// state. The watchdog compares the state before and after its final sample to tell whether a suppression
+    /// started or ended in between.
+    /// </summary>
+    internal static class ResponseTimeoutSuppression
+    {
+        private const long StartIncrement = (1L << 32) | 1;
+
+        internal static void Begin(ref long state) => Interlocked.Add(ref state, StartIncrement);
+
+        internal static void End(ref long state) => Interlocked.Decrement(ref state);
+
+        internal static bool IsActive(long state) => (state & uint.MaxValue) != 0;
+    }
+
+    // The response deadline runs without a lock. The flush loop is the only writer of SentReplyCount and
+    // PendingSinceTimestamp; the receive loop is the only writer of ReceivedReplyCount, LastReadTimestamp and
+    // RestartTimestamp, except for the watchdog's terminal claim CAS. Each writer stores a timestamp before the
+    // count that publishes it, and the watchdog reads the count before the timestamp, so a sample that sees
+    // replies pending never pairs them with an older interval start.
     private sealed partial class ReceiveProgress
     {
         private const long TimeoutClaimed = -1;
 
+        /// <summary>Publishes replies the receive loop completed. Called only by the receive loop.</summary>
         internal void MarkRepliesReceived(int count)
         {
-            // A timeout claims this same counter before closing. Replies racing
-            // that claim either advance first (invalidating the sample) or see
-            // the terminal sentinel. Other pending replies need no gate entry.
-            // The receive loop publishes one drain's replies together, before
-            // any await, so the watchdog never waits on unpublished replies.
-            long received;
+            var previous = Volatile.Read(ref ReceivedReplyCount);
 
-            while (true)
-            {
-                var previous = Volatile.Read(ref ReceivedReplyCount);
-
-                if (previous == TimeoutClaimed)
-                {
-                    return;
-                }
-
-                received = previous + count;
-
-                if (Interlocked.CompareExchange(ref ReceivedReplyCount, received, previous) == previous)
-                {
-                    break;
-                }
-            }
-
-            if (received < Volatile.Read(ref SentReplyCount))
+            if (previous == TimeoutClaimed)
             {
                 return;
             }
 
-            lock (DeadlineGate)
-            {
-                // A writer can start the next pending interval before this idle
-                // cleanup takes the gate; never clear that newly armed deadline.
-                if (Volatile.Read(ref ReceivedReplyCount) >= SentReplyCount)
-                {
-                    DeadlineTimestamp = 0;
-                }
-            }
+            // Only the watchdog's terminal claim can race this update. When the claim wins, the
+            // connection is closing and these replies stay excluded.
+            Interlocked.CompareExchange(ref ReceivedReplyCount, previous + count, previous);
         }
 
+        /// <summary>Records replies the flush loop has written. Called only by the flush loop.</summary>
         internal void MarkRepliesSent(int count)
         {
-            lock (DeadlineGate)
+            var received = Volatile.Read(ref ReceivedReplyCount);
+
+            if (received == TimeoutClaimed)
             {
-                var received = Volatile.Read(ref ReceivedReplyCount);
-
-                if (received == TimeoutClaimed)
-                {
-                    return;
-                }
-
-                var wasIdle = SentReplyCount <= received;
-                var sent = SentReplyCount + count;
-                Volatile.Write(ref SentReplyCount, sent);
-                // Final-reply accounting is visible before its gated cleanup.
-                // Rearm a new interval even if the prior timestamp remains set.
-                if (sent > received && (wasIdle || DeadlineTimestamp == 0))
-                {
-                    DeadlineTimestamp = Stopwatch.GetTimestamp();
-                }
+                return;
             }
+
+            var sent = SentReplyCount;
+
+            // A reply can arrive before the write that carried its command reports completion, so the
+            // received count may exceed the sent count here. Either way the connection was idle, and these
+            // replies start a new interval. A stale received count can only hide such an idle gap while the
+            // receive loop publishes its replies; that receive already stamped LastReadTimestamp.
+            if (sent <= received)
+            {
+                Volatile.Write(ref PendingSinceTimestamp, Environment.TickCount64);
+            }
+
+            Volatile.Write(ref SentReplyCount, sent + count);
         }
 
-        internal void RestartDeadline()
+        /// <summary>Restarts the deadline after the receive loop resumes from a consumer stall.</summary>
+        internal void RestartDeadline() => Volatile.Write(ref RestartTimestamp, Environment.TickCount64);
+
+        /// <summary>
+        /// Samples the deadline for the watchdog. Returns false when no reply is pending or a timeout was
+        /// claimed. Otherwise <paramref name="startTimestamp"/> is the latest of the pending interval's start,
+        /// the last receive and the last restart, in <see cref="Environment.TickCount64"/> milliseconds.
+        /// </summary>
+        internal bool TryGetPendingDeadline(out long received, out long startTimestamp)
         {
-            lock (DeadlineGate)
-            {
-                var received = Volatile.Read(ref ReceivedReplyCount);
+            var sent = Volatile.Read(ref SentReplyCount);
+            received = Volatile.Read(ref ReceivedReplyCount);
 
-                if (received != TimeoutClaimed && SentReplyCount > received)
-                {
-                    DeadlineTimestamp = Stopwatch.GetTimestamp();
-                }
+            if (received == TimeoutClaimed || sent <= received)
+            {
+                startTimestamp = 0;
+                return false;
             }
+
+            startTimestamp = Math.Max(
+                Volatile.Read(ref PendingSinceTimestamp),
+                Math.Max(Volatile.Read(ref LastReadTimestamp), Volatile.Read(ref RestartTimestamp)));
+            return true;
         }
 
-        // The watchdog holds DeadlineGate across its time/maintenance/suppression
-        // checks and this claim. A completed claim excludes subsequent replies.
+        /// <summary>
+        /// Claims the timeout for a sample from <see cref="TryGetPendingDeadline"/>. Fails when a reply was
+        /// published since that sample; a completed claim excludes every later reply.
+        /// </summary>
         internal bool TryClaimTimeout(long expectedReceived)
         {
-            if (expectedReceived == TimeoutClaimed || SentReplyCount <= expectedReceived)
+            if (expectedReceived == TimeoutClaimed || Volatile.Read(ref SentReplyCount) <= expectedReceived)
             {
                 return false;
             }

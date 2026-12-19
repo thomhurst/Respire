@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 496 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 502 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 78
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -292,7 +292,7 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 123
+# Count: Respire.Networking.RespireConnection | 124
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
@@ -425,6 +425,8 @@ Respire.Networking.RespireConnection | readonly ref struct TestInspection(Respir
 Respire.Networking.RespireConnection | readonly record struct ReceiveSample(long, bool)
 Respire.Networking.RespireConnection | readonly struct CredentialSequenceLease(SemaphoreSlim?)
 Respire.Networking.RespireConnection | method StartKeepAlive(TimeSpan) : void
+# Operational response-timeout suppression state used by consumer stalls, blocking commands and the deadline watchdog.
+Respire.Networking.RespireConnection | class ResponseTimeoutSuppression()
 # Count: Respire.Networking.RespireConnection.CommandWriteObservation | 2
 # Operational per-attempt write evidence used by command and watched transaction replay.
 Respire.Networking.RespireConnection.CommandWriteObservation | method CaptureCompletedOutcome() : CommandWriteOutcome
@@ -433,6 +435,10 @@ Respire.Networking.RespireConnection.CommandWriteObservation | method RecordQueu
 Respire.Networking.RespireConnection.CredentialSequenceLease | method Dispose() : void
 # Count: Respire.Networking.RespireConnection.IBatchCommand | 1
 Respire.Networking.RespireConnection.IBatchCommand | method StartSend(RespireConnection, CancellationToken, RespireTelemetry.ErrorObservation, bool, CommandDeadline) : ValueTask<RespValue>
+# Count: Respire.Networking.RespireConnection.ResponseTimeoutSuppression | 3
+Respire.Networking.RespireConnection.ResponseTimeoutSuppression | method Begin(ref long) : void
+Respire.Networking.RespireConnection.ResponseTimeoutSuppression | method End(ref long) : void
+Respire.Networking.RespireConnection.ResponseTimeoutSuppression | method IsActive(long) : bool
 # Count: Respire.Networking.RespireConnection.StreamPayloadReader | 7
 Respire.Networking.RespireConnection.StreamPayloadReader | method Dispose() : void
 Respire.Networking.RespireConnection.StreamPayloadReader | method IThreadPoolWorkItem.Execute() : void
