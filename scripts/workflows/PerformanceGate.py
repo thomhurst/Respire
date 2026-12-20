@@ -80,8 +80,8 @@ REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-method
 DEFAULT_THRESHOLD = 5.0
 # One byte less than the smallest .NET object on 64-bit (24 B), so one new object per operation is
 # still flagged. Amortized background work moves concurrent and large-payload cases by a few bytes
-# per operation on unchanged code, and with ~60 classes a 0 B default confirmed some of that noise
-# on almost every run that selected them all.
+# per operation on unchanged code; with a 0 B default the gate confirmed that noise on changes that
+# could not reach the measured code, and classes needed tolerances one at a time.
 DEFAULT_ALLOCATION_TOLERANCE = 23
 GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "regression-threshold-methods": "",
              "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE, "allocation-tolerance-parameters": "",
