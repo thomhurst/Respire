@@ -139,14 +139,19 @@ public class SubscriptionBufferWaitTests
     public async Task WriteRacingCancellationDeliversEveryMessageExactlyOnce(RespireSubscriptionOverflow overflow)
     {
         const int iterations = 2_000;
-        var buffer = new SubscriptionBuffer(iterations, overflow);
         var received = new List<string>(iterations);
 
         for (var i = 0; i < iterations; i++)
         {
+            // A fresh buffer per iteration keeps a message queued by an earlier lost race from completing this wait at once.
+            var buffer = new SubscriptionBuffer(4, overflow);
             using var cancellation = new CancellationTokenSource();
             var reader = buffer.GetAsyncEnumerator(cancellation.Token);
-            var pending = reader.MoveNextAsync().AsTask();
+            var move = reader.MoveNextAsync();
+
+            await Assert.That(move.IsCompleted).IsFalse();
+
+            var pending = move.AsTask();
             var text = i.ToString(CultureInfo.InvariantCulture);
             using var start = new Barrier(2);
             var cancel = Task.Run(() =>
@@ -175,13 +180,7 @@ public class SubscriptionBufferWaitTests
             }
 
             await reader.DisposeAsync();
-        }
-
-        buffer.Complete();
-
-        await foreach (var message in buffer)
-        {
-            received.Add(message.Text);
+            await DrainAsync(buffer, received);
         }
 
         var expected = Enumerable.Range(0, iterations).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList();
@@ -192,13 +191,18 @@ public class SubscriptionBufferWaitTests
     public async Task WriteRacingDisposalDeliversEveryMessageExactlyOnce()
     {
         const int iterations = 2_000;
-        var buffer = new SubscriptionBuffer(iterations, RespireSubscriptionOverflow.DropOldest);
         var received = new List<string>(iterations);
 
         for (var i = 0; i < iterations; i++)
         {
+            // A fresh buffer per iteration keeps a message queued by an earlier lost race from completing this wait at once.
+            var buffer = new SubscriptionBuffer(4, RespireSubscriptionOverflow.DropOldest);
             var reader = buffer.GetAsyncEnumerator();
-            var pending = reader.MoveNextAsync().AsTask();
+            var move = reader.MoveNextAsync();
+
+            await Assert.That(move.IsCompleted).IsFalse();
+
+            var pending = move.AsTask();
             var text = i.ToString(CultureInfo.InvariantCulture);
             using var start = new Barrier(2);
             var dispose = Task.Run(async () =>
@@ -218,17 +222,22 @@ public class SubscriptionBufferWaitTests
             {
                 received.Add(reader.Current.Text);
             }
+
+            await DrainAsync(buffer, received);
         }
 
+        var expected = Enumerable.Range(0, iterations).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList();
+        await Assert.That(received).IsEquivalentTo(expected);
+    }
+
+    private static async Task DrainAsync(SubscriptionBuffer buffer, List<string> received)
+    {
         buffer.Complete();
 
         await foreach (var message in buffer)
         {
             received.Add(message.Text);
         }
-
-        var expected = Enumerable.Range(0, iterations).Select(i => i.ToString(CultureInfo.InvariantCulture)).ToList();
-        await Assert.That(received).IsEquivalentTo(expected);
     }
 
     private static RespireMessage Message(string text)
