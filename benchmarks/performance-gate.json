@@ -916,6 +916,19 @@
         "src/Respire/Facets/RespireVectorSetModels.cs",
         "src/Respire/Protocol/RespWriter.cs"
       ]
+    },
+    {
+      "name": "value-codec-serializer",
+      "fixture": "benchmarks/Respire.Benchmarks/ValueCodecSerializerBenchmarks.cs",
+      "filter": "*ValueCodecSerializerBenchmarks*",
+      "expected-case-count": 4,
+      "expected-methods": "Serialize,Deserialize",
+      "paths": [
+        "src/Respire/Compression/RespireValueCodec.cs",
+        "src/Respire/Compression/RespireDeflateValueCodec.cs",
+        "src/Respire/Serialization/RespireValueCodecSerializer.cs",
+        "src/Respire/Serialization/PooledByteBufferWriter.cs"
+      ]
     }
   ]
 }

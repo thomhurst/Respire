@@ -9,8 +9,14 @@ namespace Respire.Serialization;
 /// still bypass serialization. Both components must support concurrent calls. Codec output is owned.</remarks>
 public sealed class RespireValueCodecSerializer : IRespireSerializer
 {
+    // One scratch writer per thread. A call detaches it while in use, so a nested call on the same
+    // thread (an inner serializer that serializes through another decorator) gets its own writer.
+    [ThreadStatic]
+    private static PooledByteBufferWriter? s_scratch;
+
     private readonly IRespireSerializer _serializer;
     private readonly IRespireValueCodec _codec;
+    private readonly RespireValueCodec? _framedCodec;
 
     /// <summary>Decorates the supplied serializer with the supplied codec without changing raw command arguments.</summary>
     public RespireValueCodecSerializer(IRespireSerializer serializer, IRespireValueCodec codec)
@@ -19,6 +25,7 @@ public sealed class RespireValueCodecSerializer : IRespireSerializer
         ArgumentNullException.ThrowIfNull(codec);
         _serializer = serializer;
         _codec = codec;
+        _framedCodec = codec as RespireValueCodec;
     }
 
     /// <inheritdoc/>
@@ -27,9 +34,17 @@ public sealed class RespireValueCodecSerializer : IRespireSerializer
     public void Serialize<T>(IBufferWriter<byte> destination, T value)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        using var buffer = new PooledByteBufferWriter();
-        _serializer.Serialize(buffer, value);
-        _codec.Encode(buffer.WrittenSpan, destination);
+        var buffer = RentScratch();
+
+        try
+        {
+            _serializer.Serialize(buffer, value);
+            _codec.Encode(buffer.WrittenSpan, destination);
+        }
+        finally
+        {
+            ReturnScratch(buffer);
+        }
     }
 
     /// <inheritdoc/>
@@ -37,9 +52,22 @@ public sealed class RespireValueCodecSerializer : IRespireSerializer
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public T? Deserialize<T>(ReadOnlySpan<byte> payload)
     {
-        using var buffer = new PooledByteBufferWriter();
-        _codec.Decode(payload, buffer);
-        return _serializer.Deserialize<T>(buffer.WrittenSpan);
+        if (_framedCodec is not null && _framedCodec.TryGetUncompressedValue(payload, out var stored))
+        {
+            return _serializer.Deserialize<T>(stored);
+        }
+
+        var buffer = RentScratch();
+
+        try
+        {
+            _codec.Decode(payload, buffer);
+            return _serializer.Deserialize<T>(buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReturnScratch(buffer);
+        }
     }
 
     /// <inheritdoc/>
@@ -49,9 +77,17 @@ public sealed class RespireValueCodecSerializer : IRespireSerializer
     {
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(type);
-        using var buffer = new PooledByteBufferWriter();
-        _serializer.Serialize(buffer, type, value);
-        _codec.Encode(buffer.WrittenSpan, destination);
+        var buffer = RentScratch();
+
+        try
+        {
+            _serializer.Serialize(buffer, type, value);
+            _codec.Encode(buffer.WrittenSpan, destination);
+        }
+        finally
+        {
+            ReturnScratch(buffer);
+        }
     }
 
     /// <inheritdoc/>
@@ -60,8 +96,36 @@ public sealed class RespireValueCodecSerializer : IRespireSerializer
     public object? Deserialize(Type type, ReadOnlySpan<byte> payload)
     {
         ArgumentNullException.ThrowIfNull(type);
-        using var buffer = new PooledByteBufferWriter();
-        _codec.Decode(payload, buffer);
-        return _serializer.Deserialize(type, buffer.WrittenSpan);
+
+        if (_framedCodec is not null && _framedCodec.TryGetUncompressedValue(payload, out var stored))
+        {
+            return _serializer.Deserialize(type, stored);
+        }
+
+        var buffer = RentScratch();
+
+        try
+        {
+            _codec.Decode(payload, buffer);
+            return _serializer.Deserialize(type, buffer.WrittenSpan);
+        }
+        finally
+        {
+            ReturnScratch(buffer);
+        }
+    }
+
+    private static PooledByteBufferWriter RentScratch()
+    {
+        var buffer = s_scratch ?? new PooledByteBufferWriter();
+        s_scratch = null;
+        return buffer;
+    }
+
+    private static void ReturnScratch(PooledByteBufferWriter buffer)
+    {
+        // Reset clears and returns the entire rental, including uncommitted writes left by a failed call.
+        buffer.Reset();
+        s_scratch ??= buffer;
     }
 }
