@@ -42,8 +42,6 @@
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StandaloneReplicaRoutingBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/StripedTryLockStackBenchmarks.cs",
-    "benchmarks/Respire.Benchmarks/StripedTryLockStackMultithreadedBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StringWriteBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ThreadPoolMonitoringBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/TransportAcceptanceBenchmarks.cs",
@@ -716,8 +714,30 @@
         "src/Respire/Networking/*PendingResponseSource.cs",
         "src/Respire/Networking/RespirePools.cs",
         "src/Respire/Networking/BoundedResponseArrayPool.cs",
+        "src/Respire/Networking/StripedTryLockStack.cs",
         "src/Respire/Internal/PooledResponseSource.cs",
         "src/Respire/Internal/PooledValueOwner.cs"
+      ]
+    },
+    {
+      "name": "striped-try-lock-stack",
+      "fixture": "benchmarks/Respire.Benchmarks/StripedTryLockStackBenchmarks.cs",
+      "filter": "*StripedTryLockStackBenchmarks.StripedTryLockStackRentReturn*",
+      "expected-case-count": 1,
+      "expected-methods": "StripedTryLockStackRentReturn",
+      "zero-allocation-methods": "StripedTryLockStackRentReturn",
+      "paths": [
+        "src/Respire/Networking/StripedTryLockStack.cs"
+      ]
+    },
+    {
+      "name": "striped-try-lock-stack-multithreaded",
+      "fixture": "benchmarks/Respire.Benchmarks/StripedTryLockStackMultithreadedBenchmarks.cs",
+      "filter": "*StripedTryLockStackMultithreadedBenchmarks.StripedTryLockStackRentReturn*",
+      "expected-case-count": 1,
+      "expected-methods": "StripedTryLockStackRentReturn",
+      "paths": [
+        "src/Respire/Networking/StripedTryLockStack.cs"
       ]
     },
     {
