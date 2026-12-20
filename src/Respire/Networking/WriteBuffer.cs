@@ -279,6 +279,11 @@ internal sealed class WriteBuffer
     public void CompleteWrite()
     {
         ReleaseBorrowedPayloads();
+
+        // Keep the unconditional exchange: its full fence orders the flush loop's earlier
+        // _sending = false store before this read. DrainBufferedWritesAsync creates the
+        // completion, fences, then re-reads _sending; a plain read here could miss that
+        // waiter while the producer still sees _sending set, leaving the waiter parked.
         Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
     }
 
