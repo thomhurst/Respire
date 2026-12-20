@@ -429,21 +429,30 @@ public class PubSubGapTests
         var second = Subscribe();
         var delivering = 1;
         var churned = 0;
+        using var churnStarted = new ManualResetEventSlim();
         var churn = Task.Run(() =>
         {
-            while (Volatile.Read(ref delivering) == 1)
+            try
             {
-                var transient = Subscribe();
-                // Unsubscribe completes the buffer before it removes the route, as disposal does.
-                transient.Buffer.Complete();
-                removeRoutes.Invoke(hub, [transient]);
-                churned++;
+                do
+                {
+                    var transient = Subscribe();
+                    // Unsubscribe completes the buffer before it removes the route, as disposal does.
+                    transient.Buffer.Complete();
+                    removeRoutes.Invoke(hub, [transient]);
+                    churned++;
+                    churnStarted.Set();
+                }
+                while (Volatile.Read(ref delivering) == 1);
             }
+            finally { churnStarted.Set(); }
         });
         var producer = Task.Run(() =>
         {
             try
             {
+                // Start delivering only once the churn task runs, so the two always overlap.
+                churnStarted.Wait();
                 Span<byte> payload = stackalloc byte[11];
 
                 for (var i = 0; i < produced; i++)
