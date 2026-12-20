@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Reflection;
+using Respire.Commands;
 using TUnit.Assertions;
 using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
@@ -107,6 +108,100 @@ public class BatchOpLifetimeTests
 
         // The late reply to the earlier batch kept its FIFO slot, so later commands still read their own replies.
         await Assert.That(await client.GetStringAsync("second")).IsEqualTo("new");
+    }
+
+    [Test]
+    [Arguments("succeeded")]
+    [Arguments("discarded")]
+    public async Task ReusedBytesOpCompletesOnlyTheLaterBatchPending(string path)
+    {
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "GET first" => "$3\r\nold\r\n"u8.ToArray(),
+                "GET second" => "$3\r\nnew\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var earlier = client.CreateBatch();
+        var stale = earlier.GetBytes("first");
+        var earlierOp = FirstOp(earlier);
+
+        if (path == "succeeded")
+        {
+            await earlier.ExecuteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        earlier.Dispose();
+        using var later = client.CreateBatch();
+        var current = later.GetBytes("second");
+        var reused = ReferenceEquals(FirstOp(later), earlierOp);
+        await later.ExecuteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(reused).IsTrue();
+        await Assert.That(current.Result).IsEquivalentTo("new"u8.ToArray(), CollectionOrdering.Matching);
+
+        if (path == "succeeded")
+        {
+            await Assert.That(stale.Result).IsEquivalentTo("old"u8.ToArray(), CollectionOrdering.Matching);
+        }
+        else
+        {
+            await Assert.That(stale.Error).IsTypeOf<RespireBatchDiscardedException>();
+        }
+    }
+
+    [Test]
+    [Arguments("succeeded")]
+    [Arguments("discarded")]
+    public async Task ReusedConvertedOpCompletesOnlyTheLaterBatchPendingWithItsOwnConverter(string path)
+    {
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "GET first" => "$3\r\nold\r\n"u8.ToArray(),
+                "GET second" => "$3\r\nnew\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var earlier = client.CreateBatch();
+        var stale = ((IPendingSink)earlier).Add<Cmd1, string>("GET", new Cmd1(Verbs.Get, "first"),
+            static (_, _) => "earlier converter");
+        var earlierOp = FirstOp(earlier);
+
+        if (path == "succeeded")
+        {
+            await earlier.ExecuteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        earlier.Dispose();
+        using var later = client.CreateBatch();
+
+        // The same closed op type with a different converter: a reused op must call the later batch's converter.
+        var current = ((IPendingSink)later).Add<Cmd1, string>("GET", new Cmd1(Verbs.Get, "second"),
+            static (_, _) => "later converter");
+        var reused = ReferenceEquals(FirstOp(later), earlierOp);
+        await later.ExecuteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(reused).IsTrue();
+        await Assert.That(current.Result).IsEqualTo("later converter");
+
+        if (path == "succeeded")
+        {
+            await Assert.That(stale.Result).IsEqualTo("earlier converter");
+        }
+        else
+        {
+            await Assert.That(stale.Error).IsTypeOf<RespireBatchDiscardedException>();
+        }
+
+        string[] expectedGets = path == "succeeded" ? ["GET first", "GET second"] : ["GET second"];
+        await Assert.That(server.ReceivedCommands.Where(static command => command.StartsWith("GET ", StringComparison.Ordinal)))
+            .IsEquivalentTo(expectedGets, CollectionOrdering.Matching);
     }
 
     [Test]
