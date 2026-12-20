@@ -23,6 +23,12 @@ namespace Respire.Networking;
 /// whose bit is set in a non-empty mask, so a consumer on a different core than its producers
 /// does not probe every empty stripe. A stale set bit is harmless: the stripe is rechecked under
 /// its lock.
+/// The mask is shared by every stripe, so it is written as rarely as possible. A push sets a
+/// stripe's bit only when the bit is clear, and emptying a stripe from its home processor leaves
+/// the bit set; only a stealer that finds the stripe empty clears it. Both happen under the
+/// stripe's lock, so a stripe that holds an item always has its bit set whenever the lock is
+/// free, and a pool that oscillates between zero and one item on one stripe does not write the
+/// mask on every rent and return.
 /// </remarks>
 internal sealed class StripedTryLockStack<T> where T : class
 {
@@ -52,6 +58,9 @@ internal sealed class StripedTryLockStack<T> where T : class
     }
 
     internal int StripeCount => _stripes.Length;
+
+    /// <summary>The non-empty stripe mask. Tests use this to check when a bit is written.</summary>
+    internal int NonEmptyMask => Volatile.Read(ref _nonEmpty.Value);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryPush(T item)
@@ -86,7 +95,9 @@ internal sealed class StripedTryLockStack<T> where T : class
                         stripe.Items[count] = item;
                         Volatile.Write(ref stripe.Count, count + 1);
 
-                        if (count == 0)
+                        // Under the stripe lock, so a stealer cannot clear the bit between this
+                        // read and the store above becoming visible to it.
+                        if (count == 0 && (Volatile.Read(ref _nonEmpty.Value) & (1 << index)) == 0)
                         {
                             Interlocked.Or(ref _nonEmpty.Value, 1 << index);
                         }
@@ -118,7 +129,7 @@ internal sealed class StripedTryLockStack<T> where T : class
     {
         contended = false;
 
-        if (TryPopStripe(start, wait, out item, ref contended))
+        if (TryPopStripe(start, wait, steal: false, out item, ref contended))
         {
             return true;
         }
@@ -131,7 +142,7 @@ internal sealed class StripedTryLockStack<T> where T : class
         {
             var index = (BitOperations.TrailingZeroCount(others) + start) & (MaxStripeCount - 1);
 
-            if (TryPopStripe(index, wait, out item, ref contended))
+            if (TryPopStripe(index, wait, steal: true, out item, ref contended))
             {
                 return true;
             }
@@ -143,12 +154,17 @@ internal sealed class StripedTryLockStack<T> where T : class
         return false;
     }
 
-    private bool TryPopStripe(int index, bool wait, [NotNullWhen(true)] out T? item, ref bool contended)
+    private bool TryPopStripe(int index, bool wait, bool steal, [NotNullWhen(true)] out T? item, ref bool contended)
     {
         ref var stripe = ref _stripes[index];
 
         if (Volatile.Read(ref stripe.Count) == 0)
         {
+            if (steal)
+            {
+                ClearEmptyStripeBit(ref stripe, index);
+            }
+
             item = null;
             return false;
         }
@@ -164,6 +180,11 @@ internal sealed class StripedTryLockStack<T> where T : class
 
         if (count == 0)
         {
+            if (steal)
+            {
+                ClearBit(index);
+            }
+
             Exit(ref stripe);
             item = null;
             return false;
@@ -174,13 +195,45 @@ internal sealed class StripedTryLockStack<T> where T : class
         stripe.Items[count] = null;
         Volatile.Write(ref stripe.Count, count);
 
-        if (count == 0)
+        // The home processor leaves the bit set when it empties its stripe, so the next push
+        // there does not write the mask again. A stealer that empties a stripe clears it now.
+        if (count == 0 && steal)
         {
-            Interlocked.And(ref _nonEmpty.Value, ~(1 << index));
+            ClearBit(index);
         }
 
         Exit(ref stripe);
         return true;
+    }
+
+    /// <summary>
+    /// Clears the bit of a stripe that a stealer found empty. The check and the clear run under
+    /// the stripe lock, so a concurrent push either completes first and keeps the stripe
+    /// non-empty, or runs afterwards and sees the bit clear. A held lock leaves the stale bit for
+    /// a later probe.
+    /// </summary>
+    private void ClearEmptyStripeBit(ref StripedTryLockStackStripe stripe, int index)
+    {
+        if ((Volatile.Read(ref _nonEmpty.Value) & (1 << index)) == 0 || !Enter(ref stripe, wait: false))
+        {
+            return;
+        }
+
+        if (stripe.Count == 0)
+        {
+            ClearBit(index);
+        }
+
+        Exit(ref stripe);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ClearBit(int index)
+    {
+        if ((Volatile.Read(ref _nonEmpty.Value) & (1 << index)) != 0)
+        {
+            Interlocked.And(ref _nonEmpty.Value, ~(1 << index));
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

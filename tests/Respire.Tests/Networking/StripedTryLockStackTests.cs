@@ -99,6 +99,119 @@ public class StripedTryLockStackTests
     }
 
     [Test]
+    public async Task HomeStripeEmptied_KeepsBitUntilAStealerFindsItEmpty()
+    {
+        var stack = new StripedTryLockStack<object>(32 * 16);
+
+        Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
+
+        await Assert.That(stack.TryPush(0, new object())).IsTrue();
+        await Assert.That(stack.NonEmptyMask & 1).IsEqualTo(1);
+
+        // Emptying the stripe from its home leaves the bit set, so the next push there
+        // does not write the shared mask.
+        await Assert.That(stack.TryPop(0, out _)).IsTrue();
+        await Assert.That(stack.NonEmptyMask & 1).IsEqualTo(1);
+
+        // A stealer that probes the empty stripe clears the stale bit.
+        await Assert.That(stack.TryPop(1, out _)).IsFalse();
+        await Assert.That(stack.NonEmptyMask & 1).IsEqualTo(0);
+
+        // The next push sets it again, so the item stays reachable from another stripe.
+        var item = new object();
+
+        await Assert.That(stack.TryPush(0, item)).IsTrue();
+        await Assert.That(stack.NonEmptyMask & 1).IsEqualTo(1);
+        await Assert.That(stack.TryPop(1, out var stolen)).IsTrue();
+        await Assert.That(stolen).IsSameReferenceAs(item);
+        await Assert.That(stack.NonEmptyMask & 1).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ItemsReturnedOnOneStripe_StayReachableFromAnotherUnderOscillation()
+    {
+        const int itemCount = 4;
+        const int iterations = 200_000;
+        const int ownerStripe = 0;
+        const int stealerStripe = 1;
+        var stack = new StripedTryLockStack<object>(32 * 16);
+
+        Skip.When(stack.StripeCount < 2, "Striping needs at least two processors.");
+
+        var items = Enumerable.Range(0, itemCount).Select(_ => new object()).ToArray();
+        var start = new Barrier(2);
+        var failedPushes = 0;
+
+        // The owner moves items between its hand and its home stripe, so that stripe keeps
+        // emptying and refilling. The stealer rents from its own empty stripe, which reaches the
+        // owner's stripe only through the mask, and returns each item on the owner's stripe.
+        var owner = Task.Factory.StartNew(
+            () =>
+            {
+                var held = new Stack<object>(items);
+                start.SignalAndWait();
+
+                for (var i = 0; i < iterations; i++)
+                {
+                    if (held.Count > 0 && (i & 1) == 0)
+                    {
+                        if (!stack.TryPush(ownerStripe, held.Pop()))
+                        {
+                            Interlocked.Increment(ref failedPushes);
+                        }
+                    }
+                    else if (stack.TryPop(ownerStripe, out var popped))
+                    {
+                        held.Push(popped);
+                    }
+                }
+
+                while (held.Count > 0)
+                {
+                    if (!stack.TryPush(ownerStripe, held.Pop()))
+                    {
+                        Interlocked.Increment(ref failedPushes);
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        var stealer = Task.Factory.StartNew(
+            () =>
+            {
+                start.SignalAndWait();
+
+                for (var i = 0; i < iterations; i++)
+                {
+                    if (stack.TryPop(stealerStripe, out var stolen) && !stack.TryPush(ownerStripe, stolen))
+                    {
+                        Interlocked.Increment(ref failedPushes);
+                    }
+                }
+            },
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+
+        await Task.WhenAll(owner, stealer);
+
+        // Every item is back in the stack. Renting from the stealer's stripe must find all of
+        // them, so no stripe that holds an item has lost its bit.
+        var remaining = new HashSet<object>(ReferenceEqualityComparer.Instance);
+
+        while (stack.TryPop(stealerStripe, out var item))
+        {
+            await Assert.That(remaining.Add(item)).IsTrue();
+        }
+
+        await Assert.That(failedPushes).IsEqualTo(0);
+        await Assert.That(remaining.Count).IsEqualTo(itemCount);
+        await Assert.That(items.All(remaining.Contains)).IsTrue();
+    }
+
+    [Test]
     public async Task ContendedHomeStripe_IsSkippedForAnotherStripe()
     {
         var stack = new StripedTryLockStack<object>(32 * 16);
