@@ -62,6 +62,8 @@
       "filter": "*AggregatePayloadBenchmarks*",
       "expected-case-count": 8,
       "expected-methods": "MGet,HGetAll,MGetLargeValues,HGetAllLargeValues,RetainedMGet,RetainedHGetAll,SparseMixed,RetainedSparseMixed",
+      "allocation-tolerance": 512,
+      "allocation-tolerance-methods": "MGetLargeValues,HGetAllLargeValues",
       "paths": [
         "src/Respire/Protocol/*.cs",
         "src/Respire/Internal/*ResponseReader.cs",

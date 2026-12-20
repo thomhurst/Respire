@@ -459,6 +459,13 @@ class DetectionTests(unittest.TestCase):
         cases = [case(100, 98, 102, allocated, method="Set5MiB", parameters="") for allocated in (1, 2, 1)]
         self.assertEqual(detect(phases(*cases), *limits(catalog, "large-command-serialization")), [])
 
+        # About 4 MiB per operation; the per-operation figure moves with the run's gen2 collection count.
+        for allocated in ([4194620, 4194712, 4194639], [4195218, 4195309, 4195208]):
+            with self.subTest(name="aggregate-payload", allocated=allocated):
+                cases = [case(100, 98, 102, bytes_, method="MGetLargeValues", parameters="Count=100") for bytes_ in allocated]
+                self.assertNotEqual(detect(phases(*cases), 5.0), [])
+                self.assertEqual(detect(phases(*cases), *limits(catalog, "aggregate-payload")), [])
+
     def test_catalog_scopes_keep_the_default_limits_for_other_methods(self):
         catalog = load_catalog()
         slower = [case(*interval, method="TypedSetConcurrent50Cache", parameters="")
@@ -467,6 +474,9 @@ class DetectionTests(unittest.TestCase):
                          ["latency"])
         grown = [case(100, 98, 102, allocated, method="Set10KiB", parameters="") for allocated in (96, 97, 96)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*grown), *limits(catalog, "large-command-serialization"))],
+                         ["allocation"])
+        grown = [case(100, 98, 102, allocated, method="MGet", parameters="Count=100") for allocated in (5624, 5625, 5624)]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*grown), *limits(catalog, "aggregate-payload"))],
                          ["allocation"])
 
     def test_allocation_finding_reports_the_limit(self):
