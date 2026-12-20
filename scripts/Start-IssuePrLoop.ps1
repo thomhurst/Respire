@@ -897,16 +897,29 @@ $runCompleted = @{}
 
 # Arming auto-merge or marking a PR ready can cancel the run a unit reported, and a later run
 # of the same workflow on the same head supersedes it, so a wait follows the newest such run.
-# A push changes the item's fingerprint, which ends the wait on its own.
+# A push changes the item's fingerprint, which ends the wait on its own. Every label event
+# starts a run of each label-triggered workflow, and runs for unrelated labels finish at once
+# as skipped, so the wait ignores skipped runs and falls back to the reported run.
 function Test-RunCompleted([string]$RunId) {
     if (-not $runCompleted.ContainsKey($RunId)) {
-        $run = gh run view $RunId --repo $repoSlug --json headSha,workflowDatabaseId 2>$null | ConvertFrom-Json
-        $newest = if ($LASTEXITCODE -eq 0 -and $run) {
-            gh run list --repo $repoSlug --commit $run.headSha --workflow $run.workflowDatabaseId --limit 1 --json status 2>$null | ConvertFrom-Json
+        $run = gh run view $RunId --repo $repoSlug --json headSha,workflowDatabaseId,status 2>$null | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0 -or -not $run) {
+            # A run that cannot be read cannot be waited on; let the item return.
+            $runCompleted[$RunId] = $true
+            return $true
         }
-        # A run that cannot be read cannot be waited on; let the item return.
-        $runCompleted[$RunId] = $LASTEXITCODE -ne 0 -or -not $newest -or @($newest)[0].status -eq 'completed'
+
+        $runs = gh run list --repo $repoSlug --commit $run.headSha --workflow $run.workflowDatabaseId --limit 20 --json status,conclusion 2>$null | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) {
+            $runCompleted[$RunId] = $true
+            return $true
+        }
+
+        $newest = @($runs | Where-Object { $_.conclusion -ne 'skipped' })[0]
+        $status = if ($newest) { $newest.status } else { $run.status }
+        $runCompleted[$RunId] = $status -eq 'completed'
     }
+
     return $runCompleted[$RunId]
 }
 
