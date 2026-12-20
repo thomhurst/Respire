@@ -1,4 +1,5 @@
 using System.Text;
+using Respire.Protocol;
 
 namespace Respire.Commands;
 
@@ -7,8 +8,19 @@ namespace Respire.Commands;
 /// verbs like SCRIPT LOAD). Command structs write "*&lt;tokens+args&gt;\r\n" then this verb then
 /// the arguments — serialization is one small header plus raw copies.
 /// </summary>
-internal readonly struct Verb
+/// <remarks>
+/// Most instances are long-lived singletons, so commands hold a reference instead of copying the
+/// metadata into each command struct. Some administrative calls build a verb per call; those never
+/// write more than once, so they never build the cached frames.
+/// </remarks>
+internal sealed class Verb
 {
+    // Frames cover the array header and verb for up to this many arguments, enough for every SET form.
+    private const int MaxFramedArguments = 6;
+
+    // WriteArrayHeader writes a one-digit count as four bytes; frames keep that layout.
+    private const int FrameHeaderLength = 4;
+
     public readonly byte[] Bulk;
     public readonly int Tokens;
     public readonly int RoutingKeyIndex;
@@ -17,6 +29,14 @@ internal readonly struct Verb
     public readonly int CursorArgumentIndex;
     public readonly bool HasOpaqueCursor;
     private readonly ClientCacheCommandMetadata.Cache? _cacheMetadata;
+
+    // Whether every framed count keeps a one-digit array header.
+    private readonly bool _framable;
+
+    // Built on the second framable write: "*<Tokens+n>\r\n" followed by Bulk, for n = 0 through
+    // MaxFramedArguments. Waiting one write keeps one-use verbs from allocating frames they never reuse.
+    private byte[]? _frames;
+    private bool _framableWriteSeen;
 
     public ClientCacheCommandMetadata CacheMetadata => _cacheMetadata?.Value ?? default;
 
@@ -79,6 +99,64 @@ internal readonly struct Verb
             destination[offset++] = (byte)'\r';
             destination[offset++] = (byte)'\n';
         }
+
+        _framable = Tokens + MaxFramedArguments <= 9;
+    }
+
+    /// <summary>
+    /// Writes "*&lt;tokens+arguments&gt;\r\n" and the verb. Small argument counts copy one
+    /// pre-encoded frame; larger counts write the header and verb separately.
+    /// </summary>
+    public void WriteHeader(ref RespWriter writer, int argumentCount)
+    {
+        var frames = _frames;
+
+        if (frames is not null && (uint)argumentCount <= MaxFramedArguments)
+        {
+            var frameLength = FrameHeaderLength + Bulk.Length;
+            writer.WriteRaw(new ReadOnlySpan<byte>(frames, argumentCount * frameLength, frameLength));
+            return;
+        }
+
+        WriteHeaderUnframed(ref writer, argumentCount);
+    }
+
+    private void WriteHeaderUnframed(ref RespWriter writer, int argumentCount)
+    {
+        if (_framable && (uint)argumentCount <= MaxFramedArguments)
+        {
+            // A racing first write only builds the frames one write early.
+            if (_framableWriteSeen)
+            {
+                CreateFrames();
+            }
+            else
+            {
+                _framableWriteSeen = true;
+            }
+        }
+
+        writer.WriteArrayHeader(Tokens + argumentCount);
+        writer.WriteRaw(Bulk);
+    }
+
+    private byte[] CreateFrames()
+    {
+        var frameLength = FrameHeaderLength + Bulk.Length;
+        var frames = GC.AllocateUninitializedArray<byte>(frameLength * (MaxFramedArguments + 1));
+
+        for (var argumentCount = 0; argumentCount <= MaxFramedArguments; argumentCount++)
+        {
+            var frame = frames.AsSpan(argumentCount * frameLength, frameLength);
+            frame[0] = (byte)'*';
+            frame[1] = (byte)('0' + Tokens + argumentCount);
+            frame[2] = (byte)'\r';
+            frame[3] = (byte)'\n';
+            Bulk.CopyTo(frame[FrameHeaderLength..]);
+        }
+
+        // Racing writers build identical frames, so whichever array is published is correct.
+        return Interlocked.CompareExchange(ref _frames, frames, null) ?? frames;
     }
 
     private static RespireCommandRetryCategory GetAuditedRetryCategory(string command)

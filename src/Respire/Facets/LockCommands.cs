@@ -590,8 +590,7 @@ internal readonly struct LockTakeCommand(RespireValue key, RespireValue token, l
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(6);
-        writer.WriteRaw(Verbs.Set.Bulk);
+        Verbs.Set.WriteHeader(ref writer, 5);
         key.WriteTo(ref writer);
         token.WriteTo(ref writer);
         writer.WriteRaw(CommandOptionFrames.NX);

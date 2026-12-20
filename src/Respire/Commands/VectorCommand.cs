@@ -48,9 +48,8 @@ internal readonly struct VectorCommand(Verb verb, RespireValue key, ReadOnlyMemo
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 1 + before.Length + after.Length +
+        verb.WriteHeader(ref writer, 1 + before.Length + after.Length +
             (encoding == RespireVectorEncoding.Fp32 ? 2 : 2 + vector.Length));
-        writer.WriteRaw(verb.Bulk);
         key.WriteTo(ref writer);
 
         foreach (ref readonly var argument in before.AsSpan())

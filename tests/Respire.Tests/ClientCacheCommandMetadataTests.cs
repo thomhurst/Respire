@@ -62,7 +62,7 @@ public class ClientCacheCommandMetadataTests
             await Assert.That(value.CacheableRead).IsFalse();
         }
 
-        await Assert.That(default(Verb).CacheMetadata.IsInitialized).IsFalse();
+        await Assert.That(((RespireCommand)"CUSTOM.COMMAND").CacheMetadata.IsInitialized).IsFalse();
     }
 
     [Test]

@@ -206,9 +206,7 @@ internal readonly struct StreamedSetCommand : IReplayableStreamingRespCommand, I
         // Validate before writing so an argument count can never promise a token WriteEnd omits.
         SetCommand.ValidateWhen(_when);
         SetCommand.ValidateExpiry(_expiry);
-        var argumentCount = 3 + _expiry.TokenCount + (_when == RespireSetWhen.Always ? 0 : 1);
-        writer.WriteArrayHeader(argumentCount);
-        writer.WriteRaw(Verbs.Set.Bulk);
+        Verbs.Set.WriteHeader(ref writer, 2 + _expiry.TokenCount + (_when == RespireSetWhen.Always ? 0 : 1));
         _key.WriteTo(ref writer);
         writer.WriteBulkStringHeader(_length);
     }

@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using Respire.Commands;
 
 namespace Respire;
@@ -17,7 +19,8 @@ public readonly struct RespireCommand
     private const int ExplicitRetryCategoryFlag = 1 << 14;
     private const int RetryCategoryShift = 16;
     private const int RetryCategoryMask = 0xFF << RetryCategoryShift;
-    private readonly Verb _verb;
+    // Null for caller-supplied and uninitialized descriptors.
+    private readonly Verb? _verb;
     private readonly int _sourceAndMutationMetadata;
 
     internal RespireCommand(string name, RespireCommandSource sources,
@@ -38,7 +41,7 @@ public readonly struct RespireCommand
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         Name = name;
         _sourceAndMutationMetadata = 0;
-        _verb = default;
+        _verb = null;
         Behavior = default;
     }
 
@@ -67,7 +70,7 @@ public readonly struct RespireCommand
     /// </summary>
     public RespireCommandRetryCategory RetryCategory => HasExplicitRetryCategory
         ? (RespireCommandRetryCategory)((_sourceAndMutationMetadata & RetryCategoryMask) >> RetryCategoryShift)
-        : _verb.RetryCategory;
+        : _verb?.RetryCategory ?? RespireCommandRetryCategory.Never;
 
     /// <summary>
     /// Returns this descriptor with a caller-declared retry category, replacing any audited category.
@@ -121,20 +124,29 @@ public readonly struct RespireCommand
     public RespireCacheMutation CacheMutation
         => (RespireCacheMutation)((_sourceAndMutationMetadata & CacheMutationMask) >> CacheMutationShift);
 
-    internal Verb Verb => _verb;
+    /// <summary>The catalog verb. Caller-supplied descriptors have none; check <see cref="IsCallerSupplied"/> first.</summary>
+    internal Verb Verb => _verb ?? ThrowNoVerb();
 
-    internal ReadCommandKind ReadKind => _verb.ReadKind;
+    internal ClientCacheCommandMetadata CacheMetadata => _verb?.CacheMetadata ?? default;
 
-    internal int CursorArgumentIndex => _verb.Bulk is null ? -1 : _verb.CursorArgumentIndex;
+    internal ReadCommandKind ReadKind => _verb?.ReadKind ?? ReadCommandKind.None;
 
-    internal bool HasOpaqueCursor => _verb.HasOpaqueCursor;
+    internal int CursorArgumentIndex => _verb?.CursorArgumentIndex ?? -1;
+
+    internal bool HasOpaqueCursor => _verb?.HasOpaqueCursor ?? false;
 
     internal RespireCommandBehavior Behavior
     {
         get;
     }
 
-    internal bool IsCallerSupplied => _verb.Bulk is null;
+    internal bool IsCallerSupplied => _verb is null;
+
+    // Kept out of line so the Verb getter stays small enough to inline on command paths.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    [DoesNotReturn]
+    private static Verb ThrowNoVerb()
+        => throw new InvalidOperationException("A caller-supplied command descriptor has no catalog verb.");
 
     internal bool HasExplicitCacheMutation => (_sourceAndMutationMetadata & ExplicitCacheMutationFlag) != 0;
 
