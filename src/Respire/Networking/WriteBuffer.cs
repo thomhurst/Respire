@@ -298,12 +298,11 @@ internal sealed class WriteBuffer
     {
         ReleaseBorrowedPayloads();
 
-        // Almost no write has a waiter, so a plain read skips the interlocked exchange.
-        // The exchange still runs when one exists, so only one caller completes it.
-        if (Volatile.Read(ref _writeCompletion) is not null)
-        {
-            Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
-        }
+        // Keep the unconditional exchange: its full fence orders the flush loop's earlier
+        // _sending = false store before this read. DrainBufferedWritesAsync creates the
+        // completion, fences, then re-reads _sending; a plain read here could miss that
+        // waiter while the producer still sees _sending set, leaving the waiter parked.
+        Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
     }
 
     /// <summary>
