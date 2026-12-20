@@ -596,7 +596,10 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     /// Returns a stable healthy connection for an affinity value, probing replacements in a
     /// deterministic order when its preferred connection is unavailable.
     /// </summary>
-    internal RespireConnection GetConnection(int affinity) => GetConnection(unchecked((uint)affinity));
+    internal RespireConnection GetConnection(int affinity)
+        => _connections.Length == 1
+            ? GetSingleConnection()
+            : GetConnection(unchecked((uint)affinity));
 
     /// <summary>Prefers a matching physical connection while retaining round-robin or slot-affinity order.</summary>
     internal RespireConnection GetConnectionForZone(string zone, int? affinity = null)

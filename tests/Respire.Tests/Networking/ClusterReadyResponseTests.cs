@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading.Tasks.Sources;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Networking;
@@ -17,6 +18,7 @@ namespace Respire.Tests.Networking;
 public class ClusterReadyResponseTests
 {
     private static readonly int Slot = ClusterHash.GetSlot("ready");
+    private static readonly AsyncLocal<string?> Flow = new();
 
     [Test]
     [Arguments(false)]
@@ -117,6 +119,122 @@ public class ClusterReadyResponseTests
     }
 
     [Test]
+    public async Task RecoveryConvertsInCallerFlow()
+    {
+        // A replayed reply's converter runs in the caller's flow, wherever the failed reply completed.
+        await using var harness = await Harness.StartAsync();
+        var reply = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var probe = new Probe();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply.Task), probe);
+        Flow.Value = null;
+        ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _ = Task.Run(() => reply.SetException(new RespireServerException($"MOVED {Slot} 127.0.0.1:{harness.Target.Port}")));
+        }
+        finally
+        {
+            ExecutionContext.RestoreFlow();
+        }
+
+        await Assert.That(await pending.AsTask().WaitAsync(harness.Timeout)).IsEqualTo("value");
+        await Assert.That(probe.ObservedFlow).IsEqualTo("caller");
+    }
+
+    [Test]
+    public async Task SuccessfulReplyResumesAwaiterInItsOwnFlow()
+    {
+        await using var harness = await Harness.StartAsync();
+        var reply = new TaskCompletionSource<string?>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply.Task), new Probe());
+        var completion = Task.Run(async () =>
+        {
+            await release.Task.ConfigureAwait(false);
+            Flow.Value = "completer";
+            reply.SetResult("value");
+        });
+
+        // The awaiter registers its continuation while the reply is still pending.
+        var resumed = ResumeAsync(pending);
+        await Assert.That(resumed.IsCompleted).IsFalse();
+        release.SetResult();
+
+        await Assert.That(await resumed.WaitAsync(harness.Timeout)).IsEqualTo("caller");
+        await completion;
+    }
+
+    [Test]
+    public async Task SuccessfulReplyConvertedOnResultRunsInCallerFlow()
+    {
+        // A converted sender's pending source runs the caller's converter when its result is read,
+        // so a successful reply is consumed in the caller's flow too.
+        await using var harness = await Harness.StartAsync();
+        var reply = new FlowRecordingReply();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply, 0), new Probe());
+        Flow.Value = null;
+        ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _ = Task.Run(() =>
+            {
+                Flow.Value = "completer";
+                reply.SetResult("value");
+            });
+        }
+        finally
+        {
+            ExecutionContext.RestoreFlow();
+        }
+
+        await Assert.That(await pending.AsTask().WaitAsync(harness.Timeout)).IsEqualTo("value");
+        await Assert.That(reply.ObservedFlow).IsEqualTo("caller");
+    }
+
+    [Test]
+    public async Task ErrorReplyReportedAsSuccessRecoversInCallerFlow()
+    {
+        // Built-in pending sources report a RESP error reply as a successful status and throw only when
+        // its result is read, so a redirect found there must still start recovery in the caller's flow.
+        var credentials = new FlowRecordingCredentials();
+        await using var harness = await Harness.StartAsync(credentials);
+        credentials.Port = harness.Target.Port;
+        var reply = new FlowRecordingReply();
+        Flow.Value = "caller";
+        var pending = harness.Create(new(reply, 0), new Probe());
+        Flow.Value = null;
+        ExecutionContext.SuppressFlow();
+
+        try
+        {
+            _ = Task.Run(() =>
+            {
+                Flow.Value = "completer";
+                reply.SetErrorReply(new RespireServerException($"MOVED {Slot} 127.0.0.1:{harness.Target.Port}"));
+            });
+        }
+        finally
+        {
+            ExecutionContext.RestoreFlow();
+        }
+
+        await Assert.That(await pending.AsTask().WaitAsync(harness.Timeout)).IsEqualTo("value");
+        // Redirecting to the new endpoint connected to it, which asked the caller's provider for credentials.
+        await Assert.That(credentials.ObservedFlow).IsEqualTo("caller");
+    }
+
+    private static async Task<string?> ResumeAsync(ValueTask<string?> pending)
+    {
+        await pending;
+        return Flow.Value;
+    }
+
+    [Test]
     [NotInParallel] // Allocation measurement; see docs/ALLOCATION_MEASUREMENT.md.
     public async Task PendingRepliesUsePooledSourcesWithoutAllocating()
     {
@@ -207,6 +325,64 @@ public class ClusterReadyResponseTests
     {
         public int Conversions;
         public Exception? Failure;
+        public string? ObservedFlow;
+    }
+
+    // Stands in for a converted pending source: reading its result runs code, as a converter does.
+    private sealed class FlowRecordingReply : IValueTaskSource<string?>
+    {
+        private ManualResetValueTaskSourceCore<string?> _core;
+        private Exception? _error;
+
+        public string? ObservedFlow;
+
+        public void SetResult(string? value) => _core.SetResult(value);
+
+        // As the built-in sources do for a RESP error: complete successfully, then throw when read.
+        public void SetErrorReply(Exception error)
+        {
+            _error = error;
+            _core.SetResult(null);
+        }
+
+        public string? GetResult(short token)
+        {
+            ObservedFlow = Flow.Value;
+            var result = _core.GetResult(token);
+
+            if (_error is { } error)
+            {
+                throw error;
+            }
+
+            return result;
+        }
+
+        public ValueTaskSourceStatus GetStatus(short token) => _core.GetStatus(token);
+
+        public void OnCompleted(Action<object?> continuation, object? state, short token,
+            ValueTaskSourceOnCompletedFlags flags)
+            => _core.OnCompleted(continuation, state, token, flags);
+    }
+
+    private sealed class FlowRecordingCredentials : IRespireCredentialProvider
+    {
+        public volatile int Port;
+        public string? ObservedFlow;
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default)
+            => new(new RespireCredentials(null, "secret"));
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(RespireCredentialContext context,
+            CancellationToken cancellationToken = default)
+        {
+            if (context.Endpoint.Port == Port)
+            {
+                ObservedFlow = Flow.Value;
+            }
+
+            return GetCredentialsAsync(cancellationToken);
+        }
     }
 
     private readonly struct ProbeSend(Probe probe) : RespireClient.IClusterReadySend<string?>
@@ -216,6 +392,7 @@ public class ClusterReadyResponseTests
         public string? Convert(in RespValue response)
         {
             probe.Conversions++;
+            probe.ObservedFlow = Flow.Value;
 
             if (probe.Failure is { } failure)
             {
@@ -250,7 +427,7 @@ public class ClusterReadyResponseTests
 
         public CancellationToken Timeout => _timeout.Token;
 
-        public static async Task<Harness> StartAsync()
+        public static async Task<Harness> StartAsync(IRespireCredentialProvider? credentials = null)
         {
             var harness = new Harness();
             harness._client = await RespireClient.ConnectAsync(new RespireOptions
@@ -260,6 +437,7 @@ public class ClusterReadyResponseTests
                 Protocol = RespireProtocol.Resp2,
                 Connections = 1,
                 ThreadPoolMonitoring = false,
+                CredentialProvider = credentials,
             });
             harness._connection = harness._client.Core.Cluster!.TryAcquireReadyConnection(Slot, default)
                 ?? throw new InvalidOperationException("The cluster slot has no ready connection.");
