@@ -492,6 +492,7 @@ internal sealed partial class SubscriptionHub
         var options = core.CreateConnectionOptions(
             (in RespValue value) => OnNotificationPush(node, epoch, in value)) with
         {
+            MessagePushHandler = (in MessagePushFrame frame) => OnNotificationMessagePush(node, epoch, in frame),
             SubscriptionConfirmationHandler = (in RespValue _) =>
             {
             },
@@ -698,6 +699,24 @@ internal sealed partial class SubscriptionHub
         else if (frame.SequenceEqual("pmessage"u8) && elements.Length >= 4)
         {
             DeliverNotification(node, epoch, RespireSubscriptionKind.Pattern, elements[1].AsSpan(), elements[2].AsSpan(), true, elements[3].AsSpan());
+        }
+    }
+
+    /// <summary>The in-place counterpart of <see cref="OnNotificationPush"/>.</summary>
+    private void OnNotificationMessagePush(ClusterNotificationNode node, long epoch, in MessagePushFrame frame)
+    {
+        if (!IsCurrentNotificationEpoch(node, epoch))
+        {
+            return;
+        }
+
+        if (frame.Kind == MessagePushKind.Message)
+        {
+            DeliverNotification(node, epoch, RespireSubscriptionKind.Channel, frame.Route, frame.Channel, false, frame.Payload);
+        }
+        else if (frame.Kind == MessagePushKind.PatternMessage)
+        {
+            DeliverNotification(node, epoch, RespireSubscriptionKind.Pattern, frame.Route, frame.Channel, true, frame.Payload);
         }
     }
 

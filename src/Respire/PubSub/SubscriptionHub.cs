@@ -1012,6 +1012,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
             var options = core.CreateConnectionOptions((in RespValue value) => OnPush(epoch, in value)) with
             {
+                MessagePushHandler = (in MessagePushFrame frame) => OnMessagePush(epoch, in frame),
                 SubscriptionConfirmationHandler = (in RespValue value) => OnSubscriptionConfirmation(epoch, in value),
                 UnexpectedConnectionClosed = core.Options.ReconnectEpisodeStarted is null ? null : OnUnexpectedConnectionClosed,
                 Generation = sentinelGeneration,
@@ -1378,6 +1379,27 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
             Deliver(epoch, RespireSubscriptionKind.Pattern, elements[1].AsSpan(), elements[2].AsSpan(),
                 isPattern: true, elements[3].AsSpan());
         }
+    }
+
+    /// <summary>
+    /// Runs on the connection's receive loop for a message frame read in place; copy out of
+    /// the frame, never block. <see cref="OnPush"/> handles the same frames when they arrive
+    /// through the general parser.
+    /// </summary>
+    private void OnMessagePush(long epoch, in MessagePushFrame frame)
+    {
+        if (epoch != Volatile.Read(ref _connectionEpoch))
+        {
+            return;
+        }
+
+        var kind = frame.Kind switch
+        {
+            MessagePushKind.Message => RespireSubscriptionKind.Channel,
+            MessagePushKind.ShardedMessage => RespireSubscriptionKind.Sharded,
+            _ => RespireSubscriptionKind.Pattern,
+        };
+        Deliver(epoch, kind, frame.Route, frame.Channel, isPattern: kind == RespireSubscriptionKind.Pattern, frame.Payload);
     }
 
     private void Deliver(

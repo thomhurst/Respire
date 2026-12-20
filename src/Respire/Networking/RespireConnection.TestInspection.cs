@@ -33,6 +33,10 @@ internal sealed partial class RespireConnection
         /// <remarks>Only the receive loop writes it. Read it after the replies under test complete.</remarks>
         internal int ReplyPublications => Volatile.Read(ref owner._replyPublicationsForTests);
 
+        /// <summary>Volatile copy of the message frames delivered straight from the receive buffer.</summary>
+        /// <remarks>Only the receive loop writes it. Read it after the messages under test arrive.</remarks>
+        internal int DirectMessagePushCount => Volatile.Read(ref owner._directMessagePushCountForTests);
+
         /// <summary>Volatile copy of the completed replies visible to the idle-read watchdog.</summary>
         /// <remarks>Read it after the replies under test complete; grants no receive ownership.</remarks>
         internal long ReceivedReplyCount => Volatile.Read(ref owner._receiveProgress.ReceivedReplyCount);

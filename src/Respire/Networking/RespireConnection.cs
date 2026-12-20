@@ -77,6 +77,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private int _resumedScalarCountForTests;
     private int _trailingCrlfReceiveCountForTests;
     private int _replyPublicationsForTests;
+    private int _directMessagePushCountForTests;
 #endif
     private readonly PendingResponsePool _sourcePool;
     private readonly bool _runContinuationsAsynchronously;
@@ -89,6 +90,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private readonly RespireEndpoint? _factoryEndpoint;
     private readonly ILogger? _logger;
     private readonly RespirePushHandler? _pushHandler;
+    private readonly RespireMessagePushHandler? _messagePushHandler;
     private readonly RespirePushFilter? _subscriptionPushFilter;
     private readonly RespirePushHandler? _subscriptionConfirmationHandler;
     private readonly Action<RespireConnection>? _unexpectedConnectionClosed;
@@ -437,6 +439,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         _replaceOnReadOnlyReply = options.ReplaceOnReadOnlyReply;
         _cacheMutationAdmission = options.CacheMutationAdmission;
         _pushHandler = options.PushHandler;
+        // Copies that clear PushHandler (shared command connections) must not keep the
+        // subscriber's message handler either.
+        _messagePushHandler = options.PushHandler is null ? null : options.MessagePushHandler;
         _subscriptionPushFilter = options.SubscriptionPushFilter;
         _subscriptionConfirmationHandler = options.SubscriptionConfirmationHandler;
         _unexpectedConnectionClosed = options.UnexpectedConnectionClosed;
@@ -3985,6 +3990,15 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                                 continue;
                             }
 
+                            if (!hasBulkHeader
+                                && _messagePushHandler is not null
+                                && TryDeliverMessagePushDirect(bufferedData, start, responseBytes, out var pushEnd))
+                            {
+                                start = pushEnd;
+                                responseBytes = 0;
+                                continue;
+                            }
+
                             var pos = start;
                             status = hasBulkHeader
                                 ? RespParser.TryParseBulkValue(
@@ -4994,6 +5008,40 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         return false;
     }
 
+    /// <summary>
+    /// Delivers a fully buffered <c>message</c>, <c>smessage</c> or <c>pmessage</c> frame straight
+    /// from the receive buffer to the subscriber's message handler, skipping the pooled element
+    /// array, the payload copy and the <see cref="RespValue"/> round-trip of the general path.
+    /// Such a frame never answers a command, so it leaves the FIFO head untouched, as
+    /// <see cref="TryRoutePush"/> does. Returns false, leaving the general parser to handle the
+    /// frame, for any other shape or an incomplete frame.
+    /// </summary>
+    private bool TryDeliverMessagePushDirect(ReadOnlySpan<byte> buffer, int start, long responseBytes, out int frameEnd)
+    {
+        // A frame over the response limit takes the general path, which rejects it.
+        if (!MessagePushFrame.TryRead(buffer, start, MaxResponseSize - responseBytes, out var frame, out frameEnd))
+        {
+            return false;
+        }
+
+#if DEBUG
+        _directMessagePushCountForTests++;
+#endif
+        // The push handler runs synchronously; publish replies drained before it first.
+        PublishReceivedReplies();
+
+        try
+        {
+            _messagePushHandler!(in frame);
+        }
+        catch (Exception ex)
+        {
+            _logger?.ConnectionPushHandlerFailed(Host, Port, ex);
+        }
+
+        return true;
+    }
+
     /// <summary>Runs on the receive loop; the value is only valid during the callback.</summary>
     private void DeliverPush(in RespValue value)
     {
@@ -5880,6 +5928,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 /// </summary>
 internal delegate void RespirePushHandler(in RespValue value);
 
+/// <summary>
+/// Receives complete pub/sub message frames read in place from the receive buffer. The frame's
+/// spans are valid only for the duration of the callback; copy what you need. Do not block.
+/// </summary>
+internal delegate void RespireMessagePushHandler(in MessagePushFrame frame);
+
 internal delegate bool RespirePushFilter(in RespValue value, bool hasPendingResponse);
 
 /// <summary>Tuning options for a single RESP connection.</summary>
@@ -6032,6 +6086,17 @@ internal sealed record RespireConnectionOptions
     /// <see cref="RespirePushHandler"/>). Set by the client's pub/sub hub.
     /// </summary>
     public RespirePushHandler? PushHandler
+    {
+        get; init;
+    }
+
+    /// <summary>
+    /// Receives complete <c>message</c>, <c>smessage</c> and <c>pmessage</c> frames in place,
+    /// before they are parsed into a <see cref="RespValue"/>. Other frames, and frames that are
+    /// not fully buffered, still go to <see cref="PushHandler"/>, so it must handle the same
+    /// messages. Ignored when <see cref="PushHandler"/> is null.
+    /// </summary>
+    public RespireMessagePushHandler? MessagePushHandler
     {
         get; init;
     }
