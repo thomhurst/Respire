@@ -219,11 +219,9 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
 
         try
         {
-            IAsyncEnumerator<RespireMessage> inner = _source is null
-                ? Buffer.ReadAllAsync(cancellationToken).GetAsyncEnumerator(cancellationToken)
+            return _source is null
+                ? Buffer.GetAsyncEnumerator(this, cancellationToken)
                 : new SourceEnumerator(this, _source, cancellationToken);
-
-            return new SubscriptionEnumerator(this, inner);
         }
         catch
         {
@@ -306,6 +304,9 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
     internal void CompleteFromReconnectExhaustion()
         => CompleteFromOwner(RespireSubscriptionEndReason.ReconnectExhausted);
 
+    /// <summary>Lets a new enumerator start once the active one is disposed.</summary>
+    internal void ReleaseEnumerator() => Volatile.Write(ref _enumerating, 0);
+
     private void CompleteFromOwner(RespireSubscriptionEndReason reason)
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -324,6 +325,7 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
         private readonly CancellationTokenSource _linked;
         private readonly IAsyncEnumerator<RespireMessage> _inner;
         private Task<bool>? _abandoned;
+        private int _disposeStarted;
 
         public SourceEnumerator(
             RespireSubscription owner,
@@ -396,16 +398,28 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
             }
         }
 
-        public ValueTask DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
-            if (_abandoned is { IsCompleted: false } abandoned)
+            if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
             {
-                // An async iterator cannot be disposed while a MoveNextAsync call is still running.
-                _ = DisposeAfterAsync(abandoned);
-                return ValueTask.CompletedTask;
+                return;
             }
 
-            return DisposeCoreAsync();
+            try
+            {
+                if (_abandoned is { IsCompleted: false } abandoned)
+                {
+                    // An async iterator cannot be disposed while a MoveNextAsync call is still running.
+                    _ = DisposeAfterAsync(abandoned);
+                    return;
+                }
+
+                await DisposeCoreAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                _owner.ReleaseEnumerator();
+            }
         }
 
         private async ValueTask<bool> AwaitMoveAsync(ValueTask<bool> move)
@@ -450,36 +464,6 @@ public sealed class RespireSubscription : IAsyncEnumerable<RespireMessage>, IAsy
             finally
             {
                 _linked.Dispose();
-            }
-        }
-    }
-
-    private sealed class SubscriptionEnumerator(
-        RespireSubscription subscription,
-        IAsyncEnumerator<RespireMessage> inner) : IAsyncEnumerator<RespireMessage>
-    {
-        private RespireSubscription? _subscription = subscription;
-
-        public RespireMessage Current => inner.Current;
-
-        public ValueTask<bool> MoveNextAsync() => inner.MoveNextAsync();
-
-        public async ValueTask DisposeAsync()
-        {
-            var owner = Interlocked.Exchange(ref _subscription, null);
-
-            if (owner is null)
-            {
-                return;
-            }
-
-            try
-            {
-                await inner.DisposeAsync().ConfigureAwait(false);
-            }
-            finally
-            {
-                Volatile.Write(ref owner._enumerating, 0);
             }
         }
     }
