@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Reflection;
 using TUnit.Assertions;
 using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
@@ -7,11 +9,144 @@ namespace Respire.Tests.Networking;
 
 /// <summary>
 /// Root shortcuts on <see cref="RespireBatch"/> queue commands directly, and disposed batches
-/// hand their op list to the next batch. Both must keep the queued facets' wire format and the
-/// batch's public state.
+/// hand their op list and completed ops to the next batch. These must keep the queued facets' wire
+/// format and the batch's public state, and a reused op must complete only its new batch's pending.
 /// </summary>
 public class BatchOpLifetimeTests
 {
+    private static readonly byte[] TryAgain = "-TRYAGAIN busy\r\n"u8.ToArray();
+
+    private static readonly FieldInfo s_opsField = typeof(RespireBatch).GetField("_ops", BindingFlags.Instance | BindingFlags.NonPublic)
+        ?? throw new InvalidOperationException("RespireBatch._ops was not found.");
+
+    [Test]
+    [Arguments("succeeded")]
+    [Arguments("discarded")]
+    [Arguments("cancelled")]
+    [Arguments("timeout")]
+    [Arguments("retried")]
+    public async Task ReusedOpCompletesOnlyTheLaterBatchPending(string path)
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstReads = 0;
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "CLIENT ID" => ":1\r\n"u8.ToArray(),
+                "GET first" => path == "retried" && Interlocked.Increment(ref firstReads) == 1
+                    ? TryAgain : "$3\r\nold\r\n"u8.ToArray(),
+                "GET second" => "$3\r\nnew\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+
+        if (path is "cancelled" or "timeout")
+        {
+            // Hold the first batch's reply, so it arrives only while the later batch is in flight.
+            server.GateCommand("GET first", release.Task, () => arrived.TrySetResult());
+        }
+
+#pragma warning disable RESP010 // Test-owned client controls the timeout and retry policy for each completion path.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            ThreadPoolMonitoring = false,
+            CommandTimeout = path == "timeout" ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromSeconds(10),
+            RetryPolicy = path == "retried" ? new() { InitialBackoff = TimeSpan.Zero } : null,
+        });
+#pragma warning restore RESP010
+        var earlier = client.CreateBatch();
+        var stale = earlier.GetString("first");
+        var earlierOp = FirstOp(earlier);
+
+        if (path == "cancelled")
+        {
+            using var cancellation = new CancellationTokenSource();
+            var execution = earlier.TryExecuteAsync(cancellation.Token);
+            await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            _ = await execution.AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        else if (path != "discarded")
+        {
+            _ = await earlier.TryExecuteAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        // Disposal returns the op to this thread's pool, so the next queued command on this thread reuses it.
+        earlier.Dispose();
+        using var later = client.CreateBatch();
+        var current = later.GetString("second");
+        var reused = ReferenceEquals(FirstOp(later), earlierOp);
+
+        var laterExecution = later.ExecuteAsync().AsTask();
+        release.TrySetResult();
+        await laterExecution.WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(reused).IsTrue();
+        await Assert.That(current.Result).IsEqualTo("new");
+
+        switch (path)
+        {
+            case "succeeded" or "retried":
+                await Assert.That(stale.Result).IsEqualTo("old");
+                break;
+            case "discarded":
+                await Assert.That(stale.Error).IsTypeOf<RespireBatchDiscardedException>();
+                break;
+            case "cancelled":
+                await Assert.That(stale.Error).IsTypeOf<OperationCanceledException>();
+                break;
+            default:
+                await Assert.That(stale.Error).IsTypeOf<RespireTimeoutException>();
+                break;
+        }
+
+        // The late reply to the earlier batch kept its FIFO slot, so later commands still read their own replies.
+        await Assert.That(await client.GetStringAsync("second")).IsEqualTo("new");
+    }
+
+    [Test]
+    public async Task OpsOfABatchStillExecutingAreNotReused()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply)
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "GET first" => "$3\r\nold\r\n"u8.ToArray(),
+                "GET second" => "$3\r\nnew\r\n"u8.ToArray(),
+                _ => null,
+            },
+        };
+        server.GateCommand("GET first", release.Task, () => arrived.TrySetResult());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var earlier = client.CreateBatch();
+        var stale = earlier.GetString("first");
+        var earlierOp = FirstOp(earlier);
+        var execution = earlier.ExecuteAsync().AsTask();
+        await arrived.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Disposing during execution must not hand the op to another batch.
+        earlier.Dispose();
+        using var later = client.CreateBatch();
+        var current = later.GetString("second");
+        var reused = ReferenceEquals(FirstOp(later), earlierOp);
+        var laterExecution = later.ExecuteAsync().AsTask();
+        release.TrySetResult();
+        await Task.WhenAll(execution, laterExecution).WaitAsync(TimeSpan.FromSeconds(5));
+
+        await Assert.That(reused).IsFalse();
+        await Assert.That(stale.Result).IsEqualTo("old");
+        await Assert.That(current.Result).IsEqualTo("new");
+    }
+
+    private static object FirstOp(RespireBatch batch) => ((IList)s_opsField.GetValue(batch)!)[0]!;
+
     [Test]
     public async Task RootShortcuts_MatchStringAndKeyFacets()
     {
