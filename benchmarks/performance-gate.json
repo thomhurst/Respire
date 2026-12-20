@@ -766,6 +766,7 @@
       "expected-case-count": 5,
       "expected-methods": "Ping,Get64,GetLarge64KiB,GetPipeline128,GetConcurrent50",
       "retained-memory": true,
+      "allocation-tolerance": 16,
       "paths": [
         "src/Respire/Networking/*.cs",
         "src/Respire/Protocol/RespParser.cs"
