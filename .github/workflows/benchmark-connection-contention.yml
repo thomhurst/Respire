@@ -16,12 +16,44 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  candidate:
+    name: Resolve the current pull request merge
+    if: github.event.label.name == 'run-connection-contention-improvement-benchmarks'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      candidate: ${{ steps.candidate.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/workflows/PullRequestMerge.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      # github.sha can merge the head into an old main, because GitHub refreshes the pull request
+      # merge ref lazily. The comparison measures this current merge instead.
+      - name: Resolve the current pull request merge
+        id: candidate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_MERGE_SHA: ${{ github.sha }}
+        run: >-
+          python3 scripts/workflows/PullRequestMerge.py resolve --repository "$REPOSITORY"
+          --pr "$PR_NUMBER" --head "$HEAD_SHA" --event-merge "$EVENT_MERGE_SHA"
+
   compare:
     if: github.event.label.name == 'run-connection-contention-improvement-benchmarks'
+    needs: candidate
     uses: ./.github/workflows/benchmark-compare.yml
     with:
       event-base-sha: ${{ github.event.pull_request.base.sha }}
-      candidate-sha: ${{ github.sha }}
+      candidate-sha: ${{ needs.candidate.outputs.candidate }}
       expected-head-sha: ${{ github.event.pull_request.head.sha }}
       fixture: benchmarks/Respire.Benchmarks/ConnectionContentionBenchmarks.cs
       filter: '*ConnectionContentionBenchmarks*'
