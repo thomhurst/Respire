@@ -222,8 +222,6 @@
       "zero-allocation-methods": "WarmStringHit",
       "retained-memory": true,
       "retained-memory-stages": "before-connect,connected-idle,after-first-reuse,after-dispose",
-      "allocation-tolerance": 64,
-      "allocation-tolerance-parameters": "Coalesce=True",
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/RespireClientCacheInvalidation.cs",
@@ -741,7 +739,6 @@
       "expected-case-count": 2,
       "expected-methods": "AcquireRelease",
       "redis-server": true,
-      "allocation-tolerance": 32,
       "paths": [
         "src/Respire.Coordination/RespireSemaphore.cs",
         "src/Respire.Coordination/CoordinationCommandHooks.cs",

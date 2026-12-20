@@ -667,11 +667,6 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual([finding["kind"] for finding in detect(phases(*regressed), *limits(catalog, "idle-read-watchdog-values"))],
                          ["latency"])
 
-    def test_cache_publication_tolerance_skips_the_cases_without_coalescing(self):
-        cases = [case(100, 98, 102, allocated, parameters="Coalesce=False") for allocated in (3586, 3587, 3586)]
-        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *limits(load_catalog(), "cache-publication"))],
-                         ["allocation"])
-
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
         self.assertEqual(findings[0]["detail"], "346962 B per operation against 346720 B (A) and 346706 B (B); "
