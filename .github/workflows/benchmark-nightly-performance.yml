@@ -4,7 +4,7 @@ name: Nightly performance gate
 # benchmark classes that the pull request performance gate selects for the changed paths. This
 # covers pull requests merged without the run-performance-benchmarks label.
 # Like the pull request gate, it finds suspected regressions in the class results, measures those
-# classes once more with the JIT's loop alignment turned off, and fails on a regression that the
+# classes once more at a different code layout, and fails on a regression that the
 # repeat shows again, or on a measurement or infrastructure failure. A failed run keeps the previous control, so the next night measures
 # the regressed range again until someone fixes it or moves the control with control-sha.
 # scripts/workflows/NightlyPerformanceGate.py chooses the two heads and plans the matrix.
@@ -158,10 +158,11 @@ jobs:
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true
-      # Turning off the JIT's loop alignment padding moves loop starts and the code addresses of
-      # methods compiled after them, so a slowdown caused only by one build's code placement is
-      # unlikely to repeat, while a slowdown in the code itself still does.
-      runtime-environment: DOTNET_JitAlignLoops=0
+      # Turning off the JIT's loop alignment padding, and compiling unused padding methods before any
+      # benchmark code (benchmarks/Respire.Benchmarks/CodeLayoutPadding.cs), moves the measured code
+      # to other addresses in both sources. A slowdown caused only by one build's code placement is
+      # then unlikely to repeat, while a slowdown in the code itself still does.
+      runtime-environment: DOTNET_JitAlignLoops=0 RESPIRE_BENCHMARK_CODE_PADDING=5
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
   verdict:
