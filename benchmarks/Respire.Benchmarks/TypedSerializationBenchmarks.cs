@@ -11,6 +11,8 @@ public class TypedSerializationBenchmarks
     private RespireClient _client = null!;
     private readonly Payload _small = new("Ada", 42);
     private readonly Payload _large = new(new string('x', 4096), 42);
+    // Above the 8 KiB borrowed-write threshold, where SET sends the value without copying it.
+    private readonly Payload _huge = new(new string('x', 16 * 1024), 42);
     private readonly NumberPair _pair = new(42, 123456789);
 
     [GlobalSetup]
@@ -30,10 +32,12 @@ public class TypedSerializationBenchmarks
         _client = await RespireClient.ConnectAsync($"{host}:{port}");
         await SetSmallPoco();
         await SetLargePoco();
+        await SetHugePoco();
         await SetInt32();
         await SetStruct();
 
         if (await GetSmallPoco() != _small || await GetLargePoco() != _large
+            || await _client.GetAsync<Payload>("typed:huge") != _huge
             || await GetInt32() != 42 || await GetStruct() != _pair)
         {
             throw new InvalidOperationException("Typed serialization did not preserve the seeded values.");
@@ -48,6 +52,9 @@ public class TypedSerializationBenchmarks
 
     [Benchmark]
     public ValueTask<bool> SetLargePoco() => _client.SetAsync("typed:large", _large);
+
+    [Benchmark]
+    public ValueTask<bool> SetHugePoco() => _client.SetAsync("typed:huge", _huge);
 
     [Benchmark]
     public ValueTask<Payload?> GetLargePoco() => _client.GetAsync<Payload>("typed:large");

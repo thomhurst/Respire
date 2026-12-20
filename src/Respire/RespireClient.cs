@@ -50,6 +50,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     private readonly RespireReadFrom _readFrom;
     private readonly RespireBacklogPolicy _backlogPolicy;
     private static readonly bool s_getIsReadOnly = RespireCommands.String.GET.IsReadOnly;
+    // Larger rentals go back to the pool so one big payload does not pin memory to the thread.
+    private const int SerializationScratchRetainLimit = 16 * 1024;
+
     [ThreadStatic]
     private static PooledByteBufferWriter? s_serializationBuffer;
 
@@ -2090,8 +2093,20 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    internal RespireValue Serialize<T>(T value)
+    internal RespireValue Serialize<T>(T value) => Serialize(value, int.MaxValue, out _, out _);
+
+    /// <summary>
+    /// Serializes a command argument. A serializer payload of at least <paramref name="rentalThreshold"/>
+    /// bytes is returned in a pooled <paramref name="rental"/> instead of an owned copy; the caller must
+    /// pass it to <see cref="PooledByteBufferWriter.ReturnDetached"/> once nothing can read the payload.
+    /// </summary>
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    internal RespireValue Serialize<T>(T value, int rentalThreshold, out byte[]? rental, out int rentalClearLength)
     {
+        rental = null;
+        rentalClearLength = 0;
+
         // Passing an unconstrained T to the object-based guard boxes values on .NET 8.
         if (value is null)
         {
@@ -2140,19 +2155,27 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return primitive;
         }
 
-        var buffer = s_serializationBuffer ?? new PooledByteBufferWriter();
+        var buffer = s_serializationBuffer ?? new PooledByteBufferWriter(retainLimit: SerializationScratchRetainLimit);
         s_serializationBuffer = null;
 
         try
         {
             _core.Options.Serializer.Serialize(buffer, value);
+
+            if (buffer.WrittenCount >= rentalThreshold)
+            {
+                rental = buffer.Detach(out var written, out rentalClearLength);
+                return new ReadOnlyMemory<byte>(rental, 0, written);
+            }
+
             // Command arguments can outlive this call (admission waits, retries, batches).
             // Only scratch storage is reusable; the returned payload must remain owned.
             return buffer.WrittenSpan.ToArray();
         }
         finally
         {
-            // Reset clears and returns the entire rental, including uncommitted serializer writes.
+            // Reset clears every byte the serializer could have written, including uncommitted
+            // writes, and keeps a moderate rental for the thread's next typed write.
             buffer.Reset();
 
             if (s_serializationBuffer is null)

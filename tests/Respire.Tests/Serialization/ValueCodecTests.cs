@@ -250,9 +250,66 @@ public class ValueCodecTests
         buffer.Dispose();
         buffer.Dispose();
         await Assert.That(pool.Returns).IsEqualTo(2);
-        await Assert.That(pool.ClearRequests.All(clear => clear)).IsTrue();
+        await Assert.That(pool.Returned.All(array => array.All(value => value == 0))).IsTrue();
         await Assert.That(() => buffer.GetMemory(1)).Throws<ObjectDisposedException>();
         await Assert.That(() => buffer.Advance(0)).Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    public async Task ResetKeepsARentalWithinTheRetainLimitAndClearsEveryExposedByte()
+    {
+        var pool = new RecordingPool();
+        using var buffer = new PooledByteBufferWriter(pool, retainLimit: 4096);
+        buffer.GetSpan(1000).Fill(7); // Uncommitted serializer writes must be cleared too.
+        buffer.Advance(10);
+        var rental = (byte[])typeof(PooledByteBufferWriter)
+            .GetField("_buffer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(buffer)!;
+        buffer.Reset();
+        await Assert.That(pool.Returns).IsEqualTo(0);
+        await Assert.That(buffer.Capacity).IsEqualTo(rental.Length);
+        await Assert.That(rental.All(value => value == 0)).IsTrue();
+        await Assert.That(buffer.WrittenCount).IsEqualTo(0);
+
+        buffer.GetSpan(8192).Fill(9);
+        buffer.Reset();
+        await Assert.That(buffer.Capacity).IsEqualTo(0);
+        await Assert.That(pool.Returned.All(array => array.All(value => value == 0))).IsTrue();
+    }
+
+    [Test]
+    public async Task ScratchSpansGrowWithThePayloadInsteadOfExposingTheWholeRental()
+    {
+        var pool = new RecordingPool();
+        using var buffer = new PooledByteBufferWriter(pool, retainLimit: 64 * 1024);
+        buffer.GetSpan(32 * 1024);
+        buffer.Reset();
+
+        var span = buffer.GetSpan();
+        await Assert.That(span.Length).IsEqualTo(256);
+        await Assert.That(() => buffer.Advance(257)).Throws<ArgumentOutOfRangeException>();
+        buffer.Advance(256);
+        await Assert.That(buffer.GetSpan().Length).IsEqualTo(256);
+        await Assert.That(buffer.GetSpan(1000).Length).IsEqualTo(1000);
+        buffer.Advance(1000);
+        await Assert.That(buffer.GetMemory().Length).IsEqualTo(1256);
+    }
+
+    [Test]
+    public async Task DetachTransfersTheRentalAndReportsTheExposedRange()
+    {
+        var pool = new RecordingPool();
+        using var buffer = new PooledByteBufferWriter(pool, retainLimit: 64 * 1024);
+        buffer.GetSpan(3).Fill(5);
+        buffer.Advance(3);
+        var rental = buffer.Detach(out var written, out var clearLength);
+        await Assert.That(written).IsEqualTo(3);
+        await Assert.That(clearLength).IsEqualTo(256);
+        await Assert.That(rental.AsSpan(0, 3).ToArray()).IsEquivalentTo(new byte[] { 5, 5, 5 });
+        await Assert.That(buffer.Capacity).IsEqualTo(0);
+        await Assert.That(buffer.WrittenCount).IsEqualTo(0);
+        buffer.Reset();
+        await Assert.That(pool.Returns).IsEqualTo(0);
     }
 
     [Test]
@@ -499,14 +556,14 @@ public class ValueCodecTests
     private sealed class RecordingPool : ArrayPool<byte>
     {
         internal int Returns;
-        internal readonly List<bool> ClearRequests = [];
+        internal readonly List<byte[]> Returned = [];
 
         public override byte[] Rent(int minimumLength) => new byte[minimumLength];
 
         public override void Return(byte[] array, bool clearArray = false)
         {
             Returns++;
-            ClearRequests.Add(clearArray);
+            Returned.Add(array);
 
             if (clearArray)
             {
