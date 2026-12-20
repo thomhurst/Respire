@@ -545,17 +545,40 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
     {
         RespireValue serialized;
         SetCommand command;
+        byte[]? rental = null;
+        var rentalClearLength = 0;
 
         try
         {
             SetCommand.ValidateExpiry(expiry);
             SetCommand.ValidateWhen(when);
-            serialized = client.Serialize(value);
+            // A large serializer payload stays in its pooled rental: the borrowed write path keeps it
+            // alive until every write finishes, so it needs no owned copy. Hooked clients copy because
+            // the hook wrapper can complete before the write lease takes ownership.
+            serialized = client.Core.Options.CommandHook is null
+                ? client.Serialize(value, GatheredSetCommand.BorrowThreshold, out rental, out rentalClearLength)
+                : client.Serialize(value);
             command = new SetCommand(client.Key(in key), serialized, expiry, when, returnOld: false);
         }
-        catch (Exception error) { RespireClient.RecordPreflightFailure(error); throw; }
+        catch (Exception error)
+        {
+            if (rental is not null)
+            {
+                PooledByteBufferWriter.ReturnDetached(rental, rentalClearLength);
+            }
 
-        return GatheredSetCommand.SendAsync(client, command, serialized, cancellationToken);
+            RespireClient.RecordPreflightFailure(error);
+            throw;
+        }
+
+        if (rental is null)
+        {
+            return GatheredSetCommand.SendAsync(client, command, serialized, cancellationToken);
+        }
+
+        serialized.TryGetByteMemory(out var memory);
+        return GatheredSetCommand.SendRentedAsync(client, command, new ArraySegment<byte>(rental, 0, memory.Length),
+            rental, rentalClearLength, cancellationToken);
     }
 
     public ValueTask<string?> GetAndSetAsync(

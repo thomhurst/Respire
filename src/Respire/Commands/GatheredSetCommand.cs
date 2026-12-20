@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks.Sources;
@@ -5,6 +6,7 @@ using Reservoir;
 using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
+using Respire.Serialization;
 
 namespace Respire.Commands;
 
@@ -61,12 +63,42 @@ internal readonly struct GatheredSetCommand(SetCommand command, ArraySegment<byt
         return offset;
     }
 
+    /// <summary>The smallest value sent as a borrowed payload instead of being copied into the write buffer.</summary>
+    internal const int BorrowThreshold = 8 * 1024;
+
     internal static ValueTask<bool> SendAsync(RespireClient client, SetCommand command,
         RespireValue value, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation = default)
-        => value.TryGetByteMemory(out var memory) && memory.Length >= 8 * 1024
+        => value.TryGetByteMemory(out var memory) && memory.Length >= BorrowThreshold
             && MemoryMarshal.TryGetArray(memory, out var payload)
             ? SendBorrowedAsync(client, command, payload, cancellationToken, observation)
             : client.OkOrNullAsync("SET", command, cancellationToken, observation);
+
+    /// <summary>
+    /// Sends a serialized value held in a pooled rental. The lease returns the rental once the response
+    /// is consumed and every accepted write has finished, so no retry or redirect can read it afterwards.
+    /// </summary>
+    /// <remarks>Only clients without a command hook use this path: the hook wrapper can end before the lease exists.</remarks>
+    internal static ValueTask<bool> SendRentedAsync(RespireClient client, SetCommand command,
+        ArraySegment<byte> payload, byte[] rental, int rentalClearLength, CancellationToken cancellationToken)
+    {
+        Debug.Assert(client.Core.Options.CommandHook is null, "A rented SET payload requires the unhooked path.");
+        Debug.Assert(payload.Count >= BorrowThreshold && ReferenceEquals(payload.Array, rental),
+            "A rented SET payload must take the borrowed write path.");
+        var lease = GatheredSetWriteLease.Rent();
+        lease.OwnRental(rental, rentalClearLength);
+        ValueTask<bool> response;
+
+        try
+        {
+            response = client.OkOrNullUnhookedAsync("SET", new GatheredSetCommand(command, payload, lease), cancellationToken, default);
+        }
+        catch (Exception error)
+        {
+            response = ValueTask.FromException<bool>(error);
+        }
+
+        return lease.CompleteResponseAsync(response);
+    }
 
     private static ValueTask<bool> SendBorrowedAsync(RespireClient client, SetCommand command,
         ArraySegment<byte> payload, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
@@ -108,8 +140,16 @@ internal sealed class GatheredSetWriteLease : IValueTaskSource<bool>, IThreadPoo
     private Exception? _error;
     private int _responseConsumed;
     private bool _reusable = true;
+    private byte[]? _rental;
+    private int _rentalClearLength;
 
     private GatheredSetWriteLease() => _responseContinuation = CompleteResponse;
+
+    internal void OwnRental(byte[] rental, int clearLength)
+    {
+        _rental = rental;
+        _rentalClearLength = clearLength;
+    }
 
     internal static GatheredSetWriteLease Rent()
     {
@@ -134,6 +174,13 @@ internal sealed class GatheredSetWriteLease : IValueTaskSource<bool>, IThreadPoo
 
     private void PublishResponse()
     {
+        // The last reference is gone: no write, retry or redirect can read the payload again.
+        if (_rental is { } rental)
+        {
+            _rental = null;
+            PooledByteBufferWriter.ReturnDetached(rental, _rentalClearLength);
+        }
+
         if (_error is { } error)
         {
             _core.SetException(error);
@@ -247,6 +294,7 @@ internal sealed class GatheredSetWriteLease : IValueTaskSource<bool>, IThreadPoo
             lease._error = null;
             lease._result = true;
             lease._responseConsumed = 0;
+            lease._rental = null;
             lease._core.Reset();
             return true;
         }

@@ -276,6 +276,75 @@ public sealed class GatheredSetTests
     }
 
     [Test]
+    public async Task OwnedRentalIsClearedOnlyAfterTheLastWriteRelease()
+    {
+        // 2 MiB keeps the array out of the pool buckets other tests rent from while this test inspects it.
+        var rental = new byte[2 * 1024 * 1024];
+        rental.AsSpan(0, 200).Fill(0x5A);
+        var lease = GatheredSetWriteLease.Rent();
+        lease.OwnRental(rental, clearLength: 100);
+        lease.RetainWrite();
+        var completion = lease.CompleteResponseAsync(ValueTask.FromResult(true));
+        await Assert.That(rental[0]).IsEqualTo((byte)0x5A);
+        lease.ReleaseWrite();
+        await Assert.That(await completion).IsTrue();
+        await Assert.That(rental.AsSpan(0, 100).IndexOfAnyExcept((byte)0)).IsEqualTo(-1);
+        await Assert.That(rental[100]).IsEqualTo((byte)0x5A);
+    }
+
+    [Test]
+    public async Task TypedSetSendsLargeSerializedValuesFromTheirRentalWithoutCorruption()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.OkReply);
+#pragma warning disable RESP010 // This gathered-write scenario owns its client and borrowed-memory lifetime.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            Connections = 1,
+            ThreadPoolMonitoring = false,
+            Endpoints = [new("127.0.0.1", server.Port)],
+            Serializer = new FillingSerializer(),
+        });
+#pragma warning restore RESP010
+        var sizes = new[] { 16 * 1024, 100, 9000, 64 * 1024, 16 * 1024 };
+        var pending = sizes.Select((size, index) => client.SetAsync($"typed:{index}", new FillRequest(size, (byte)(index + 1)))).ToArray();
+
+        foreach (var set in pending)
+        {
+            await Assert.That(await set).IsTrue();
+        }
+
+        for (var index = 0; index < sizes.Length; index++)
+        {
+            var value = server.ReceivedArguments[index][2];
+            await Assert.That(value.Length).IsEqualTo(sizes[index]);
+            await Assert.That(value.AsSpan().IndexOfAnyExcept((byte)(index + 1))).IsEqualTo(-1);
+        }
+    }
+
+    private sealed record FillRequest(int Length, byte Value);
+
+    // Writes the requested bytes and leaves different bytes in the uncommitted tail, like a serializer
+    // that over-reserves, so a returned rental or a stale tail would show up in the sent value.
+    private sealed class FillingSerializer : Respire.Serialization.IRespireSerializer
+    {
+        public void Serialize<T>(IBufferWriter<byte> destination, T value)
+        {
+            var request = (FillRequest)(object)value!;
+            var span = destination.GetSpan(request.Length + 64);
+            span[..(request.Length + 64)].Fill(0xEE);
+            span[..request.Length].Fill(request.Value);
+            destination.Advance(request.Length);
+        }
+
+        public T? Deserialize<T>(ReadOnlySpan<byte> payload) => throw new NotSupportedException();
+
+        public void Serialize(IBufferWriter<byte> destination, Type type, object? value) => throw new NotSupportedException();
+
+        public object? Deserialize(Type type, ReadOnlySpan<byte> payload) => throw new NotSupportedException();
+    }
+
+    [Test]
     public async Task BinarySetDoesNotGrowTheCoalescingBufferAndPreservesFollowingFrames()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);

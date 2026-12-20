@@ -823,11 +823,12 @@
       "name": "typed-serialization",
       "fixture": "benchmarks/Respire.Benchmarks/TypedSerializationBenchmarks.cs",
       "filter": "*TypedSerializationBenchmarks*",
-      "expected-case-count": 8,
-      "expected-methods": "SetSmallPoco,GetSmallPoco,SetLargePoco,GetLargePoco,SetInt32,GetInt32,SetStruct,GetStruct",
+      "expected-case-count": 9,
+      "expected-methods": "SetSmallPoco,GetSmallPoco,SetLargePoco,SetHugePoco,GetLargePoco,SetInt32,GetInt32,SetStruct,GetStruct",
       "redis-server": true,
       "paths": [
-        "src/Respire/Serialization/*.cs"
+        "src/Respire/Serialization/*.cs",
+        "src/Respire/Commands/GatheredSetCommand.cs"
       ]
     },
     {
