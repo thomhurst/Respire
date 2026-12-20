@@ -39,6 +39,7 @@
     "benchmarks/Respire.Benchmarks/PipelineBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/PubSubLookupBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RedisThroughputBenchmarks.cs",
+    "benchmarks/Respire.Benchmarks/ReplyDecodingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireKeyBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/RespireScriptBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/StandaloneReplicaRoutingBenchmarks.cs",

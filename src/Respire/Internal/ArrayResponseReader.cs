@@ -101,44 +101,55 @@ internal static class ArrayResponseReader
         {
             ref readonly var field = ref elements[i + 1];
 
-            switch (elements[i].AsString())
+            var name = elements[i].AsSpan();
+
+            if (name.SequenceEqual("count"u8))
             {
-                case "count":
-                    result.Count = Unsigned(in field);
-                    break;
-                case "len":
-                    result.Length = Unsigned(in field);
-                    break;
-                case "next-insert-index":
-                    result.NextInsertIndex = Unsigned(in field);
-                    break;
-                case "slices":
-                    result.Slices = Unsigned(in field);
-                    break;
-                case "directory-size":
-                    result.DirectorySize = Unsigned(in field);
-                    break;
-                case "super-dir-entries":
-                    result.SuperDirectoryEntries = Unsigned(in field);
-                    break;
-                case "slice-size":
-                    result.SliceSize = Unsigned(in field);
-                    break;
-                case "dense-slices":
-                    result.DenseSlices = Unsigned(in field);
-                    break;
-                case "sparse-slices":
-                    result.SparseSlices = Unsigned(in field);
-                    break;
-                case "avg-dense-size":
-                    result.AverageDenseSize = ResponseReader.Double(in field);
-                    break;
-                case "avg-dense-fill":
-                    result.AverageDenseFill = ResponseReader.Double(in field);
-                    break;
-                case "avg-sparse-size":
-                    result.AverageSparseSize = ResponseReader.Double(in field);
-                    break;
+                result.Count = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("len"u8))
+            {
+                result.Length = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("next-insert-index"u8))
+            {
+                result.NextInsertIndex = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("slices"u8))
+            {
+                result.Slices = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("directory-size"u8))
+            {
+                result.DirectorySize = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("super-dir-entries"u8))
+            {
+                result.SuperDirectoryEntries = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("slice-size"u8))
+            {
+                result.SliceSize = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("dense-slices"u8))
+            {
+                result.DenseSlices = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("sparse-slices"u8))
+            {
+                result.SparseSlices = Unsigned(in field);
+            }
+            else if (name.SequenceEqual("avg-dense-size"u8))
+            {
+                result.AverageDenseSize = ResponseReader.Double(in field);
+            }
+            else if (name.SequenceEqual("avg-dense-fill"u8))
+            {
+                result.AverageDenseFill = ResponseReader.Double(in field);
+            }
+            else if (name.SequenceEqual("avg-sparse-size"u8))
+            {
+                result.AverageSparseSize = ResponseReader.Double(in field);
             }
         }
 

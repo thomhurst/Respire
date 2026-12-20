@@ -138,7 +138,26 @@ internal sealed class KeyPrefix
 
     /// <summary>Preserves text identity and uses the shared decoder for binary keys.</summary>
     internal string GetString(string? key, ReadOnlyMemory<byte> bytes)
-        => Text is not null && key is not null ? Text + key : Utf8String.GetString(Materialize(key, bytes).AsMemory());
+    {
+        if (Text is not null && key is not null)
+        {
+            return Text + key;
+        }
+
+        // Decode the joined wire bytes from a pooled buffer: a UTF-8 sequence can span the prefix boundary.
+        var length = GetWireLength(key, bytes);
+        var rented = ArrayPool<byte>.Shared.Rent(length);
+
+        try
+        {
+            var written = WritePayload(key, bytes, rented);
+            return Utf8String.GetString(rented.AsSpan(0, written));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(rented);
+        }
+    }
 
     /// <summary>Hashes only a nonempty first tag, including a tag split across the prefix boundary.</summary>
     internal bool TryGetTaggedSlot(string? key, ReadOnlyMemory<byte> bytes, out int slot)

@@ -166,21 +166,34 @@ public readonly struct RespireResult : IDisposable, IReadOnlyList<RespireResult>
             return value.AsDouble();
         }
 
-        var text = value.AsString();
+        if (value.Type == RespireDataType.Integer)
+        {
+            return value.AsInteger();
+        }
+
+        if (!IsTextual(value.Type))
+        {
+            throw new FormatException($"A {value.Type} reply cannot be read as a double.");
+        }
+
+        var text = value.AsSpan();
 
         if (ReplyDouble.TryParse(text, out double parsed))
         {
             return parsed;
         }
 
-        return text switch
+        if (text.SequenceEqual("inf"u8) || text.SequenceEqual("+inf"u8))
         {
-            "inf" or "+inf" => double.PositiveInfinity,
-            "-inf" => double.NegativeInfinity,
-            _ => throw new FormatException(IsTextual(value.Type)
-                ? $"The {value.Type} reply {DescribeText(in value)} is not a valid double."
-                : $"A {value.Type} reply cannot be read as a double."),
-        };
+            return double.PositiveInfinity;
+        }
+
+        if (text.SequenceEqual("-inf"u8))
+        {
+            return double.NegativeInfinity;
+        }
+
+        throw new FormatException($"The {value.Type} reply {DescribeText(in value)} is not a valid double.");
     }
 
     /// <summary>
