@@ -10,8 +10,9 @@ from unittest import mock
 
 import yaml
 
-from PerformanceGate import (DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX, ROOT, confirm, detect, fallback_files, identity,
-                             judge, limits, load_catalog, main, matrix, select, summary, validate)
+from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX, ROOT,
+                             changed_classes, confirm, detect, fallback_files, identity, judge, limits, load_catalog, main,
+                             matrix, select, summary, validate)
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
@@ -120,17 +121,20 @@ class CatalogTests(unittest.TestCase):
         catalog["classes"][0]["regression-threshold"] = 10
         self.assertNotIn("regression_threshold", matrix(catalog, ["parser"])["include"][0])
 
-    def test_allocation_tolerance_must_be_a_non_negative_byte_count(self):
-        for value, valid in ((0, True), (128, True), (-1, False), (1.5, False), (True, False), ("64", False)):
+    def test_allocation_tolerance_must_be_a_byte_count_above_the_default(self):
+        error = "parser: allocation-tolerance must be a number of bytes above the default 23 B"
+        for value, valid in ((24, True), (128, True), (23, False), (0, False), (-1, False), (1.5, False), (True, False),
+                             ("64", False)):
             with self.subTest(value=value):
                 catalog = json.loads(json.dumps(SAMPLE))
                 catalog["classes"][0]["allocation-tolerance"] = value
                 errors = [error for error in validate(catalog) if "allocation-tolerance" in error]
-                self.assertEqual(errors, [] if valid else ["parser: allocation-tolerance must be a non-negative number of bytes"])
+                self.assertEqual(errors, [] if valid else [error])
 
-    def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_zero(self):
+    def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_one_byte_under_the_smallest_object(self):
+        self.assertEqual(DEFAULT_ALLOCATION_TOLERANCE, 23)
         catalog = json.loads(json.dumps(SAMPLE))
-        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset(), frozenset(), frozenset(), frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 23, frozenset(), frozenset(), frozenset(), frozenset()))
         catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
         self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset(), frozenset()))
         self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
@@ -289,6 +293,45 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(reasons["parser"], ["src/Respire/Protocol/RespParser.cs", "src/Respire/Protocol/RespWriter.cs"])
         self.assertEqual(reasons["cache"], ["src/Respire/Protocol/RespWriter.cs"])
 
+    def test_catalog_change_selects_every_class_without_the_base_catalog(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["shared"].append(CATALOG_PATH)
+        self.assertEqual(select(catalog, [CATALOG_PATH])[0], ["parser", "cache"])
+
+    def test_catalog_change_selects_only_the_classes_it_edits(self):
+        base = json.loads(json.dumps(SAMPLE))
+        base["shared"].append(CATALOG_PATH)
+        edited = json.loads(json.dumps(base))
+        edited["classes"][1]["allocation-tolerance"] = 64
+        names, reasons = select(edited, [CATALOG_PATH], base)
+        self.assertEqual(names, ["cache"])
+        self.assertEqual(reasons["cache"], [CATALOG_PATH])
+
+    def test_catalog_change_selects_new_classes(self):
+        base = json.loads(json.dumps(SAMPLE))
+        base["classes"].pop()
+        self.assertEqual(changed_classes(SAMPLE, base), {"cache"})
+        self.assertEqual(select(SAMPLE, [CATALOG_PATH], base)[0], ["cache"])
+
+    def test_catalog_change_to_selection_lists_or_removed_classes_selects_nothing(self):
+        base = json.loads(json.dumps(SAMPLE))
+        base["classes"].append(dict(base["classes"][0], name="removed"))
+        edited = json.loads(json.dumps(SAMPLE))
+        edited["fallback"].append("src/Respire.Json/*.cs")
+        edited["unmeasured"].append("benchmarks/Respire.Benchmarks/OtherBenchmarks.cs")
+        self.assertEqual(select(edited, [CATALOG_PATH], base)[0], [])
+
+    def test_catalog_change_still_combines_with_other_changed_files(self):
+        edited = json.loads(json.dumps(SAMPLE))
+        edited["classes"][1]["allocation-tolerance"] = 64
+        self.assertEqual(select(edited, [CATALOG_PATH, "src/Respire/Protocol/RespParser.cs"], SAMPLE)[0], ["parser", "cache"])
+        self.assertEqual(select(edited, [CATALOG_PATH, ".github/workflows/benchmark-compare.yml"], SAMPLE)[0],
+                         ["parser", "cache"])
+
+    def test_repository_catalog_lists_itself_as_shared(self):
+        # Without the base catalog (for example the nightly gate), a catalog change still selects every class.
+        self.assertIn(CATALOG_PATH, load_catalog()["shared"])
+
     def test_repository_catalog_selects_cache_classes_for_cache_changes(self):
         names, _ = select(load_catalog(), ["src/Respire/RespireClientSideCache.Coalescing.cs"])
         self.assertTrue(names)
@@ -328,6 +371,21 @@ class MatrixTests(unittest.TestCase):
             self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
             self.assertIn("| parser | `src/Respire/Protocol/RespParser.cs` |", (root / "summary").read_text())
             self.assertNotIn("No class claims these files", (root / "summary").read_text())
+
+    def test_plan_with_the_base_catalog_selects_only_edited_classes(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            edited = json.loads(json.dumps(SAMPLE))
+            edited["classes"][0]["regression-threshold"] = 10
+            (root / "catalog.json").write_text(json.dumps(edited), encoding="utf-8")
+            (root / "base.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
+            (root / "changed.txt").write_text(CATALOG_PATH + "\n", encoding="utf-8")
+            environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"):
+                self.assertEqual(main(["plan", "--catalog", str(root / "catalog.json"), "--base-catalog", str(root / "base.json"),
+                                       "--changed", str(root / "changed.txt")]), 0)
+            outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
+            self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
 
     def test_summary_lists_fallback_files(self):
         changed = ["src/Respire/RespireClient.cs"]
@@ -431,11 +489,13 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(kinds("Scenario=CoalescedSingle", 7018), [])
         self.assertEqual(kinds("Scenario=CoalescedSingle", 7019), ["allocation"])
         self.assertEqual(kinds("Count=2&Scenario=CoalescedSingle", 7018), [])
-        self.assertEqual(kinds("Scenario=DefaultSingle", 6891), ["allocation"])
-        self.assertEqual(kinds("Scenario=CoalescedSingleton", 6891), ["allocation"])
+        # Cases outside the scope keep the default tolerance, so one new object per operation is flagged.
+        self.assertEqual(kinds("Scenario=DefaultSingle", 6913), [])
+        self.assertEqual(kinds("Scenario=DefaultSingle", 6914), ["allocation"])
+        self.assertEqual(kinds("Scenario=CoalescedSingleton", 6914), ["allocation"])
         findings = detect(phases(*(case(100, 98, 102, allocated, parameters="Scenario=DefaultSingle")
                                    for allocated in (24, 48, 24))), 5.0, 128, scoped)
-        self.assertIn("tolerance 0 B", findings[0]["detail"])
+        self.assertIn("tolerance 23 B", findings[0]["detail"])
 
     def test_catalog_tolerances_clear_measured_baseline_noise(self):
         # Suspected at zero tolerance on a change that cannot reach either fixture (A / candidate / B bytes per operation).
@@ -447,11 +507,11 @@ class DetectionTests(unittest.TestCase):
             for a, candidate, b in measurements:
                 with self.subTest(name=name, candidate=candidate):
                     cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (a, candidate, b)]
-                    self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0)], ["allocation"])
+                    self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, 0)], ["allocation"])
                     self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
 
     def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
-        cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 97, 96)]
+        cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 120, 96)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *limits(load_catalog(), "cache-query-hash"))],
                          ["allocation"])
 
@@ -503,20 +563,38 @@ class DetectionTests(unittest.TestCase):
                   for interval in ((100, 98, 102), (110, 108, 112), (100, 98, 102))]
         self.assertEqual([finding["kind"] for finding in detect(phases(*slower), *limits(catalog, "cache-classification"))],
                          ["latency"])
-        grown = [case(100, 98, 102, allocated, method="Set10KiB", parameters="") for allocated in (96, 97, 96)]
+        grown = [case(100, 98, 102, allocated, method="Set10KiB", parameters="") for allocated in (96, 120, 96)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*grown), *limits(catalog, "large-command-serialization"))],
                          ["allocation"])
-        grown = [case(100, 98, 102, allocated, method="MGet", parameters="Count=100") for allocated in (5624, 5625, 5624)]
+        grown = [case(100, 98, 102, allocated, method="MGet", parameters="Count=100") for allocated in (5624, 5648, 5624)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*grown), *limits(catalog, "aggregate-payload"))],
                          ["allocation"])
 
-    def test_single_reply_socket_tolerance_still_flags_one_new_object_per_operation(self):
-        # The tolerance stays below the smallest 64-bit object (24 B), so one new allocation per call is still caught.
-        gate = limits(load_catalog(), "single-reply-socket")
+    def test_default_tolerance_still_flags_one_new_object_per_operation(self):
+        # The default stays below the smallest 64-bit object (24 B), so one new allocation per call is still caught.
         for a, candidate, b in ((0, 24, 0), (280, 304, 280)):
             with self.subTest(candidate=candidate):
                 cases = [case(100, 98, 102, allocated, method="Get64", parameters="") for allocated in (a, candidate, b)]
-                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *gate)], ["allocation"])
+                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *limits(load_catalog(), "single-reply-socket"))],
+                                 ["allocation"])
+                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0)], ["allocation"])
+
+    def test_default_tolerance_clears_amortized_noise_confirmed_on_an_unrelated_change(self):
+        # Gate runs 50538496246 and 50558633952 on one head of a client-cache change, which none of these fixtures reach
+        # (A / candidate / B bytes per operation). The last two were confirmed by the repeat at a 0 B default.
+        catalog = load_catalog()
+        noise = [("connection-contention", "ConcurrentGetPipelines", "", (166, 170, 163)),
+                 ("connection-contention", "ConcurrentGetPipelines", "", (160, 173, 162)),
+                 ("idle-read-watchdog-values", "GetLargeBytes", "WatchdogEnabled=False", (1048862, 1048876, 1048866)),
+                 ("idle-read-watchdog-pipelines", "ConcurrentGetPipelines", "WatchdogEnabled=True", (214, 217, 214)),
+                 ("byte-get", "GetBytes", "PayloadLength=1024", (1048, 1049, 1048)),
+                 ("command-retry", "TypedLength", "Policy=Disabled", (0, 1, 0)),
+                 ("single-reply-socket", "Get64", "", (280, 281, 280))]
+        for name, method, parameters, allocated in noise:
+            with self.subTest(name=name, allocated=allocated):
+                cases = [case(100, 98, 102, bytes_, method=method, parameters=parameters) for bytes_ in allocated]
+                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, 0)], ["allocation"])
+                self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
 
     def test_one_slow_candidate_launch_does_not_raise_a_suspicion_for_a_fastest_launch_method(self):
         launches = frozenset({"Parse"})
@@ -671,7 +749,7 @@ class VerdictTests(unittest.TestCase):
 
     def test_a_case_suspected_only_in_the_repeat_is_reported_without_failing(self):
         with TemporaryDirectory() as directory:
-            allocating = case(100, 98, 102, 8)
+            allocating = case(100, 98, 102, 24)
             code, text = self.run_verdict(Path(directory), (BASE, allocating, BASE))
             self.assertEqual(code, 0)
             self.assertIn("which the first measurement did not", text)

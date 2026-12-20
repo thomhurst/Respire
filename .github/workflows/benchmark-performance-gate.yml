@@ -38,9 +38,20 @@ jobs:
           # The candidate is the pull request merge; its first parent is the base it merges into.
           test "$(git show -s --format=%P HEAD | wc -w)" -eq 2
           git diff --no-renames --name-only HEAD^1 HEAD > changed-files.txt
+          # With the base catalog, a catalog edit selects only the classes it changes.
+          if git cat-file -e HEAD^1:benchmarks/performance-gate.json 2>/dev/null; then
+            git show HEAD^1:benchmarks/performance-gate.json > base-catalog.json
+          fi
       - name: Plan the comparison matrix
         id: plan
-        run: python3 scripts/workflows/PerformanceGate.py plan --changed changed-files.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=()
+          if [ -f base-catalog.json ]; then
+            base=(--base-catalog base-catalog.json)
+          fi
+          python3 scripts/workflows/PerformanceGate.py plan --changed changed-files.txt "${base[@]}"
 
   compare:
     name: ${{ matrix.name }}
