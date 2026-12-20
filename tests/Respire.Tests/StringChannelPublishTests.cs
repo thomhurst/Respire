@@ -1,8 +1,10 @@
+using System.Text;
 using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -32,13 +34,21 @@ public class StringChannelPublishTests
         for (var i = 0; i < received.Length; i += 2)
         {
             await Assert.That(received[i].Length).IsEqualTo(3);
-            await Assert.That(received[i].SelectMany(argument => argument).ToArray())
-                .IsEquivalentTo(received[i + 1].SelectMany(argument => argument).ToArray());
+            await Assert.That(received[i + 1].Length).IsEqualTo(3);
+
+            for (var argument = 0; argument < 3; argument++)
+            {
+                await Assert.That(received[i][argument].AsSpan().SequenceEqual(received[i + 1][argument])).IsTrue();
+            }
         }
+
+        byte[] binaryChannel = [0xff, 0x00, (byte)':', .. Encoding.UTF8.GetBytes("orders £ 😀")];
+        await AssertArgumentsAsync(received[4], "PUBLISH"u8.ToArray(), binaryChannel, "payload"u8.ToArray());
+        await AssertArgumentsAsync(received[6], "SPUBLISH"u8.ToArray(), binaryChannel, "payload"u8.ToArray());
 
         await Assert.That(server.ReceivedCommands.TakeLast(4)).IsEquivalentTo([
             "PUBLISH events:42:orders £ 😀 payload", "PUBLISH events:42:orders £ 😀 payload",
-            "SPUBLISH events:42:orders £ 😀 payload", "SPUBLISH events:42:orders £ 😀 payload"]);
+            "SPUBLISH events:42:orders £ 😀 payload", "SPUBLISH events:42:orders £ 😀 payload"], CollectionOrdering.Matching);
     }
 
     [Test]
@@ -70,19 +80,22 @@ public class StringChannelPublishTests
             expected = prefix is null ? expected : expected.Prepend(prefix.Bytes);
 
             await Assert.That(Serialize(RespireClient.ChannelArgument(prefix, channel)))
-                .IsEquivalentTo(Serialize(expected.AsValue()));
+                .IsEquivalentTo(Serialize(expected.AsValue()), CollectionOrdering.Matching);
         }
     }
 
     [Test]
+    [NotInParallel] // The child process measures allocations (AllocationMeasurement).
     public Task ChannelArgumentDoesNotAllocate() => StringChannelPublishAllocationProbe.RunAsync();
 
-    private static void Write(WriteBuffer buffer, RespireValue value)
+    private static async Task AssertArgumentsAsync(byte[][] actual, params byte[][] expected)
     {
-        buffer.Reset();
-        var writer = new RespWriter(buffer);
-        value.WriteTo(ref writer);
-        writer.Complete();
+        await Assert.That(actual.Length).IsEqualTo(expected.Length);
+
+        for (var i = 0; i < expected.Length; i++)
+        {
+            await Assert.That(actual[i].AsSpan().SequenceEqual(expected[i])).IsTrue();
+        }
     }
 
     private static byte[] Serialize(RespireValue value)
@@ -91,7 +104,7 @@ public class StringChannelPublishTests
 
         try
         {
-            Write(buffer, value);
+            StringChannelPublishAllocationProbe.Write(buffer, value);
             return buffer.WrittenMemory.ToArray();
         }
         finally

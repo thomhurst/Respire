@@ -114,7 +114,7 @@ internal static class StringChannelPublishAllocationProbe
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
-    private static void Write(WriteBuffer buffer, RespireValue value)
+    internal static void Write(WriteBuffer buffer, RespireValue value)
     {
         buffer.Reset();
         var writer = new RespWriter(buffer);
