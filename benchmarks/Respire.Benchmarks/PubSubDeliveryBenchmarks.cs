@@ -28,7 +28,7 @@ public class PubSubDeliveryBenchmarks
         _client = RespireClient.Create(new RespireOptions { Endpoints = [new("localhost", 6379)] });
         var hub = _client.Core.Hub;
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-        var routes = (ByteRouteDictionary<List<RespireSubscription>>[])typeof(SubscriptionHub).GetField("_routes", flags)!.GetValue(hub)!;
+        var routes = (Array)typeof(SubscriptionHub).GetField("_routes", flags)!.GetValue(hub)!;
         var subscriptions = new List<RespireSubscription>();
         _readers = new IAsyncEnumerator<RespireMessage>[Subscribers];
 
@@ -40,7 +40,11 @@ public class PubSubDeliveryBenchmarks
             _readers[i] = subscription.GetAsyncEnumerator();
         }
 
-        routes[(int)RespireSubscriptionKind.Channel].Add("events", subscriptions);
+        // The baseline stores a mutable List per route; the candidate stores an immutable array.
+        var channelRoutes = routes.GetValue((int)RespireSubscriptionKind.Channel)!;
+        var add = channelRoutes.GetType().GetMethod("Add")!;
+        object targets = add.GetParameters()[1].ParameterType.IsArray ? subscriptions.ToArray() : subscriptions;
+        add.Invoke(channelRoutes, [(RespireChannel)"events", targets]);
         _frame = RespValue.Array(RespValue.BulkString("message"),
             RespValue.BulkString("events"), RespValue.BulkString("payload"));
 

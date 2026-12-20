@@ -26,7 +26,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
     private readonly Lock _gate;
     private readonly Lock _reconnectStateGate = new();
     private readonly Queue<(RespireConnectionStateChange Change, bool ClusterSharded)> _pendingReconnectStates = [];
-    private readonly ByteRouteDictionary<List<RespireSubscription>>[] _routes =
+    // Receive loops read routes without _gate. Writers hold _gate and replace a route's array instead of
+    // mutating it, so a reader always enumerates a complete subscriber set.
+    private readonly ByteRouteDictionary<RespireSubscription[]>[] _routes =
         [new(), new(), new()];
     private readonly SemaphoreSlim _controlGate = new(1, 1);
     private readonly SemaphoreSlim _shardedControlGate = new(1, 1);
@@ -289,15 +291,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
                 foreach (var name in subscription.Names)
                 {
-                    if (!routes.TryGetValue(name, out var list))
-                    {
-                        list = [];
-                        // Equal byte routes may mix ordinary names and descriptors. Cache a
-                        // wire name so registration order cannot leak one caller's metadata.
-                        routes.Add(name.WithoutNotificationMetadata(), list);
-                    }
-
-                    list.Add(subscription);
+                    // Equal byte routes may mix ordinary names and descriptors. Cache a
+                    // wire name so registration order cannot leak one caller's metadata.
+                    AddRouteLocked(routes, name.WithoutNotificationMetadata(), subscription);
                 }
             }
 
@@ -687,13 +683,18 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
             foreach (var name in subscription.Names)
             {
-                if (routes.TryGetValue(name, out var list))
+                if (routes.TryGetValue(name, out var targets) && Array.IndexOf(targets, subscription) is var index and >= 0)
                 {
-                    list.Remove(subscription);
-
-                    if (list.Count == 0)
+                    if (targets.Length == 1)
                     {
                         routes.Remove(name);
+                    }
+                    else
+                    {
+                        var remaining = new RespireSubscription[targets.Length - 1];
+                        Array.Copy(targets, remaining, index);
+                        Array.Copy(targets, index + 1, remaining, index, remaining.Length - index);
+                        routes.Set(name, remaining);
                     }
                 }
 
@@ -710,6 +711,22 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
 
         return releasedRoutes;
+    }
+
+    /// <summary>Adds a subscriber by publishing a new array, so lock-free delivery never sees a partial update.</summary>
+    private static void AddRouteLocked(
+        ByteRouteDictionary<RespireSubscription[]> routes, RespireChannel name, RespireSubscription subscription)
+    {
+        if (!routes.TryGetValue(name, out var targets))
+        {
+            routes.Add(name, [subscription]);
+            return;
+        }
+
+        var extended = new RespireSubscription[targets.Length + 1];
+        targets.CopyTo(extended, 0);
+        extended[^1] = subscription;
+        routes.Set(name, extended);
     }
 
     private void AbandonConnection(RespireConnection connection)
@@ -1371,21 +1388,20 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         bool isPattern,
         ReadOnlySpan<byte> payload)
     {
-        List<(RespireSubscription Subscription, RespireSubscriptionGap Gap)>? drops = null;
-
-        lock (_gate)
+        // Routes are read without _gate, so delivery on one connection never waits for subscribe,
+        // unsubscribe or another connection's delivery. A stale route only reaches buffers that are
+        // completed (rejecting the write) or still subscribed. Each buffer re-checks the epoch under its
+        // own lock, which orders a stale write before any reconnect marker written after the epoch advanced.
+        if (_disposed || epoch != Volatile.Read(ref _connectionEpoch)
+            || !Routes(kind).TryGetValue(routeName, out var cachedRouteName, out var targets))
         {
-            // Validate and enqueue under the same gate that advances epochs and publishes
-            // reconnect markers. A route snapshot alone would leave a stale-writer window.
-            if (_disposed || epoch != _connectionEpoch
-                || !Routes(kind).TryGetValue(routeName, out var cachedRouteName, out var targets))
-            {
-                return;
-            }
-
-            var channelName = isPattern ? RespireChannel.FromOwnedBytes(channel.ToArray()) : cachedRouteName;
-            EnqueueMessage(targets, channelName, isPattern ? cachedRouteName : (RespireChannel?)null, payload, ref drops);
+            return;
         }
+
+        List<(RespireSubscription Subscription, RespireSubscriptionGap Gap)>? drops = null;
+        var channelName = isPattern ? RespireChannel.FromOwnedBytes(channel.ToArray()) : cachedRouteName;
+        EnqueueMessage(targets, channelName, isPattern ? cachedRouteName : (RespireChannel?)null, payload,
+            ref _connectionEpoch, epoch, ref drops);
         // User handlers and metric callbacks never run under the routing/buffer gates.
         RespireTelemetry.RecordReceivedMessage(kind == RespireSubscriptionKind.Sharded);
 
@@ -1398,8 +1414,9 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
     }
 
-    private void EnqueueMessage(List<RespireSubscription> targets, RespireChannel channel,
-        RespireChannel? pattern, ReadOnlySpan<byte> payload,
+    // Writes one message to each target buffer whose lock still observes currentEpoch == epoch.
+    private void EnqueueMessage(ReadOnlySpan<RespireSubscription> targets, RespireChannel channel,
+        RespireChannel? pattern, ReadOnlySpan<byte> payload, ref long currentEpoch, long epoch,
         ref List<(RespireSubscription Subscription, RespireSubscriptionGap Gap)>? drops)
     {
         RespireMessage? message = null;
@@ -1411,7 +1428,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
                 var now = DateTimeOffset.UtcNow;
                 var gap = new RespireSubscriptionGap(RespireSubscriptionGapReason.PayloadTooLarge, now, now, 1);
 
-                if (target.Buffer.WriteGap(gap))
+                if (target.Buffer.WriteGap(gap, ref currentEpoch, epoch))
                 {
                     (drops ??= []).Add((target, gap));
                 }
@@ -1421,7 +1438,7 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
 
             message ??= new RespireMessage(channel, pattern, payload.ToArray(), core.Options.Serializer);
 
-            if (target.Buffer.Write(message.Value) is { } dropped)
+            if (target.Buffer.Write(message.Value, ref currentEpoch, epoch) is { } dropped)
             {
                 (drops ??= []).Add((target, dropped));
             }
@@ -1580,6 +1597,6 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         _lifetimeCancellation.Dispose();
     }
 
-    private ByteRouteDictionary<List<RespireSubscription>> Routes(RespireSubscriptionKind kind)
+    private ByteRouteDictionary<RespireSubscription[]> Routes(RespireSubscriptionKind kind)
         => _routes[(int)kind];
 }

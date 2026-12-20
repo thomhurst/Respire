@@ -368,6 +368,137 @@ public class PubSubGapTests
         await Assert.That(outsideGate).IsTrue();
     }
 
+    [Test]
+    public async Task BufferRejectsWritesFromSupersededEpochAfterReconnectMarker()
+    {
+        var buffer = new SubscriptionBuffer(4, RespireSubscriptionOverflow.DropOldest);
+        var epoch = 1L;
+        await Assert.That(buffer.Write(Message("before"), ref epoch, 1)).IsNull();
+        // The hub advances the epoch before it writes the reconnect marker.
+        epoch = 2;
+        var now = DateTimeOffset.UtcNow;
+        await Assert.That(buffer.WriteGap(new(RespireSubscriptionGapReason.Reconnect, now, now), ref epoch, 2)).IsTrue();
+        await Assert.That(buffer.Write(Message("stale"), ref epoch, 1)).IsNull();
+        await Assert.That(buffer.WriteGap(new(RespireSubscriptionGapReason.PayloadTooLarge, now, now, 1), ref epoch, 1)).IsFalse();
+        await Assert.That(buffer.Write(Message("current"), ref epoch, 2)).IsNull();
+        buffer.Complete();
+        var items = new List<RespireMessage>();
+
+        await foreach (var item in buffer.ReadAllAsync())
+        {
+            items.Add(item);
+        }
+
+        await Assert.That(items.Count).IsEqualTo(3);
+        await Assert.That(items[0].Text).IsEqualTo("before");
+        await Assert.That(items[1].Gap!.Reason).IsEqualTo(RespireSubscriptionGapReason.Reconnect);
+        await Assert.That(items[2].Text).IsEqualTo("current");
+    }
+
+    [Test]
+    public async Task DeliveryRacingSubscribeAndUnsubscribeReachesEveryStableSubscriberInOrder()
+    {
+        const int produced = 20_000;
+#pragma warning disable RESP010
+        await using var client = RespireClient.Create(new RespireOptions { Endpoints = { new RespireEndpoint("127.0.0.1", 1) } });
+#pragma warning restore RESP010
+        var hub = client.Core.Hub;
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var gate = (Lock)typeof(SubscriptionHub).GetField("_gate", flags)!.GetValue(hub)!;
+        var routes = (ByteRouteDictionary<RespireSubscription[]>[])typeof(SubscriptionHub).GetField("_routes", flags)!.GetValue(hub)!;
+        var channelRoutes = routes[(int)RespireSubscriptionKind.Channel];
+        var addRoute = typeof(SubscriptionHub).GetMethod("AddRouteLocked", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        var removeRoutes = typeof(SubscriptionHub).GetMethod("RemoveRoutes", flags)!;
+        var deliver = typeof(SubscriptionHub).GetMethod("Deliver", flags)!.CreateDelegate<DeliverFrame>(hub);
+        var epoch = (long)typeof(SubscriptionHub).GetField("_connectionEpoch", flags)!.GetValue(hub)!;
+
+        RespireSubscription Subscribe()
+        {
+            var subscription = new RespireSubscription(hub, RespireSubscriptionKind.Channel, ["ch"], produced,
+                RespireSubscriptionOverflow.DropOldest);
+
+            lock (gate)
+            {
+                addRoute.Invoke(null, [channelRoutes, (RespireChannel)"ch", subscription]);
+            }
+
+            return subscription;
+        }
+
+        var first = Subscribe();
+        var second = Subscribe();
+        var delivering = 1;
+        var churned = 0;
+        var churnedDuringDelivery = false;
+        using var churnStarted = new ManualResetEventSlim();
+        var churn = Task.Run(() =>
+        {
+            try
+            {
+                do
+                {
+                    var transient = Subscribe();
+                    // Unsubscribe completes the buffer before it removes the route, as disposal does.
+                    transient.Buffer.Complete();
+                    removeRoutes.Invoke(hub, [transient]);
+                    Interlocked.Increment(ref churned);
+                    churnStarted.Set();
+                }
+                while (Volatile.Read(ref delivering) == 1);
+            }
+            finally { churnStarted.Set(); }
+        });
+        var producer = Task.Run(() =>
+        {
+            try
+            {
+                // Start delivering only once the churn task runs, so the two always overlap.
+                churnStarted.Wait();
+                Span<byte> payload = stackalloc byte[11];
+
+                for (var i = 0; i < produced; i++)
+                {
+                    if (i == produced / 2)
+                    {
+                        // Hold the second half until a whole churn iteration has run after the first half, so a
+                        // scheduler that serializes the tasks cannot pass the test without concurrent mutation.
+                        var before = Volatile.Read(ref churned);
+                        churnedDuringDelivery = SpinWait.SpinUntil(() => Volatile.Read(ref churned) > before + 1,
+                            TimeSpan.FromSeconds(30));
+                    }
+
+                    i.TryFormat(payload, out var written, provider: System.Globalization.CultureInfo.InvariantCulture);
+                    deliver(epoch, RespireSubscriptionKind.Channel, "ch"u8, "ch"u8, false, payload[..written]);
+                }
+            }
+            finally { Volatile.Write(ref delivering, 0); }
+        });
+        await producer;
+        await churn;
+        first.Buffer.Complete();
+        second.Buffer.Complete();
+
+        foreach (var stable in new[] { first, second })
+        {
+            var expected = 0;
+            var ordered = true;
+
+            await foreach (var message in stable)
+            {
+                ordered &= message.Gap is null
+                    && message.Text == expected.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                expected++;
+            }
+
+            await Assert.That(ordered).IsTrue();
+            await Assert.That(expected).IsEqualTo(produced);
+        }
+
+        await Assert.That(churnedDuringDelivery).IsTrue();
+        await Assert.That(channelRoutes.TryGetValue("ch", out var remaining)).IsTrue();
+        await Assert.That(remaining).IsEquivalentTo([first, second]);
+    }
+
     private delegate void DeliverFrame(long epoch, RespireSubscriptionKind kind, ReadOnlySpan<byte> route,
         ReadOnlySpan<byte> channel, bool isPattern, ReadOnlySpan<byte> payload);
 

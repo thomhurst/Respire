@@ -38,9 +38,20 @@ internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverfl
 
     internal RespireSubscriptionGap? Write(RespireMessage message)
     {
+        var unversioned = 0L;
+        return Write(message, ref unversioned, 0);
+    }
+
+    /// <summary>Writes unless the buffer completed or <paramref name="currentEpoch"/> no longer equals <paramref name="epoch"/>.</summary>
+    /// <remarks>
+    /// The epoch is read under this buffer's lock. A writer that advances the epoch and then writes a marker
+    /// here therefore always places the marker after any message this call admitted.
+    /// </remarks>
+    internal RespireSubscriptionGap? Write(RespireMessage message, ref long currentEpoch, long epoch)
+    {
         lock (_gate)
         {
-            if (_completed)
+            if (_completed || Volatile.Read(ref currentEpoch) != epoch)
             {
                 return null;
             }
@@ -88,9 +99,16 @@ internal sealed class SubscriptionBuffer(int capacity, RespireSubscriptionOverfl
 
     internal bool WriteGap(RespireSubscriptionGap gap)
     {
+        var unversioned = 0L;
+        return WriteGap(gap, ref unversioned, 0);
+    }
+
+    /// <summary>Adds a marker unless the buffer completed or the epoch moved on, as for <see cref="Write(RespireMessage, ref long, long)"/>.</summary>
+    internal bool WriteGap(RespireSubscriptionGap gap, ref long currentEpoch, long epoch)
+    {
         lock (_gate)
         {
-            if (_completed)
+            if (_completed || Volatile.Read(ref currentEpoch) != epoch)
             {
                 return false;
             }

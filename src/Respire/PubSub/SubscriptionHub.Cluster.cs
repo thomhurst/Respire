@@ -117,12 +117,7 @@ internal sealed partial class SubscriptionHub
 
             foreach (var name in subscription.Names)
             {
-                if (!Routes(RespireSubscriptionKind.Sharded).TryGetValue(name, out var targets))
-                {
-                    Routes(RespireSubscriptionKind.Sharded).Add(name, targets = []);
-                }
-
-                targets.Add(subscription);
+                AddRouteLocked(Routes(RespireSubscriptionKind.Sharded), name, subscription);
             }
         }
     }
@@ -633,7 +628,8 @@ internal sealed partial class SubscriptionHub
 
     // Keep generation validation on the sharded receive path. The existing regular Deliver
     // method retains its epoch-only path and signature, avoiding generation branches on
-    // regular dispatch. Both paths enqueue under _gate and notify drops outside it.
+    // regular dispatch. Sharded ownership and confirmation are mutable gate state, so this path
+    // still enqueues under _gate; both paths notify drops outside it.
     private void DeliverPrimary(PrimarySubscriptionConnection primary, ReadOnlySpan<byte> channel, ReadOnlySpan<byte> payload)
     {
         List<(RespireSubscription Subscription, RespireSubscriptionGap Gap)>? drops = null;
@@ -647,7 +643,9 @@ internal sealed partial class SubscriptionHub
                 return;
             }
 
-            EnqueueMessage(targets, name, null, payload, ref drops);
+            // _gate already orders this write against ownership changes and recovery markers.
+            var unversioned = 0L;
+            EnqueueMessage(targets, name, null, payload, ref unversioned, 0, ref drops);
         }
 
         RespireTelemetry.RecordReceivedMessage(sharded: true);

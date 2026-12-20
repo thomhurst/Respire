@@ -145,17 +145,62 @@ public sealed class StreamedSetAllocationTests
         await Assert.That(reader.IsComplete).IsFalse();
     }
 
+    private const string FinalFrameProbeRuntime = "RESPIRE_FINAL_FRAME_ALLOCATION_PROBE_RUNTIME";
+
+    // Runner activity shares the process-wide no-GC reservation, and a CI run lost this
+    // test's region before its first snapshot. A fresh child keeps the exact zero assertion
+    // and the positive control without that interference. See docs/ALLOCATION_MEASUREMENT.md.
     [Test]
     [NotInParallel]
-    public async Task SuspendedFinalFrameWaitReusesItsStateMachine()
+    public Task SuspendedFinalFrameWaitReusesItsStateMachine()
+    {
+        var start = AsyncFlushSignalTests.CreateProbeStartInfo(Environment.ProcessPath,
+            Environment.GetEnvironmentVariable("DOTNET_HOST_PATH"), typeof(StreamedSetAllocationTests).Assembly.Location);
+        start.Environment[FinalFrameProbeRuntime] = Environment.Version.ToString();
+        return AsyncFlushSignalTests.RunProbeAsync(start, TimeSpan.FromSeconds(30));
+    }
+
+    internal static int? RunIsolatedAllocationProbe()
+    {
+        var expectedRuntime = Environment.GetEnvironmentVariable(FinalFrameProbeRuntime);
+
+        if (expectedRuntime is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            if (expectedRuntime != Environment.Version.ToString())
+            {
+                throw new InvalidOperationException(
+                    $"Final-frame probe expected runtime {expectedRuntime}, got {Environment.Version}.");
+            }
+
+            MeasureSuspendedFinalFrameWaits();
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine(error);
+            return 1;
+        }
+    }
+
+    private static void MeasureSuspendedFinalFrameWaits()
     {
         MeasureFinalFrameWaits(64, false);
         MeasureFinalFrameWaits(4, true);
         var allocation = AllocationMeasurement.WithoutConcurrentGc(() => MeasureFinalFrameWaits(16, false));
         var control = AllocationMeasurement.WithoutConcurrentGc(() => MeasureFinalFrameWaits(16, true));
         Console.WriteLine($"Suspended final-frame waits: {allocation / 16} B/op; positive control: {control / 16} B/op");
-        await Assert.That(allocation).IsEqualTo(0);
-        await Assert.That(control).IsGreaterThanOrEqualTo(16 * 37);
+
+        if (allocation != 0 || control < 16 * 37)
+        {
+            throw new InvalidOperationException(
+                $"Suspended final-frame waits allocated {allocation} bytes (expected 0). " +
+                $"Positive control allocated {control} bytes (expected at least {16 * 37}).");
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

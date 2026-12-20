@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Respire.Commands;
 using Respire.Networking;
@@ -706,7 +707,7 @@ internal sealed partial class SubscriptionHub
         List<(RespireSubscription Subscription, RespireSubscriptionGap Gap)>? drops = null;
         // The node gate, not the hub-wide _gate: primaries deliver independently, and control
         // operations on other nodes never block this receive loop. Validate and enqueue under
-        // the gate that retirement, route changes and reconnect gaps use, as Deliver does.
+        // the gate that retirement, route changes and reconnect gaps use, as DeliverPrimary does.
         lock (node.Gate)
         {
             if (_disposed || !IsCurrentNotificationEpoch(node, epoch) || node.Retired
@@ -717,10 +718,12 @@ internal sealed partial class SubscriptionHub
             // Copy only after a route matched, so a frame for a route that was just removed
             // allocates nothing. Only this node's receive loop and rare route writers contend
             // for this gate, so the copy does not hold up other primaries.
-            EnqueueMessage(targets,
+            // The node gate also orders this write against the node's reconnect markers.
+            var unversioned = 0L;
+            EnqueueMessage(CollectionsMarshal.AsSpan(targets),
                 pattern ? RespireChannel.FromOwnedBytes(channel.ToArray()) : cachedName,
                 pattern ? cachedName : (RespireChannel?)null,
-                payload, ref drops);
+                payload, ref unversioned, 0, ref drops);
         }
 
         RespireTelemetry.RecordReceivedMessage(sharded: false);

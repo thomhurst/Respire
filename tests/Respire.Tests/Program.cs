@@ -21,6 +21,7 @@ internal static class Program
             ?? ScriptingEngineAllocationProbe.RunIfRequested()
             ?? StringChannelPublishAllocationProbe.RunIfRequested()
             ?? TransactionAdmissionAllocationProbe.RunIfRequested()
+            ?? StreamedSetAllocationTests.RunIsolatedAllocationProbe()
             ?? StandaloneBatchFlushTests.RunIsolatedAllocationProbe();
         // TUnit 1.76.0 supplies this helper; keep the centrally pinned package and entry point in sync.
         return probeResult is { } exitCode
