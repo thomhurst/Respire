@@ -195,20 +195,39 @@ jobs:
                   summary.write(f'| {method} | ' + ' | '.join(f'{value:.2f}' for value in values) + ' |\n')
           Path('results/cpu-summary.json').write_text(json.dumps(counters, indent=2))
           Path('results/cpu-launches.json').write_text(json.dumps(launch_counters, indent=2))
-      - name: Require the replica CPU and prepared-allocation improvements
+      - name: Require replica routing CPU and prepared-allocation improvements
         shell: python
         run: |
           import json
           from pathlib import Path
 
+          # The prepared routes measure only replica selection, so a routing change shows up
+          # in their whole-process CPU and must improve against both bracketing controls.
+          prepared = ('PreparedReplicaRoute', 'PreparedTwoReplicaRoute', 'PreparedTwoConnectionReplicaRoute')
           cpu = json.loads(Path('results/cpu-summary.json').read_text())
-          for method in ('PreparedReplicaRoute', 'ReplicaStringSingle', 'ReplicaStringConcurrent50'):
+          for method in prepared:
               candidate = cpu['candidate'][method]
               assert candidate < min(cpu['baseline-a'][method], cpu['baseline-b'][method]), (
-                  'Replica CPU must improve against both bracketing controls', method, cpu)
+                  'Replica routing CPU must improve against both bracketing controls', method, cpu)
+
+          # The end-to-end replica reads spend tens of microseconds of CPU per round trip, which
+          # hides a routing saving of tens of nanoseconds. BenchmarkDotNet's pilot can also double
+          # one launch's invocation count, which moved that launch's CPU per operation by about
+          # 20% in a primary control that no replica change reaches. These cases must not regress:
+          # the candidate's best launch must stay within 5% of the slowest baseline launch.
+          launches = json.loads(Path('results/cpu-launches.json').read_text())
+          for method in ('ReplicaStringSingle', 'ReplicaStringConcurrent50', 'TwoReplicaStringSingle',
+                         'TwoConnectionReplicaStringSingle'):
+              per_launch = {phase: [record['cpuNanosecondsPerOperation'] for record in launches[phase][method]]
+                            for phase in ('baseline-a', 'candidate', 'baseline-b')}
+              slowest_baseline = max(per_launch['baseline-a'] + per_launch['baseline-b'])
+              assert min(per_launch['candidate']) <= slowest_baseline * 1.05, (
+                  'Replica read CPU must not regress against the bracketing controls', method, per_launch)
+
           reports = list(Path('results/candidate/results').glob('*-report-full-compressed.json'))
           cases = {case['Method']: case for case in json.loads(reports[0].read_text())['Benchmarks']}
-          assert cases['PreparedReplicaRoute']['Memory']['BytesAllocatedPerOperation'] == 0
+          for method in prepared:
+              assert cases[method]['Memory']['BytesAllocatedPerOperation'] == 0, method
           # A green guard still requires review of all latency distributions, allocation rows,
           # primary controls and launch CPU dispersion before this performance change can merge.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

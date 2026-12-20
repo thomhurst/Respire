@@ -40,6 +40,7 @@ public class TransactionCommitShapeTests
         {
             try
             {
+#pragma warning disable RESP009 // The scratch buffer is thread-static, so each probe must finish on this dedicated thread.
                 using (var reply = connection.SendTransactionAsync(body, commandCount: 1).AsTask().GetAwaiter().GetResult())
                 {
                     committed = reply.AsArray()[0].AsString();
@@ -49,6 +50,7 @@ public class TransactionCommitShapeTests
                 // Control: an ordinary small command still serializes through the scratch.
                 connection.SendAsync(new Cmd1(Verbs.Get, "k")).AsTask().GetAwaiter().GetResult().Dispose();
                 afterCommand = scratch.GetValue(null);
+#pragma warning restore RESP009
             }
             catch (Exception error)
             {

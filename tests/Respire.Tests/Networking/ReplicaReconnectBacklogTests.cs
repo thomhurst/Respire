@@ -750,9 +750,9 @@ public class ReplicaReconnectBacklogTests
 #pragma warning restore RESP010
         var router = client.Core.ReadRouter;
         var endpoints = ReadEndpointRouter.Order(client.Core.Options.ReplicaEndpoints);
-        var rotation = typeof(ReadEndpointRouter).GetField("_nextReplica",
-            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
-        rotation.SetValue(router, Array.FindIndex(endpoints, endpoint => endpoint.Port == healthy.Port) - 1);
+        var rotation = (ReadEndpointRouter.SelectionCursor)typeof(ReadEndpointRouter).GetField("_nextReplica",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(router)!;
+        Volatile.Write(ref rotation.Value, Array.FindIndex(endpoints, endpoint => endpoint.Port == healthy.Port) - 1);
         await router.GetConnectionAsync(RespireReadFrom.Replica, default, default);
 
         if (requiredValidation)
@@ -772,7 +772,7 @@ public class ReplicaReconnectBacklogTests
         }
 
         cold.SuppressReply = command => command == "ROLE";
-        rotation.SetValue(router, Array.FindIndex(endpoints, endpoint => endpoint.Port == cold.Port) - 1);
+        Volatile.Write(ref rotation.Value, Array.FindIndex(endpoints, endpoint => endpoint.Port == cold.Port) - 1);
         var selected = await router.SelectForDispatchAsync(client.BacklogPolicy, RespireReadFrom.Replica, default, default).AsTask().WaitAsync(Limit);
         await Assert.That(selected?.Port).IsEqualTo(healthy.Port);
         await Assert.That(router.IsBacklogDraining).IsFalse();
