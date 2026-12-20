@@ -1,9 +1,9 @@
 diff --git b/src/Respire/RespireClient.ReadySend.cs a/src/Respire/RespireClient.ReadySend.cs
 new file mode 100644
-index 0000000..4674d8b
+index 0000000..9ff8c83
 --- /dev/null
 +++ a/src/Respire/RespireClient.ReadySend.cs
-@@ -0,0 +1,341 @@
+@@ -0,0 +1,354 @@
 +using System.Runtime.CompilerServices;
 +using Respire.Commands;
 +using Respire.Infrastructure;
@@ -24,8 +24,21 @@ index 0000000..4674d8b
 +        // scripting commands need here; the ready send captures that decision once afterwards.
 +        => _core.CommandRetries is null && !RespireTelemetry.Source.HasListeners()
 +            && (!ScriptingEngineInfo.IsScriptingCommand(operation) || !RespireTelemetry.IsCommandMetricEnabled(operation))
-+            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
++            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None
++                || CanUseReadyClusterRead(operation, in command))
 +            && (ReadCache is null || !command.GetClientCacheMetadata(operation).CacheableRead);
++
++    // Cluster Replica, ReplicaPreferred and PrimaryPreferred reads can take the ready cluster
++    // send: ClusterRouter.TryAcquireReadyReadConnection serves their warm first candidate and the
++    // reply source replays redirects, retirement and role fallback under the same policy.
++    // Hedging, latency bands, availability-zone and Nearest selection keep the routed path, and
++    // scripts keep it for their replica cache-miss handling.
++    private bool CanUseReadyClusterRead<TCommand>(string operation, in TCommand command)
++        where TCommand : struct, IRespCommand
++        => command.ReadKind == ReadCommandKind.Read
++            && _readFrom is (RespireReadFrom.Replica or RespireReadFrom.ReplicaPreferred or RespireReadFrom.PrimaryPreferred)
++            && _core is { Cluster: not null, HedgedReads: null, Options.ReplicaLatencyTolerance: null }
++            && !ScriptingEngineInfo.IsScriptingCommand(operation);
 +
 +    private ValueTask<RespValue> SendOnReadyPrimaryAsync<TCommand>(
 +        string operation, RespireConnectionMultiplexer multiplexer, in TCommand command,
@@ -346,10 +359,10 @@ index 0000000..4674d8b
 +        => await ValueTask.FromException<TResult>(error).ConfigureAwait(false);
 +}
 diff --git b/src/Respire/RespireClient.cs a/src/Respire/RespireClient.cs
-index c32a16e..7b16e33 100644
+index c813d64..eb93fc5 100644
 --- b/src/Respire/RespireClient.cs
 +++ a/src/Respire/RespireClient.cs
-@@ -7561,61 +7561,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -7906,61 +7906,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                  // Redis response, not user converter work (conversion runs at the caller).
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -415,7 +428,7 @@ index c32a16e..7b16e33 100644
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -7717,61 +7666,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8068,61 +8017,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                  // CommandTimeout is enforced by the connection's deadline sweep.
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -480,7 +493,7 @@ index c32a16e..7b16e33 100644
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -7808,60 +7706,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8165,60 +8062,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
              {
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -544,7 +557,7 @@ index c32a16e..7b16e33 100644
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -8064,294 +7911,4 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8433,307 +8279,4 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
  
          return result;
      }
@@ -558,8 +571,21 @@ index c32a16e..7b16e33 100644
 -        // scripting commands need here; the ready send captures that decision once afterwards.
 -        => _core.CommandRetries is null && !RespireTelemetry.Source.HasListeners()
 -            && (!ScriptingEngineInfo.IsScriptingCommand(operation) || !RespireTelemetry.IsCommandMetricEnabled(operation))
--            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
+-            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None
+-                || CanUseReadyClusterRead(operation, in command))
 -            && (ReadCache is null || !command.GetClientCacheMetadata(operation).CacheableRead);
+-
+-    // Cluster Replica, ReplicaPreferred and PrimaryPreferred reads can take the ready cluster
+-    // send: ClusterRouter.TryAcquireReadyReadConnection serves their warm first candidate and the
+-    // reply source replays redirects, retirement and role fallback under the same policy.
+-    // Hedging, latency bands, availability-zone and Nearest selection keep the routed path, and
+-    // scripts keep it for their replica cache-miss handling.
+-    private bool CanUseReadyClusterRead<TCommand>(string operation, in TCommand command)
+-        where TCommand : struct, IRespCommand
+-        => command.ReadKind == ReadCommandKind.Read
+-            && _readFrom is (RespireReadFrom.Replica or RespireReadFrom.ReplicaPreferred or RespireReadFrom.PrimaryPreferred)
+-            && _core is { Cluster: not null, HedgedReads: null, Options.ReplicaLatencyTolerance: null }
+-            && !ScriptingEngineInfo.IsScriptingCommand(operation);
 -
 -    private ValueTask<RespValue> SendOnReadyPrimaryAsync<TCommand>(
 -        string operation, RespireConnectionMultiplexer multiplexer, in TCommand command,
