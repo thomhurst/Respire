@@ -36,9 +36,13 @@ threshold. A class can also list methods in `fastest-launch-methods`: a latency 
 methods also needs the candidate's fastest launch (process) to be slower than the slower baseline's
 fastest launch by more than the threshold. Use it for a case where a single process sometimes runs
 every iteration slowly on unchanged code; a real regression slows every launch. It writes a second
-matrix with only the suspected classes, which the workflow measures again. `verdict` turns the job results into
-one pass or fail, and fails on a suspected regression only when the repeat measurement shows it
-again.
+matrix with only the suspected classes, which the workflow measures again with
+`REPEAT_RUNTIME_ENVIRONMENT`. That setting turns off the JIT's loop alignment padding, which moves
+loop starts and the code addresses of methods compiled after them. A nanosecond case can be tens of
+percent slower only because of where one build's code lands, and a repeat with the same layout
+reproduces that exactly; with a different layout, a slowdown in the code itself still repeats while
+a placement effect is unlikely to. `verdict` turns the job results into one pass or fail, and fails
+on a suspected regression only when the repeat measurement shows it again.
 """
 
 import argparse
@@ -91,6 +95,8 @@ PARAMETER_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^,&=]+")
 PHASES = ("baseline-a", "candidate", "baseline-b")
 MEASURE_PREFIX = "performance-measure-"
 REPEAT_PREFIX = "performance-repeat-"
+# The repeat jobs pass this to benchmark-compare.yml as their runtime-environment input.
+REPEAT_RUNTIME_ENVIRONMENT = "DOTNET_JitAlignLoops=0"
 
 
 def load_catalog(path=CATALOG):
@@ -470,7 +476,8 @@ def assess(arguments):
     if suspected:
         rows = [(name, finding) for name, findings in suspected.items() for finding in findings]
         lines += [f"{len(rows)} suspected regressions in {len(suspected)} of {len(names)} classes. "
-                  "Those classes are measured again; the gate fails only on a regression the repeat shows again.", ""]
+                  f"Those classes are measured again with `{REPEAT_RUNTIME_ENVIRONMENT}`, which moves the measured code "
+                  "to different addresses; the gate fails only on a regression the repeat shows again.", ""]
         lines += findings_table(rows)
     else:
         lines.append(f"No suspected regression in {len(names)} classes.")
@@ -523,7 +530,8 @@ def verdict(arguments):
     known = {(name, finding["case"], finding["kind"]) for name, finding in confirmed + cleared}
     new = [(name, finding) for name, findings in repeated.items() for finding in findings
            if (name, finding["case"], finding["kind"]) not in known]
-    lines = ["## Performance gate verdict", ""]
+    lines = ["## Performance gate verdict", "",
+             f"The repeat measurement ran with `{REPEAT_RUNTIME_ENVIRONMENT}`, so its code layout differs from the first.", ""]
     if confirmed:
         lines += [f"{len(confirmed)} regressions confirmed by the repeat measurement:", ""] + findings_table(confirmed) + [""]
     if cleared:

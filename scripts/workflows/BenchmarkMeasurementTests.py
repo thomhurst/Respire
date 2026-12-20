@@ -14,7 +14,7 @@ PHASES = ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidat
 
 
 class BenchmarkMeasurementTests(unittest.TestCase):
-    def run_step(self, name, job='Medium', improvement='', interval_gate='false', returncodes=None):
+    def run_step(self, name, job='Medium', improvement='', interval_gate='false', returncodes=None, runtime_environment=''):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         document = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
         step = next(step for step in document['jobs']['compare']['steps'] if step.get('name') == name)
@@ -33,7 +33,8 @@ class BenchmarkMeasurementTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             variables = dict(GITHUB_WORKSPACE=directory, FRAMEWORK='net11.0', BENCH_FILTER='*Fixture*',
-                             BENCH_JOB=job, IMPROVEMENT_METHODS=improvement, INTERVAL_GATE=interval_gate)
+                             BENCH_JOB=job, IMPROVEMENT_METHODS=improvement, INTERVAL_GATE=interval_gate,
+                             RUNTIME_ENVIRONMENT=runtime_environment)
             previous = Path.cwd()
             try:
                 os.chdir(directory)
@@ -82,6 +83,25 @@ class BenchmarkMeasurementTests(unittest.TestCase):
             for phase, (_, arguments) in self.measurements(job=job).items():
                 with self.subTest(job=job, phase=phase):
                     self.assertIsNone(self.launches(arguments))
+
+    def test_no_runtime_environment_passes_no_environment_variables(self):
+        for phase, (_, arguments) in self.measurements().items():
+            with self.subTest(phase=phase):
+                self.assertNotIn('--envVars', arguments)
+
+    def test_runtime_environment_reaches_every_phase(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            measured = self.measurements(runtime_environment='DOTNET_JitAlignLoops=0 DOTNET_TieredPGO=1')
+        for phase, (_, arguments) in measured.items():
+            with self.subTest(phase=phase):
+                start = arguments.index('--envVars')
+                self.assertEqual(arguments[start + 1:start + 3], ['DOTNET_JitAlignLoops:0', 'DOTNET_TieredPGO:1'])
+                self.assertTrue(arguments[start + 3].startswith('--'))
+
+    def test_malformed_runtime_environment_fails_before_measuring(self):
+        for setting in ('DOTNET_JitAlignLoops', '1BAD=0', 'NAME=a:b'):
+            with self.subTest(setting=setting), self.assertRaisesRegex(AssertionError, 'Invalid runtime setting'):
+                self.run_step('Validate and measure against bracketing controls', runtime_environment=setting)
 
     def test_both_sources_restore_then_build_without_build_servers(self):
         commands = self.run_step('Build both pinned sources once')

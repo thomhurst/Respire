@@ -14,7 +14,7 @@ import yaml
 
 import NightlyPerformanceGate
 from NightlyPerformanceGate import previous_head, select_revisions
-from PerformanceGate import ROOT, load_catalog, matrix
+from PerformanceGate import CATALOG_PATH, REPEAT_RUNTIME_ENVIRONMENT, ROOT, load_catalog, matrix
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-nightly-performance.yml"
@@ -116,7 +116,7 @@ class PlanTests(unittest.TestCase):
         subprocess.run(["git", "commit", "-q", "-m", path], check=True)
         return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
 
-    def plan(self, runs, head, control="", wrap=True):
+    def plan(self, runs, head, control="", wrap=True, catalog=None):
         (self.root / "runs.json").write_text(json.dumps({"workflow_runs": runs} if wrap else runs))
         outputs, summary = self.root / "outputs", self.root / "summary"
         outputs.write_text("")
@@ -124,7 +124,7 @@ class PlanTests(unittest.TestCase):
         environment = {"GITHUB_OUTPUT": str(outputs), "GITHUB_STEP_SUMMARY": str(summary)}
         with mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(io.StringIO()) as stdout:
             code = NightlyPerformanceGate.main(["--runs", str(self.root / "runs.json"), "--run-number", "99", "--head", head,
-                                                "--control", control])
+                                                "--control", control, *(["--catalog", str(catalog)] if catalog else [])])
         values = dict(line.split("=", 1) for line in outputs.read_text().splitlines())
         self.stdout = stdout.getvalue()
         self.summary = summary.read_text()
@@ -146,6 +146,26 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(self.summary.startswith("## Nightly performance gate plan\n\nComparing"))
         self.assertNotIn("## Performance gate plan", self.summary)
         self.assertIn(entry["name"], self.summary)
+
+    def test_a_catalog_edit_selects_only_the_classes_it_changes(self):
+        catalog = load_catalog()
+        previous = self.commit(CATALOG_PATH, json.dumps(catalog, indent=2) + "\n")
+        edited = json.loads(json.dumps(catalog))
+        entry = edited["classes"][0]
+        entry["regression-threshold"] = float(entry.get("regression-threshold", 5)) + 1
+        head = self.commit(CATALOG_PATH, json.dumps(edited, indent=2) + "\n")
+        code, values = self.plan([run(1, previous, "2026-12-11T01:30:00Z")], head, catalog=self.root / CATALOG_PATH)
+        self.assertEqual(code, 0)
+        self.assertEqual([item["name"] for item in json.loads(values["matrix"])["include"]], [entry["name"]])
+        self.assertEqual(values["count"], "1")
+
+    def test_a_catalog_missing_at_the_control_selects_every_class(self):
+        catalog = load_catalog()
+        previous = self.commit("README.md", "one\n")
+        head = self.commit(CATALOG_PATH, json.dumps(catalog, indent=2) + "\n")
+        code, values = self.plan([run(1, previous, "2026-12-11T01:30:00Z")], head, catalog=self.root / CATALOG_PATH)
+        self.assertEqual(code, 0)
+        self.assertEqual(values["count"], str(len(catalog["classes"])))
 
     def test_a_plain_list_of_runs_is_read(self):
         previous = self.commit("README.md", "one\n")
@@ -265,7 +285,11 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(repeat["if"], "needs.assess.outputs.count != '0'")
         self.assertEqual(repeat["strategy"]["matrix"], "${{ fromJSON(needs.assess.outputs.matrix) }}")
         self.assertEqual(repeat["uses"], compare["uses"])
-        self.assertEqual(repeat["with"], compare["with"])
+        passed = dict(repeat["with"])
+        self.assertEqual(passed.pop("runtime-environment"), REPEAT_RUNTIME_ENVIRONMENT)
+        self.assertEqual(passed, compare["with"])
+        self.assertEqual(repeat["with"]["runtime-environment"],
+                         self.pr_workflow["jobs"]["repeat"]["with"]["runtime-environment"])
 
     def test_verdict_fails_on_a_regression_the_repeat_confirms(self):
         verdict, pr_verdict = self.workflow["jobs"]["verdict"], self.pr_workflow["jobs"]["verdict"]
