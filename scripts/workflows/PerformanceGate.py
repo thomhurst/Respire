@@ -7,7 +7,10 @@ use `fnmatch`, so `*` also matches `/`.
 Selection rules, applied to every changed file:
 
 - A file that matches a `shared` pattern (comparison infrastructure, the benchmark project, build
-  settings) selects every class.
+  settings) selects every class. The catalog itself is the exception when `plan` gets the base
+  revision's catalog: it then selects only the classes whose entry is new or differs from the base.
+  Its other keys (`shared`, `fallback`, `unmeasured`, the label) decide what is selected, not what a
+  class measures, so changing them selects nothing.
 - A file that is a class's fixture, or matches one of its `paths`, selects that class. Classes may
   claim overlapping paths on purpose: a file that several classes measure selects all of them.
 - A file that selects no class and matches an `unmeasured` pattern (a benchmark fixture that the
@@ -20,11 +23,13 @@ baseline A / candidate / baseline B results and lists suspected regressions: a c
 confidence interval sits above both baseline intervals and whose mean is slower than the slower
 baseline by more than the class's `regression-threshold` percent, or whose allocation per
 operation exceeds the larger baseline by more than the baselines' spread (the difference between
-them) plus the class's `allocation-tolerance` bytes. The default tolerance is 0, so a case whose
-baselines allocate the same amount is still flagged for any growth. A class can limit its tolerance
-to the cases whose BenchmarkDotNet parameters include one of its `allocation-tolerance-parameters`
-(for example `Scenario=CoalescedSingle`), or to the benchmark methods in its
-`allocation-tolerance-methods`; its other cases keep a tolerance of 0. Likewise a class can limit its
+them) plus the class's `allocation-tolerance` bytes. The default tolerance is 23 B, one byte less
+than the smallest .NET object on 64-bit: one new object per operation is still flagged, while the
+few bytes per operation that thread-pool, timer and GC allocation-context work adds to concurrent
+and large-payload cases are not. A class tolerance must exceed that default. A class can limit its
+tolerance to the cases whose BenchmarkDotNet parameters include one of its
+`allocation-tolerance-parameters` (for example `Scenario=CoalescedSingle`), or to the benchmark
+methods in its `allocation-tolerance-methods`; its other cases keep the default. Likewise a class can limit its
 `regression-threshold` to the methods in its `regression-threshold-methods`, for example
 nanosecond cases whose mean moves with JIT code placement; its other cases keep the default
 threshold. A class can also list methods in `fastest-launch-methods`: a latency suspicion on those
@@ -46,7 +51,8 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-CATALOG = ROOT / "benchmarks" / "performance-gate.json"
+CATALOG_PATH = "benchmarks/performance-gate.json"
+CATALOG = ROOT / CATALOG_PATH
 FIXTURE_ROOT = "benchmarks/Respire.Benchmarks/"
 JOBS = ("Short", "Default", "Medium")
 RUNNERS = ("ubuntu-latest", "windows-latest")
@@ -72,7 +78,11 @@ DEFAULTS = {
 REQUIRED = ("name", "fixture", "filter", "expected-case-count", "expected-methods", "paths")
 # Class keys that configure the gate itself rather than a benchmark-compare.yml input.
 DEFAULT_THRESHOLD = 5.0
-DEFAULT_ALLOCATION_TOLERANCE = 0
+# One byte less than the smallest .NET object on 64-bit (24 B), so one new object per operation is
+# still flagged. Amortized background work moves concurrent and large-payload cases by a few bytes
+# per operation on unchanged code; with a 0 B default the gate confirmed that noise on changes that
+# could not reach the measured code, and classes needed tolerances one at a time.
+DEFAULT_ALLOCATION_TOLERANCE = 23
 GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "regression-threshold-methods": "",
              "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE, "allocation-tolerance-parameters": "",
              "allocation-tolerance-methods": "", "fastest-launch-methods": ""}
@@ -141,8 +151,9 @@ def validate(catalog, files=None):
                 errors.append(f"{name}: regression-threshold must be a positive percentage")
         if "allocation-tolerance" in entry:
             value = entry["allocation-tolerance"]
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                errors.append(f"{name}: allocation-tolerance must be a non-negative number of bytes")
+            if isinstance(value, bool) or not isinstance(value, int) or value <= DEFAULT_ALLOCATION_TOLERANCE:
+                errors.append(f"{name}: allocation-tolerance must be a number of bytes above the default "
+                              f"{DEFAULT_ALLOCATION_TOLERANCE} B")
         if "allocation-tolerance-parameters" in entry:
             value = entry["allocation-tolerance-parameters"]
             if not isinstance(value, str) or not all(PARAMETER_ASSIGNMENT.fullmatch(item) for item in value.split(",")):
@@ -184,11 +195,26 @@ def validate(catalog, files=None):
     return errors
 
 
-def select(catalog, changed):
-    """Return selected class names in catalog order and the changed files behind each."""
+def changed_classes(catalog, base):
+    """Return the names of the classes whose catalog entry is new or differs from `base`."""
+    before = {entry.get("name"): entry for entry in base.get("classes", []) if isinstance(entry, dict)}
+    return {entry["name"] for entry in catalog["classes"] if before.get(entry["name"]) != entry}
+
+
+def select(catalog, changed, base=None):
+    """Return selected class names in catalog order and the changed files behind each.
+
+    `base` is the base revision's catalog. With it, a change to the catalog selects only the classes
+    whose entry changed instead of every class.
+    """
     classes = catalog["classes"]
     reasons = {entry["name"]: [] for entry in classes}
+    edited = changed_classes(catalog, base) if base is not None else None
     for path in changed:
+        if edited is not None and path == CATALOG_PATH:
+            for name in edited:
+                reasons[name].append(path)
+            continue
         if any(fnmatchcase(path, pattern) for pattern in catalog.get("shared", [])):
             for files in reasons.values():
                 files.append(path)
@@ -278,7 +304,8 @@ def plan(arguments):
         print("\n".join(errors), file=sys.stderr)
         return 1
     changed = [line.strip() for line in Path(arguments.changed).read_text(encoding="utf-8").splitlines() if line.strip()]
-    names, reasons = select(catalog, changed)
+    base = load_catalog(arguments.base_catalog) if arguments.base_catalog else None
+    names, reasons = select(catalog, changed, base)
     text = summary(names, reasons, changed, fallback_files(catalog, changed))
     outputs = {"matrix": json.dumps(matrix(catalog, names), separators=(",", ":")),
                "count": str(len(names))}
@@ -360,10 +387,10 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
     An allocation is suspected only when it exceeds the larger baseline by more than the spread
     between the two baselines plus `allocation_tolerance` bytes. Two baselines of the same code
     that differ show how much the case's allocation varies between runs; a candidate inside that
-    band is noise. Equal baselines leave only the tolerance, so with the default of 0 any growth
-    of a fixed allocation is suspected. When `tolerance_parameters` or `tolerance_methods` is not
-    empty, only a case whose BenchmarkDotNet parameters include one of those parameters, or whose
-    method is one of those methods, gets the tolerance; every other case gets 0. When
+    band is noise. Equal baselines leave only the tolerance, so with the default of 23 B one new
+    object per operation is still suspected. When `tolerance_parameters` or `tolerance_methods` is
+    not empty, only a case whose BenchmarkDotNet parameters include one of those parameters, or whose
+    method is one of those methods, gets the tolerance; every other case gets the default. When
     `threshold_methods` is not empty, only those methods get `threshold_percent`; every other case
     gets the default threshold.
 
@@ -400,7 +427,7 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
             if tolerance_parameters or tolerance_methods:
                 in_parameters = not tolerance_parameters.isdisjoint(candidate.get("Parameters", "").split("&"))
                 if not in_parameters and candidate["Method"] not in tolerance_methods:
-                    tolerance = 0
+                    tolerance = DEFAULT_ALLOCATION_TOLERANCE
             limit = max(allocated[0], allocated[2]) + spread + tolerance
             if allocated[1] > limit:
                 findings.append({"case": key, "label": label, "kind": "allocation",
@@ -519,6 +546,8 @@ def main(argv=None):
     plan_parser = commands.add_parser("plan", help="select classes from changed files")
     plan_parser.add_argument("--changed", required=True, help="file listing changed paths, one per line")
     plan_parser.add_argument("--catalog", default=str(CATALOG))
+    plan_parser.add_argument("--base-catalog", default="",
+                             help="the base revision's catalog; a catalog change then selects only the classes it edits")
     plan_parser.set_defaults(handler=plan)
     assess_parser = commands.add_parser("assess", help="list suspected regressions and the classes to repeat")
     assess_parser.add_argument("--matrix", required=True, help="the plan job's matrix output")
