@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Reflection;
@@ -838,6 +839,130 @@ public class DispatchResponseObservationTests
         await Assert.That(state.Observation.Attempts).IsEqualTo(0);
         await Assert.That(await next).IsEqualTo(42);
         await Assert.That(capture.Items.ToArray()).IsEquivalentTo(new[] { (true, 0), (false, 1) });
+    }
+
+    [Test]
+    public async Task StaleObservationCannotReachTheReusedOwner()
+    {
+        RespireTelemetry.ErrorObservation stale = default;
+        _ = DispatchResponseSource<StaleProbe>.Run(0, (_, observation) =>
+        {
+            stale = observation;
+            return new ValueTask<StaleProbe>(default(StaleProbe));
+        });
+        await Assert.That(stale.IsOpen).IsFalse();
+
+        RespireTelemetry.ErrorObservation current = default;
+        var completion = new TaskCompletionSource<StaleProbe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = DispatchResponseSource<StaleProbe>.Run(completion, (completion, observation) =>
+        {
+            current = observation;
+            return new ValueTask<StaleProbe>(completion.Task);
+        });
+
+        stale.UseEndpoint(new RespireEndpoint("stale", 1));
+        stale.SetAttempts(3);
+        stale.Retry();
+        await Assert.That(stale.IsOpen).IsFalse();
+        await Assert.That(current.IsOpen).IsTrue();
+        await Assert.That(current.Attempts).IsEqualTo(0);
+        await Assert.That(current.Endpoint).IsNull();
+
+        completion.SetResult(default);
+        _ = await response;
+        await Assert.That(current.IsOpen).IsFalse();
+    }
+
+    [Test]
+    public async Task StaleBorrowersRacingReuseNeverReachTheNextGeneration()
+    {
+        const int Iterations = 20_000;
+        const int MinimumStaleCalls = 1_000;
+        var staleEndpoint = new RespireEndpoint("stale", 1);
+        var currentEndpoint = new RespireEndpoint("current", 1);
+        StrongBox<RespireTelemetry.ErrorObservation>? published = null;
+        var violations = 0;
+        var staleCalls = 0;
+        var rentals = 0;
+        var landedWrites = 0;
+        using var stop = new CancellationTokenSource();
+        using var started = new ManualResetEventSlim();
+
+        RespireTelemetry.ErrorObservation RentAndFinish()
+        {
+            RespireTelemetry.ErrorObservation captured = default;
+            _ = DispatchResponseSource<RaceProbe>.Run(0, (_, observation) =>
+            {
+                if (!observation.IsOpen || observation.Attempts != 0 || observation.Endpoint is not null)
+                {
+                    Interlocked.Increment(ref violations);
+                }
+
+                // Positive control: a borrower of the open generation does reach the owner.
+                observation.UseEndpoint(currentEndpoint);
+
+                if (observation.Endpoint == currentEndpoint)
+                {
+                    landedWrites++;
+                }
+
+                captured = observation;
+                return new ValueTask<RaceProbe>(default(RaceProbe));
+            });
+            rentals++;
+
+            return captured;
+        }
+
+        // Publish a stale observation before the borrower starts, so it has stale work from its first iteration.
+        Volatile.Write(ref published, new StrongBox<RespireTelemetry.ErrorObservation>(RentAndFinish()));
+        var borrower = Task.Run(() =>
+        {
+            started.Set();
+
+            while (!stop.IsCancellationRequested)
+            {
+                var box = Volatile.Read(ref published)!;
+                box.Value.SetAttempts(7);
+                box.Value.UseEndpoint(staleEndpoint);
+                box.Value.Retry();
+                Interlocked.Increment(ref staleCalls);
+            }
+        });
+        var staleCallsDuringRentals = 0;
+
+        try
+        {
+            var borrowerStarted = started.Wait(TimeSpan.FromSeconds(30));
+            await Assert.That(borrowerStarted).IsTrue();
+            var deadline = Stopwatch.StartNew();
+
+            // Keep renting until the borrower has overlapped enough rentals, so the race is always exercised.
+            while (rentals < Iterations
+                || (Volatile.Read(ref staleCalls) < MinimumStaleCalls && deadline.Elapsed < TimeSpan.FromSeconds(30)))
+            {
+                Volatile.Write(ref published, new StrongBox<RespireTelemetry.ErrorObservation>(RentAndFinish()));
+            }
+
+            staleCallsDuringRentals = Volatile.Read(ref staleCalls);
+        }
+        finally
+        {
+            stop.Cancel();
+            await borrower;
+        }
+
+        await Assert.That(staleCallsDuringRentals).IsGreaterThanOrEqualTo(MinimumStaleCalls);
+        await Assert.That(landedWrites).IsEqualTo(rentals);
+        await Assert.That(violations).IsEqualTo(0);
+    }
+
+    private readonly struct StaleProbe
+    {
+    }
+
+    private readonly struct RaceProbe
+    {
     }
 
     [Test]

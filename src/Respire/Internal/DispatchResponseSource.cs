@@ -79,12 +79,15 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     private object? _continuationState;
     private ErrorObservation.FinalOwner _owner;
     private RespireEndpoint? _endpoint;
+    // Odd while a dispatch is open, even once it has finished. Begin and Finish each advance it,
+    // so an observation stays open only while the owner's generation still equals its own.
+    // Observations captured by async decorators can outlive their dispatch, so a stale borrower
+    // can reach the gate while a later rental runs Begin; a generation that has moved on rejects it.
     private long _generation;
     // Set under the gate whenever _owner holds a lease, so retry-free dispatches read
     // their attempt count without taking the gate. Only StartFailureOwner assigns a lease
     // to _owner, and Finish clears both together.
     private int _hasFailureOwner;
-    private bool _closed;
 
     private protected DispatchObservationOwner() => _continue = InvokeContinuation;
 
@@ -95,14 +98,14 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
 
     internal RespireTelemetry.ErrorObservation Observation => new(this, _generation);
 
+    // Only the renting thread writes the generation outside the gate, and readers compare it
+    // with one atomic read, so opening needs no lock. The previous rental's Finish happens
+    // before this rental through the pool, so the generation is even here; rounding up to the
+    // next odd value still opens a fresh generation if a source ever returned unfinished.
     private protected void Begin()
-    {
-        lock (_gate)
-        {
-            _generation = unchecked(_generation + 1);
-            _closed = false;
-        }
-    }
+        => Volatile.Write(ref _generation, unchecked(_generation + 1) | 1);
+
+    private bool IsCurrent(long generation) => generation == Volatile.Read(ref _generation);
 
     internal void Fail(Exception error)
     {
@@ -130,17 +133,12 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
 
         lock (_gate)
         {
-            return generation == _generation && !_closed ? _owner.RetryAttempts : 0;
+            return IsCurrent(generation) ? _owner.RetryAttempts : 0;
         }
     }
 
-    bool IDispatchObservation.IsOpen(long generation)
-    {
-        lock (_gate)
-        {
-            return generation == _generation && !_closed;
-        }
-    }
+    // A single generation read is as current as one taken under the gate.
+    bool IDispatchObservation.IsOpen(long generation) => IsCurrent(generation);
 
     bool IDispatchObservation.Handled(long generation, Exception error, RespireEndpoint? endpoint, bool overrideEndpoint)
     {
@@ -148,7 +146,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
 
         lock (_gate)
         {
-            if (generation != _generation || _closed)
+            if (!IsCurrent(generation))
             {
                 return false;
             }
@@ -177,7 +175,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     {
         lock (_gate)
         {
-            return generation == _generation && !_closed ? _endpoint : null;
+            return IsCurrent(generation) ? _endpoint : null;
         }
     }
 
@@ -185,7 +183,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     {
         lock (_gate)
         {
-            if (generation == _generation && !_closed)
+            if (IsCurrent(generation))
             {
                 _endpoint = endpoint;
             }
@@ -196,7 +194,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     {
         lock (_gate)
         {
-            if (generation != _generation || _closed || (attempts <= 0 && _owner.IsEmpty))
+            if (!IsCurrent(generation) || (attempts <= 0 && _owner.IsEmpty))
             {
                 return;
             }
@@ -216,7 +214,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     {
         lock (_gate)
         {
-            if (generation != _generation || _closed)
+            if (!IsCurrent(generation))
             {
                 return;
             }
@@ -237,6 +235,10 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
         Volatile.Write(ref _hasFailureOwner, 1);
     }
 
+    // Finish keeps the gate even when no failure owner exists. A borrower of this generation
+    // can already be inside the gate, past its generation check, about to start a failure owner
+    // or store an endpoint. Without the gate, Finish could drain the fields before that write
+    // lands, leaking the lease or leaving the endpoint on the pooled source for its next rental.
     private protected void Finish(Exception? error)
     {
         ErrorObservation.FinalOwner owner;
@@ -244,7 +246,12 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
 
         lock (_gate)
         {
-            _closed = true;
+            // Closing is idempotent: a second Finish must not reopen the generation.
+            if ((_generation & 1) == 1)
+            {
+                Volatile.Write(ref _generation, unchecked(_generation + 1));
+            }
+
             owner = _owner;
             _owner = default;
             Volatile.Write(ref _hasFailureOwner, 0);
@@ -277,7 +284,7 @@ internal abstract class DispatchObservationOwner : IDispatchObservation
     {
         // Once rented again, the 16-bit ValueTask version is the stale awaiter's
         // only guard. ValueTask's single-consumption contract still applies at wraparound.
-        if (token != Version || _closed)
+        if (token != Version || (Volatile.Read(ref _generation) & 1) == 0)
         {
             throw new InvalidOperationException("The dispatch response has already been consumed.");
         }
