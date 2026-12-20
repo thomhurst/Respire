@@ -16,7 +16,9 @@ internal static class PrimitiveBulkConverter<T>
     /// Gives the result <c>RespireClient.DeserializeBorrowed</c> gives for a nil, bulk, integer
     /// or boolean reply. That method's serializer fallback is reached for these types only by a
     /// RESP3 double reply to an integer or boolean read, which no command using this converter
-    /// returns; this converter reports that reply as invalid data instead.
+    /// returns; this converter reports that reply as invalid data instead. Before using it for
+    /// another command, such as <c>HGET</c>, confirm that the command never replies with a RESP3
+    /// double, or that reply stops reaching the configured serializer.
     /// </summary>
     internal static readonly ResponseConverter<RespireClient, T?> Instance = static (RespireClient _, in RespValue value) =>
     {
