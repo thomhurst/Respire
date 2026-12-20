@@ -14,11 +14,10 @@ namespace Respire.Serialization;
 public sealed class RespireSystemTextJsonSerializer : IRespireSerializer
 {
     private const int DefaultMaxDepth = 64;
-    private const int WriterKindUnknown = 0;
-    private const int WriterKindShared = 1;
-    private const int WriterKindCustom = 2;
+    private const int WriterKindShared = 0;
+    private const int WriterKindCustom = 1;
     // Custom options that can still change: the writer is used once and never pooled.
-    private const int WriterKindCustomUnfrozen = 3;
+    private const int WriterKindCustomUnfrozen = 2;
     private const int MaxCustomWriters = 8;
 
     private readonly JsonSerializerOptions? _options;
@@ -27,8 +26,6 @@ public sealed class RespireSystemTextJsonSerializer : IRespireSerializer
     private static Utf8JsonWriter? s_writer;
     private static readonly ArrayBufferWriter<byte> DetachedDestination = new();
 
-    // Decided once the options are read-only, because callers may change them until first use.
-    private int _writerKind;
     private Utf8JsonWriter?[]? _customWriters;
 
     /// <summary>
@@ -56,7 +53,7 @@ public sealed class RespireSystemTextJsonSerializer : IRespireSerializer
         // An invalid destination must not freeze the caller's options.
         ArgumentNullException.ThrowIfNull(destination);
 
-        // Resolve first: it freezes reflection options, so the writer kind can be cached on the first call.
+        // Resolve first: it freezes reflection options, so even the first call's custom writer can be pooled.
         var typeInfo = GetTypeInfo<T>();
         var writer = RentWriter(destination, out int writerKind);
         var completed = false;
@@ -184,12 +181,7 @@ public sealed class RespireSystemTextJsonSerializer : IRespireSerializer
     {
         ArgumentNullException.ThrowIfNull(destination);
 
-        writerKind = _writerKind;
-
-        if (writerKind == WriterKindUnknown)
-        {
-            writerKind = ResolveWriterKind();
-        }
+        writerKind = ResolveWriterKind();
 
         if (writerKind != WriterKindShared)
         {
@@ -218,22 +210,11 @@ public sealed class RespireSystemTextJsonSerializer : IRespireSerializer
 
         if (shared)
         {
-            // The shared writer always uses default writer options, so a later options change cannot misuse it.
-            if (options.IsReadOnly)
-            {
-                _writerKind = WriterKindShared;
-            }
-
             return WriterKindShared;
         }
 
-        if (!options.IsReadOnly)
-        {
-            return WriterKindCustomUnfrozen;
-        }
-
-        _writerKind = WriterKindCustom;
-        return WriterKindCustom;
+        // Callers may change options until first use, and a pooled writer keeps the options it was built with.
+        return options.IsReadOnly ? WriterKindCustom : WriterKindCustomUnfrozen;
     }
 
     private Utf8JsonWriter RentCustomWriter(IBufferWriter<byte> destination, int writerKind)
