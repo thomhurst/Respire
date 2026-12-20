@@ -818,9 +818,9 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
         => UsesStandaloneGetMany
             ? GetManyStandaloneAsync(keys, cancellationToken, observation)
             : client.CachedGetManyAsync(
-            keys,
-            cancellationToken,
-            static (RespireClient _, in Protocol.RespValue value) => value.IsNull ? null : value.AsString(), observation: observation);
+                keys,
+                cancellationToken,
+                static (RespireClient _, in Protocol.RespValue value) => value.IsNull ? null : value.AsString(), observation: observation);
 
     // Standalone uncached MGET without a command hook owns only its preflight and passes an
     // empty observation, so the default route dispatches natively (see
@@ -900,9 +900,9 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
         => UsesStandaloneGetMany
             ? GetManyStandaloneAsync<T>(keys, cancellationToken, observation)
             : client.CachedGetManyAsync(
-            keys,
-            cancellationToken,
-            static (RespireClient client, in Protocol.RespValue value) => client.DeserializeBorrowed<T>(in value), observation: observation);
+                keys,
+                cancellationToken,
+                static (RespireClient client, in Protocol.RespValue value) => client.DeserializeBorrowed<T>(in value), observation: observation);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]

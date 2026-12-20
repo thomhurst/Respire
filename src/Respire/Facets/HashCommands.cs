@@ -543,7 +543,7 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
     private ValueTask<string?[]> GetManyFieldsAsync(
         RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken)
     {
-        if (!client.HasCommandHook)
+        if (!client.HasCommandHook && client.ReadCache is null)
         {
             return GetManyFieldsAsync(key, fields, cancellationToken, default);
         }
@@ -557,7 +557,18 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
         catch (Exception error) { owner.Fail(error); throw; }
     }
 
+    // A client-side cache serves HMGET from memory, and that hit path ran slower with the
+    // fixed-arity frames (the cache-query-hash gate confirmed it twice), so cached reads keep
+    // the facet owner and the RespireValue[] frame they used before.
     private ValueTask<string?[]> GetManyFieldsAsync(
+        RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation) => client.ReadCache is null
+        ? GetManyFieldsUncachedAsync(key, fields, cancellationToken, observation)
+        : client.NullableStringArrayAsync(
+            "HMGET", new Cmd1N(Verbs.HMGet, client.ObservedKey(in key, observation), ToValues(fields)), cancellationToken,
+            observation: observation);
+
+    private ValueTask<string?[]> GetManyFieldsUncachedAsync(
         RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation) => fields.Length switch
         {
