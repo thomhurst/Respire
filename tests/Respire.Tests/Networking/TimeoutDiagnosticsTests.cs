@@ -652,7 +652,7 @@ public class TimeoutDiagnosticsTests
 
         protected override void SetExceptionCore(Exception exception) => Failure.TrySetResult(exception);
 
-        protected override void SetResultCore(in Respire.Protocol.RespValue result) => throw new NotSupportedException();
+        protected override bool PublishResultCore(in Respire.Protocol.RespValue result) => throw new NotSupportedException();
 
         protected override void ResetAndReturn() => throw new NotSupportedException();
     }

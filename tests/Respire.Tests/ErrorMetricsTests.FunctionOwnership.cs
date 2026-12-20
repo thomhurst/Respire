@@ -180,56 +180,65 @@ public partial class ErrorMetricsTests
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         var function = RespireFunction.Create("function");
 
+        // Hold the reply until the owner is inspected. A loopback reply can otherwise complete
+        // the response before the facet returns, and the facet then hands back a completed
+        // ValueTask with no owner to inspect.
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        server.GateCommand("FUNCTION", release.Task);
+        server.GateCommand("FCALL", release.Task);
+
         switch (route)
         {
             case "execute":
-                using (await InspectFunctionOwner(client.Functions.ExecuteAsync(function)))
+                using (await InspectFunctionOwner(release, client.Functions.ExecuteAsync(function)))
                 {
                 }
                 break;
             case "integer":
-                await InspectFunctionOwner(client.Functions.ExecuteIntegerAsync(function));
+                await InspectFunctionOwner(release, client.Functions.ExecuteIntegerAsync(function));
                 break;
             case "string":
-                await InspectFunctionOwner(client.Functions.ExecuteStringAsync(function));
+                await InspectFunctionOwner(release, client.Functions.ExecuteStringAsync(function));
                 break;
             case "generic":
-                await InspectFunctionOwner(client.Functions.ExecuteAsync<int>(function));
+                await InspectFunctionOwner(release, client.Functions.ExecuteAsync<int>(function));
                 break;
             case "load-source":
-                await InspectFunctionOwner(client.Functions.LoadAsync("source"));
+                await InspectFunctionOwner(release, client.Functions.LoadAsync("source"));
                 break;
             case "load-library":
-                await InspectFunctionOwner(client.Functions.LoadAsync(RespireFunctionLibrary.Create("#!lua name=sample\nreturn 1")));
+                await InspectFunctionOwner(release, client.Functions.LoadAsync(RespireFunctionLibrary.Create("#!lua name=sample\nreturn 1")));
                 break;
             case "list":
-                await InspectFunctionOwner(client.Functions.ListAsync());
+                await InspectFunctionOwner(release, client.Functions.ListAsync());
                 break;
             case "delete":
-                await InspectFunctionOwner(client.Functions.DeleteAsync("sample"));
+                await InspectFunctionOwner(release, client.Functions.DeleteAsync("sample"));
                 break;
             case "flush":
-                await InspectFunctionOwner(client.Functions.FlushAsync());
+                await InspectFunctionOwner(release, client.Functions.FlushAsync());
                 break;
             case "dump":
-                await InspectFunctionOwner(client.Functions.DumpAsync());
+                await InspectFunctionOwner(release, client.Functions.DumpAsync());
                 break;
             case "restore":
-                await InspectFunctionOwner(client.Functions.RestoreAsync(default));
+                await InspectFunctionOwner(release, client.Functions.RestoreAsync(default));
                 break;
             default:
-                await InspectFunctionOwner(client.Functions.StatsAsync());
+                await InspectFunctionOwner(release, client.Functions.StatsAsync());
                 break;
         }
 
         await Assert.That(capture.Items).IsEmpty();
     }
 
-    private static async Task<T> InspectFunctionOwner<T>(ValueTask<T> pending)
+    private static async Task<T> InspectFunctionOwner<T>(TaskCompletionSource release, ValueTask<T> pending)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var source = typeof(ValueTask<T>).GetField("_obj", flags)!.GetValue(pending);
         await Assert.That(source is DispatchResponseSource<T>).IsTrue();
+        release.SetResult();
+
         // Inspect after physical completion but before consuming the final caller response.
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 

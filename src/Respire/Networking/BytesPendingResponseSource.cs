@@ -11,7 +11,7 @@ internal sealed class BytesPendingResponseSource : PendingResponse, IValueTaskSo
     private const int MaxPoolSize = 4096;
     private static readonly ObjectPool<BytesPendingResponseSource, PoolPolicy> Pool = new(MaxPoolSize);
 
-    private ManualResetValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
+    private DeferredValueTaskSourceCore<bool> _core = new() { RunContinuationsAsynchronously = false };
     private RespValue _response;
     private byte[]? _directResult;
     private bool _hasResponse;
@@ -56,22 +56,20 @@ internal sealed class BytesPendingResponseSource : PendingResponse, IValueTaskSo
         _hasDirectResult = true;
     }
 
-    internal override void DispatchContinuationAsynchronously() => _core.RunContinuationsAsynchronously = true;
+    internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
-    protected override void SetResultCore(in RespValue result)
+    protected override bool PublishResultCore(in RespValue result)
     {
         _duration.MarkCompleted();
 
-        if (_hasDirectResult)
+        // Direct completions carry a default RespValue; nothing to retain.
+        if (!_hasDirectResult)
         {
-            // Direct completions carry a default RespValue; nothing to retain.
-            _core.SetResult(true);
-            return;
+            _response = result;
+            _hasResponse = true;
         }
 
-        _response = result;
-        _hasResponse = true;
-        _core.SetResult(true);
+        return _core.PublishResult(true);
     }
 
     protected override void SetExceptionCore(Exception exception)

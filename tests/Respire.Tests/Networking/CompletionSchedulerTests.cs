@@ -166,4 +166,123 @@ public class CompletionSchedulerTests
         await Assert.That(reply.AsInteger()).IsEqualTo(42);
         await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
+
+    [Test]
+    public async Task BurstResumesAnInOrderAwaiterOnceWithEveryLaterReplyAlreadyComplete()
+    {
+        const int Count = 16;
+        var sources = Enumerable.Range(0, Count).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var resumedOn = new List<int>();
+        var consumer = ConsumeInOrderAsync(sources, resumedOn);
+        var scheduler = new CompletionScheduler();
+
+        for (var index = 0; index < Count; index++)
+        {
+            scheduler.Add(sources[index], RespValue.Integer(index));
+        }
+
+        // Only the first reply had a waiting caller; every other reply completed when it was added.
+        await Assert.That(scheduler.FlushDeferred()).IsTrue();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(1);
+        var runnerThread = Environment.CurrentManagedThreadId;
+        scheduler.Execute();
+
+        // The caller ran through the whole burst inside the single continuation the runner invoked.
+        await Assert.That(consumer.IsCompleted).IsTrue();
+        await Assert.That(await consumer).IsEqualTo(Enumerable.Range(0, Count).Sum());
+        await Assert.That(resumedOn.Count).IsEqualTo(Count);
+        await Assert.That(resumedOn.All(thread => thread == runnerThread)).IsTrue();
+    }
+
+    private static async Task<long> ConsumeInOrderAsync(PendingResponseSource[] sources, List<int> resumedOn)
+    {
+        long sum = 0;
+
+        foreach (var source in sources)
+        {
+            using var reply = await source.Task.ConfigureAwait(false);
+            resumedOn.Add(Environment.CurrentManagedThreadId);
+            sum += reply.AsInteger();
+        }
+
+        return sum;
+    }
+
+    [Test]
+    public async Task CancellationRacingThePublishOfAWaitingReplyRunsTheContinuationExactlyOnce()
+    {
+        const int Iterations = 2000;
+        var cancelled = 0;
+        var delivered = 0;
+
+        for (var iteration = 0; iteration < Iterations; iteration++)
+        {
+            var source = new PendingResponsePool(1).Rent();
+            var task = source.Task;
+            var invocations = 0;
+            using var invoked = new ManualResetEventSlim();
+            task.GetAwaiter().UnsafeOnCompleted(() =>
+            {
+                Interlocked.Increment(ref invocations);
+                invoked.Set();
+            });
+            var scheduler = new CompletionScheduler();
+            using var start = new Barrier(2);
+            var canceller = Task.Run(() =>
+            {
+                start.SignalAndWait();
+                return source.TrySetCanceled(new CancellationToken(true));
+            });
+            start.SignalAndWait();
+            scheduler.Add(source, RespValue.Integer(iteration));
+            var cancelWon = await canceller;
+
+            // A reply that reserved first is queued only as an invocation: cancellation cannot
+            // complete it again, and the runner invokes its continuation once.
+            await Assert.That(scheduler.FlushDeferred()).IsEqualTo(!cancelWon);
+
+            if (!cancelWon)
+            {
+                scheduler.Execute();
+            }
+
+            await Assert.That(invoked.Wait(TimeSpan.FromSeconds(5))).IsTrue();
+            await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
+
+            if (cancelWon)
+            {
+                cancelled++;
+                await Assert.That(async () => await task).Throws<OperationCanceledException>();
+            }
+            else
+            {
+                delivered++;
+                using var reply = await task;
+                await Assert.That(reply.AsInteger()).IsEqualTo(iteration);
+            }
+
+            await Assert.That(Volatile.Read(ref invocations)).IsEqualTo(1);
+        }
+
+        await Assert.That(cancelled + delivered).IsEqualTo(Iterations);
+    }
+
+    [Test]
+    public async Task MultiReplyIntermediateRepliesDrainWithoutQueueing()
+    {
+        var source = MultiReplyPendingResponseSource.Rent(3, 0, "MULTI/EXEC");
+        var pending = source.Task.AsTask();
+        var scheduler = new CompletionScheduler();
+        scheduler.Add(source, RespValue.SimpleString("OK"u8.ToArray()));
+        scheduler.Add(source, RespValue.SimpleString("QUEUED"u8.ToArray()));
+        await Assert.That(scheduler.FlushDeferred()).IsFalse();
+
+        scheduler.Add(source, RespValue.Integer(42));
+        await Assert.That(scheduler.FlushDeferred()).IsTrue();
+        await Assert.That(pending.IsCompleted).IsFalse();
+        scheduler.Execute();
+
+        using var reply = await pending.WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.That(reply.AsInteger()).IsEqualTo(42);
+    }
 }
