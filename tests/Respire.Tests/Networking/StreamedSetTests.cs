@@ -3216,6 +3216,8 @@ public sealed class StreamedSetTests
             catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             catch (SocketException) when (_stop.IsCancellationRequested) { }
             catch (ObjectDisposedException) when (_stop.IsCancellationRequested) { }
+            // DisposeAsync can stop the listener between the loop check and the next accept.
+            catch (InvalidOperationException) when (_stop.IsCancellationRequested) { }
 
             await Task.WhenAll(_connections.ToArray());
         }
