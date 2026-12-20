@@ -673,6 +673,41 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
     }
 
     private static async Task WaitForEvictionAsync(RespireClient client)
+    [Test]
+    [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
+    public async Task ReadOnlyLookupsShareLocalEntriesUntilAnotherClientReplacesOrDeletesThem()
+    {
+        await using var client = await ConnectCachedAsync();
+        await using var other = await ConnectAsync();
+        var key = NewKey();
+        await client.GetOrSetAsync<string>(key, Options, _ => ValueTask.FromResult<string?>("first"), Ttl);
+        await WaitForLocalHitAsync(client, key);
+        var hits = client.ClientSideCache!.GetStatistics().Hits;
+
+        for (var index = 0; index < 20; index++)
+        {
+            var entry = await client.GetProtectedAsync<string>(key);
+            await Assert.That(entry.Found && !entry.IsStale && entry.Value == "first").IsTrue();
+        }
+
+        await Assert.That(client.ClientSideCache.GetStatistics().Hits).IsEqualTo(hits + 20);
+
+        await other.SetProtectedAsync(key, "second", Options, Ttl);
+        await WaitForEvictionAsync(client);
+        await Assert.That((await client.GetProtectedAsync<string>(key)).Value).IsEqualTo("second");
+        // The read-only lookup filled the entry that the factory overload now serves locally.
+        hits = client.ClientSideCache.GetStatistics().Hits;
+        await Assert.That(await client.GetOrSetAsync<string>(key, Options, _ => throw new Exception("hit"), Ttl))
+            .IsEqualTo("second");
+        await Assert.That(client.ClientSideCache.GetStatistics().Hits).IsEqualTo(hits + 1);
+
+        await other.DeleteAsync(key);
+        await WaitForEvictionAsync(client);
+        await Assert.That((await client.GetProtectedAsync<string>(key)).Found).IsFalse();
+        await Assert.That(await client.GetOrSetAsync<string>(key, Options, _ => ValueTask.FromResult<string?>("third"), Ttl))
+            .IsEqualTo("third");
+    }
+
     {
         var started = Stopwatch.GetTimestamp();
 
