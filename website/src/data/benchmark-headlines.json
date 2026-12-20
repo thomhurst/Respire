@@ -1,15 +1,15 @@
 {
   "framework": "net11.0",
   "runtime": ".NET 11",
-  "commit": "6ad361c887e3",
-  "generatedAt": "2026-12-18 23:57 UTC",
+  "commit": "e498241943b3",
+  "generatedAt": "2026-12-20 09:16 UTC",
   "cacheGet": {
-    "hitNs": 102.9,
-    "serverNs": 17778.2,
-    "stackExchangeNs": 20054.3,
-    "hit": "103 ns",
-    "server": "17.8 μs",
-    "stackExchange": "20.1 μs",
-    "speedup": "170"
+    "hitNs": 84.79,
+    "serverNs": 18053.07,
+    "stackExchangeNs": 20294.58,
+    "hit": "85 ns",
+    "server": "18.1 μs",
+    "stackExchange": "20.3 μs",
+    "speedup": "210"
   }
 }
