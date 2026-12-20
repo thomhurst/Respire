@@ -139,9 +139,104 @@ public class CacheStampedeLocalHitTests
         await Assert.That(ClientSideCacheCoordinator.CacheAsideFreshness.GetDeadline(1000, long.MaxValue)).IsEqualTo(long.MaxValue);
     }
 
+    [Test]
+    public async Task ReadOnlyLookupFillsAndReusesTheTrackedEntry()
+    {
+        // Every factory read would elect a refresh. A read-only lookup never samples the election.
+        await using var server = new ProtectedServer { Duration = "1e300" };
+        await using var client = await server.ConnectAsync(new());
+
+        for (var index = 0; index < 5; index++)
+        {
+            var entry = await LookupAsync(client);
+            await Assert.That(entry.Found && !entry.IsStale && entry.Value == "value").IsTrue();
+        }
+
+        await Assert.That(server.Reads).IsEqualTo(1);
+        await Assert.That(server.Acquisitions).IsEqualTo(0);
+        var statistics = client.ClientSideCache!.GetStatistics();
+        await Assert.That(statistics.Hits).IsEqualTo(4);
+        await Assert.That(statistics.Misses).IsEqualTo(1);
+    }
+
+    [Test]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ReadOnlyLookupAndFactoryOverloadShareOneEntry(bool lookupFirst)
+    {
+        await using var server = new ProtectedServer();
+        await using var client = await server.ConnectAsync(new());
+
+        if (lookupFirst)
+        {
+            await LookupAsync(client);
+            await Assert.That(await ReadAsync(client)).IsEqualTo("value");
+        }
+        else
+        {
+            await ReadAsync(client);
+            await Assert.That((await LookupAsync(client)).Value).IsEqualTo("value");
+        }
+
+        await Assert.That(server.Reads).IsEqualTo(1);
+    }
+
+    [Test]
+    public async Task ReadOnlyLookupThroughABypassViewAlwaysReadsRedis()
+    {
+        await using var server = new ProtectedServer();
+        await using var client = await server.ConnectAsync(new());
+        await LookupAsync(client);
+        var view = (RespireClient)client.WithoutClientCache();
+        await LookupAsync(view);
+        await LookupAsync(view);
+        await Assert.That(server.Reads).IsEqualTo(3);
+    }
+
+    [Test]
+    public async Task InvalidationEvictsTheEntryForReadOnlyLookups()
+    {
+        await using var server = new ProtectedServer();
+        await using var client = await server.ConnectAsync(new());
+        await LookupAsync(client);
+        await server.Server.SendRawAsync(Encoding.ASCII.GetBytes(Invalidation));
+        var started = Stopwatch.GetTimestamp();
+
+        while (client.ClientSideCache!.Count != 0 && Stopwatch.GetElapsedTime(started) < Limit)
+        {
+            await Task.Delay(5);
+        }
+
+        server.Value = "newer";
+        await Assert.That((await LookupAsync(client)).Value).IsEqualTo("newer");
+        await Assert.That(server.Reads).IsEqualTo(2);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task StaleAndPendingEntriesAlwaysReadRedisForReadOnlyLookups(bool pending)
+    {
+        await using var server = new ProtectedServer { Remaining = 0, Pending = pending };
+        await using var client = await server.ConnectAsync(new());
+
+        for (var index = 0; index < 2; index++)
+        {
+            var entry = await LookupAsync(client);
+            await Assert.That(entry.Found).IsEqualTo(!pending);
+            await Assert.That(entry.IsStale).IsEqualTo(!pending);
+        }
+
+        await Assert.That(server.Reads).IsEqualTo(2);
+        await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
+    }
+
     private static Task<string?> ReadAsync(IRespireClient client, RespireCacheAsideOptions? options = null)
         => client.GetOrSetAsync<string>("key", options ?? Options,
             _ => throw new InvalidOperationException("The factory must not run."), Ttl).AsTask().WaitAsync(Limit);
+
+    private static Task<RespireProtectedCacheResult<string>> LookupAsync(RespireClient client)
+        => client.GetProtectedAsync<string>("key").AsTask().WaitAsync(Limit);
 
     private sealed class ProtectedServer : IAsyncDisposable
     {
@@ -191,6 +286,12 @@ public class CacheStampedeLocalHitTests
 
         internal ProtectedServer() => Server.ReplyOverride = Reply;
 
+        // A pending fill has no payload.
+        internal bool Pending
+        {
+            get; set;
+        }
+
         internal ValueTask<RespireClient> ConnectAsync(RespireClientSideCacheOptions cache)
             => RespireClient.ConnectAsync(new RespireOptions
             {
@@ -232,7 +333,8 @@ public class CacheStampedeLocalHitTests
             }
 
             Interlocked.Increment(ref _reads);
-            return Encoding.ASCII.GetBytes($"{ReplyPrefix}*4\r\n{Bulk(Value)}:{Remaining}\r\n{Bulk(Duration)}{Bulk(Version)}");
+            var value = Pending ? "$-1\r\n" : Bulk(Value);
+            return Encoding.ASCII.GetBytes($"{ReplyPrefix}*4\r\n{value}:{Remaining}\r\n{Bulk(Duration)}{Bulk(Version)}");
         }
 
         private static string Bulk(string value) => $"${value.Length}\r\n{value}\r\n";

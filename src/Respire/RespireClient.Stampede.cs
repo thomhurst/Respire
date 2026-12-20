@@ -39,12 +39,31 @@ public sealed partial class RespireClient
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
-    private async ValueTask<RespireProtectedCacheResult<T>> ReadProtectedAsync<T>(RespireKey key,
+    private ValueTask<RespireProtectedCacheResult<T>> ReadProtectedAsync<T>(RespireKey key,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
     {
+        ObjectDisposedException.ThrowIf(_core.Disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        using var entry = await RunCacheAsideScriptAsync(ProtectedCacheRead, key, CreateCacheAsideLockKey(key), [],
-            cancellationToken, observation).ConfigureAwait(false);
+        var cache = ReadCache is { } readCache && readCache.CanTrack(in key) ? readCache : null;
+
+        // The fill path stores only fresh entries, so a local hit is never stale or pending.
+        if (cache is not null && TryGetLocalProtectedCache<T>(cache, in key, options: null, out var local, out _))
+        {
+            return new ValueTask<RespireProtectedCacheResult<T>>(new RespireProtectedCacheResult<T>(local, isStale: false));
+        }
+
+        return ReadProtectedRemoteAsync<T>(key, cache, cancellationToken, observation);
+    }
+
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private async ValueTask<RespireProtectedCacheResult<T>> ReadProtectedRemoteAsync<T>(RespireKey key,
+        ClientSideCacheCoordinator? cache, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+    {
+        var lockKey = CreateCacheAsideLockKey(key);
+        using var entry = await (cache is null
+            ? RunCacheAsideScriptAsync(ProtectedCacheRead, key, lockKey, [], cancellationToken, observation)
+            : ReadAndCacheProtectedAsync(cache, key, lockKey, cancellationToken, observation)).ConfigureAwait(false);
         return entry[0].IsNull ? default : new(entry[0].As<T>(), entry[1].AsInteger() <= 0);
     }
 
@@ -119,10 +138,11 @@ public sealed partial class RespireClient
         return LoadProtectedCacheAsync(key, factory, expiry, options, cache, electedVersion, cancellationToken, observation);
     }
 
+    // Without options the caller is a read-only lookup, which never takes part in the early-refresh election.
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     private bool TryGetLocalProtectedCache<T>(ClientSideCacheCoordinator cache, in RespireKey key,
-        RespireCacheAsideOptions options, out T? value, out string? electedVersion)
+        RespireCacheAsideOptions? options, out T? value, out string? electedVersion)
     {
         electedVersion = null;
         var request = ClientSideCacheCoordinator.CreateCacheAsideRequest(in key);
@@ -135,7 +155,7 @@ public sealed partial class RespireClient
 
             if (remaining > 0)
             {
-                if (!ShouldRefreshCacheAside(remaining, freshness.DurationMilliseconds,
+                if (options is null || !ShouldRefreshCacheAside(remaining, freshness.DurationMilliseconds,
                         options.EarlyRefreshBeta, Random.Shared.NextDouble()))
                 {
                     cache.RecordRequest(hit: true);

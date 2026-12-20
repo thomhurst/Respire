@@ -376,7 +376,9 @@ entries. Delete the hash to invalidate it. All callers must agree on type, facto
 and options. Custom `IRespireClient` implementations and decorators must implement this overload
 too.
 
-On `RespireClient`, `GetProtectedAsync<T>` reads the primary without filling or waiting.
+On `RespireClient`, `GetProtectedAsync<T>` reads the primary without filling or waiting. With
+`ClientSideCache` enabled, it returns a fresh entry from local memory when one is held
+(see [Local hits](#local-hits-for-protected-entries)).
 `Found` is false for missing keys, pending fills and payloads past their stale window.
 Otherwise `IsStale` distinguishes retained values from fresh ones. `SetProtectedAsync` replaces
 the value, generation and expiry together and clears the lease. An earlier factory can still
@@ -442,12 +444,16 @@ an independent copy of its computed value. That losing result is not written bac
 ### Local hits for protected entries
 
 With `ClientSideCache` enabled, a fresh entry read from Redis is also kept in local memory, and later
-calls return it without sending a command. No extra option is needed. A call goes to Redis when:
+calls return it without sending a command. No extra option is needed. Protected `GetOrSetAsync` and
+`GetProtectedAsync` share the entry: either call can store it locally, and both serve it until its original
+logical expiry. `GetProtectedAsync` never elects an early refresh, so it returns a local hit until
+that expiry. A call goes to Redis when:
 
 - the key has no local entry, or `KeyPrefixes` does not cover it;
 - the entry's logical expiry or `LocalExpiration` has passed, whichever is first;
 - early refresh elects the call. Local hits take part in the election with the stored duration;
-- the call uses a `WithoutClientCache()` view, which reads Redis every time.
+- the call uses a `WithoutClientCache()` view, which reads Redis every time. Cast the view to
+  `RespireClient` to call `GetProtectedAsync` on it.
 
 Deleting or refreshing the key from any client evicts the local entry when the Redis invalidation
 arrives. Until then, a call can return the previous value, as with every client-side cached read.
