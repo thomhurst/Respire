@@ -24,6 +24,15 @@ public sealed partial class RespireClient
             return ConvertCachedHit(state, converter, in hit);
         }
 
+        return ConvertProbedResponseAsync(operation, in command, ct, state, converter, transferOwnership);
+    }
+
+    // The unobserved route after its cache probe missed or was skipped.
+    private ValueTask<TResult> ConvertProbedResponseAsync<TCommand, TState, TResult>(
+        string operation, in TCommand command, CancellationToken ct, TState state,
+        ResponseConverter<TState, TResult> converter, bool transferOwnership)
+        where TCommand : struct, IRespCommand
+    {
         if (TryGetNativeDispatchConnection(operation, in command, out var connection))
         {
             return connection.SendNativeConvertedAsync(in command, ct, operation, state, converter, transferOwnership);
@@ -50,6 +59,13 @@ public sealed partial class RespireClient
             return new ValueTask<string?>(hit);
         }
 
+        return StringOrNullProbedAsync(operation, in command, ct);
+    }
+
+    // The unobserved route after its cache probe missed or was skipped.
+    private ValueTask<string?> StringOrNullProbedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct)
+        where TCommand : struct, IRespCommand
+    {
         if (TryGetNativeDispatchConnection(operation, in command, out var connection))
         {
             return connection.SendNativeStringAsync(in command, ct, operation);
@@ -114,7 +130,7 @@ public sealed partial class RespireClient
     // SendCoreAsync's lookup conditions. Sentinel generations, disposal, streaming uploads
     // and the GET/MGET/HMGET producers keep their owned route, which also counts every miss.
     private bool TryGetCachedQuery<TCommand>(string operation, in TCommand command,
-        out ClientSideCacheCoordinator cache, out ClientSideCacheCoordinator.QueryRequest query)
+        out ClientSideCacheCoordinator cache, out ClientCacheCommandKey query)
         where TCommand : struct, IRespCommand
     {
         var core = _core;
@@ -124,7 +140,58 @@ public sealed partial class RespireClient
             && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
             && command is not IStreamingRespCommand
             && operation is not ("GET" or "MGET" or "HMGET")
-            && ClientSideCacheCoordinator.TryCreateQuery(operation, in command, out query);
+            && ClientSideCacheCoordinator.TryCreateQueryKey(operation, in command, out query);
+    }
+
+    // EXISTS and HGET hits build their query identity directly. They skip command
+    // construction, primary-key extraction and the dependency checks, which these fixed
+    // one-key shapes always pass. Command hooks keep the generic route; the remaining
+    // conditions match TryGetCachedQuery. A miss here goes straight to dispatch, whose owned
+    // route counts it, so the store is probed once.
+    internal ValueTask<bool> CachedExistsAsync(RespireValue key, CancellationToken ct)
+    {
+        if (!CanProbeDirectQueryHit(Verbs.Exists, out var cache))
+        {
+            return FlagAsync("EXISTS", new Cmd1(Verbs.Exists, key), ct);
+        }
+
+        var query = new ClientCacheCommandKey("EXISTS", key);
+
+        if (cache.TryGetHit(in query, out var hit))
+        {
+            return ConvertCachedHit(this, s_flagConverter, in hit);
+        }
+
+        return ConvertProbedResponseAsync("EXISTS", new Cmd1(Verbs.Exists, key), ct, this, s_flagConverter, transferOwnership: false);
+    }
+
+    internal ValueTask<string?> CachedHashGetStringAsync(RespireValue key, RespireValue field, CancellationToken ct)
+    {
+        if (!CanProbeDirectQueryHit(Verbs.HGet, out var cache))
+        {
+            return StringOrNullAsync("HGET", new Cmd2(Verbs.HGet, key, field), ct);
+        }
+
+        var query = new ClientCacheCommandKey("HGET", key, field);
+
+        if (cache.TryGetStringHit(in query, out var hit))
+        {
+            return new ValueTask<string?>(hit);
+        }
+
+        return StringOrNullProbedAsync("HGET", new Cmd2(Verbs.HGet, key, field), ct);
+    }
+
+    private static readonly ResponseConverter<RespireClient, bool> s_flagConverter =
+        static (RespireClient _, in RespValue value) => ResponseReader.Flag(in value);
+
+    private bool CanProbeDirectQueryHit(Verb verb, out ClientSideCacheCoordinator cache)
+    {
+        var core = _core;
+        cache = core.ClientCache!;
+        return cache is not null && core.Options.CommandHook is null && !_bypassClientCache
+            && core.Sentinel is null && !core.Disposed
+            && (_readFrom == RespireReadFrom.Primary || verb.ReadKind == ReadCommandKind.None);
     }
 
     // Converts a borrowed cache value. A conversion failure is the operation's final error,

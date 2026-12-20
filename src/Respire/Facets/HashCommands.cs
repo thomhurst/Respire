@@ -461,7 +461,7 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
             "HSET", new Cmd1N(Verbs.HSet, client.Key(in key), FieldValuePairs(fields)), cancellationToken, observation: observation);
 
     public ValueTask<string?> GetStringAsync(RespireKey key, string field, CancellationToken cancellationToken = default)
-        => client.StringOrNullAsync("HGET", new Cmd2(Verbs.HGet, client.PreflightKey(in key), field), cancellationToken);
+        => client.CachedHashGetStringAsync(client.PreflightKey(in key), field, cancellationToken);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]

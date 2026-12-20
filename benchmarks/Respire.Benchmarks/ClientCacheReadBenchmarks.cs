@@ -3,7 +3,9 @@ using DotNet.Testcontainers.Containers;
 
 namespace Respire.Benchmarks;
 
-/// <summary>Public local GET hits, concurrent hits, and eviction followed by a standalone miss.</summary>
+/// <summary>
+/// Public local GET, EXISTS and HGET hits, concurrent GET hits, and eviction followed by a standalone miss.
+/// </summary>
 [MemoryDiagnoser]
 public class ClientCacheReadBenchmarks
 {
@@ -14,6 +16,7 @@ public class ClientCacheReadBenchmarks
     private IContainer? _container;
     private RespireClient _client = null!;
     private string _key = "";
+    private string _hashKey = "";
 
     [Params(false, true)]
     public bool UnicodeKey
@@ -48,10 +51,22 @@ public class ClientCacheReadBenchmarks
                 ClientSideCache = new(),
             });
 
+            _hashKey = _key + ":hash";
+
             if (!await _client.SetAsync(_key, _value) || await EvictAndReadMiss() != _value
                 || await _client.GetStringAsync(_key) != _value || await StringHit() != _value)
             {
                 throw new InvalidOperationException("Failed to prime the cached GET.");
+            }
+
+            await _client.Hashes.SetAsync(_hashKey, "field", _value);
+            var misses = _client.ClientSideCache!.GetStatistics().Misses;
+
+            if (!await _client.ExistsAsync(_key) || await _client.Hashes.GetStringAsync(_hashKey, "field") != _value
+                || !await ExistsHit() || await HashStringHit() != _value
+                || _client.ClientSideCache.GetStatistics().Misses != misses + 2)
+            {
+                throw new InvalidOperationException("Failed to prime the cached EXISTS and HGET queries.");
             }
 
             var hits = _client.ClientSideCache!.GetStatistics().Hits;
@@ -71,6 +86,12 @@ public class ClientCacheReadBenchmarks
 
     [Benchmark]
     public ValueTask<string?> StringHit() => _client.GetStringAsync(_key);
+
+    [Benchmark]
+    public ValueTask<bool> ExistsHit() => _client.ExistsAsync(_key);
+
+    [Benchmark]
+    public ValueTask<string?> HashStringHit() => _client.Hashes.GetStringAsync(_hashKey, "field");
 
     /// <summary>One lookup, including its share of scheduling a 50-caller burst.</summary>
     [Benchmark(OperationsPerInvoke = Callers * ReadsPerCaller)]

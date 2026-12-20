@@ -289,7 +289,7 @@ internal sealed partial class KeyCommands(RespireClient client, TimeProvider? sc
         => client.IntegerKeysAsync("UNLINK", Verbs.Unlink, keys, cancellationToken, observation: observation);
 
     public ValueTask<bool> ExistsAsync(RespireKey key, CancellationToken cancellationToken = default)
-        => client.FlagAsync("EXISTS", new Cmd1(Verbs.Exists, client.PreflightKey(in key)), cancellationToken);
+        => client.CachedExistsAsync(client.PreflightKey(in key), cancellationToken);
 
     public ValueTask<bool> ExpireAsync(
         RespireKey key,

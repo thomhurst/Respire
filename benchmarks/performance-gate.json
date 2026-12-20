@@ -260,9 +260,9 @@
       "name": "cache-read",
       "fixture": "benchmarks/Respire.Benchmarks/ClientCacheReadBenchmarks.cs",
       "filter": "*ClientCacheReadBenchmarks*",
-      "expected-case-count": 6,
-      "expected-methods": "StringHit,ConcurrentStringHits,EvictAndReadMiss",
-      "zero-allocation-methods": "StringHit",
+      "expected-case-count": 10,
+      "expected-methods": "StringHit,ExistsHit,HashStringHit,ConcurrentStringHits,EvictAndReadMiss",
+      "zero-allocation-methods": "StringHit,ExistsHit,HashStringHit",
       "paths": [
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/Internal/ClientCache*.cs",
