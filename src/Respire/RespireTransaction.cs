@@ -477,6 +477,8 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                 }
             }
 
+            // A mismatch decides with failure left null, so the commit returns false. A send
+            // failure only surfaces when no guard sent before it decided the outcome.
             (decided ? failure : sendFailure)?.Throw();
             return matched;
         }
