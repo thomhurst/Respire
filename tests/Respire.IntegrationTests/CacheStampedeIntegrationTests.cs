@@ -672,7 +672,6 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
         }
     }
 
-    private static async Task WaitForEvictionAsync(RespireClient client)
     [Test]
     [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
     public async Task ReadOnlyLookupsShareLocalEntriesUntilAnotherClientReplacesOrDeletesThem()
@@ -708,6 +707,7 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
             .IsEqualTo("third");
     }
 
+    private static async Task WaitForEvictionAsync(RespireClient client)
     {
         var started = Stopwatch.GetTimestamp();
 

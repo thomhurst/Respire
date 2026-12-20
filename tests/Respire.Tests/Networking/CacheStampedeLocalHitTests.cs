@@ -138,6 +138,7 @@ public class CacheStampedeLocalHitTests
         await Assert.That(ClientSideCacheCoordinator.CacheAsideFreshness.GetDeadline(1000, 1001)).IsEqualTo(1000 + second);
         await Assert.That(ClientSideCacheCoordinator.CacheAsideFreshness.GetDeadline(1000, long.MaxValue)).IsEqualTo(long.MaxValue);
     }
+
     [Test]
     public async Task ReadOnlyLookupFillsAndReusesTheTrackedEntry()
     {
@@ -230,10 +231,12 @@ public class CacheStampedeLocalHitTests
         await Assert.That(client.ClientSideCache!.Count).IsEqualTo(0);
     }
 
-
     private static Task<string?> ReadAsync(IRespireClient client, RespireCacheAsideOptions? options = null)
         => client.GetOrSetAsync<string>("key", options ?? Options,
             _ => throw new InvalidOperationException("The factory must not run."), Ttl).AsTask().WaitAsync(Limit);
+
+    private static Task<RespireProtectedCacheResult<string>> LookupAsync(RespireClient client)
+        => client.GetProtectedAsync<string>("key").AsTask().WaitAsync(Limit);
 
     private sealed class ProtectedServer : IAsyncDisposable
     {
@@ -243,9 +246,6 @@ public class CacheStampedeLocalHitTests
         private int _acquisitions;
 
         internal FakeRespServer Server
-    private static Task<RespireProtectedCacheResult<string>> LookupAsync(RespireClient client)
-        => client.GetProtectedAsync<string>("key").AsTask().WaitAsync(Limit);
-
         {
             get;
         } = new(6, FakeRespServer.OkReply);
@@ -286,14 +286,14 @@ public class CacheStampedeLocalHitTests
 
         internal ProtectedServer() => Server.ReplyOverride = Reply;
 
-        internal ValueTask<RespireClient> ConnectAsync(RespireClientSideCacheOptions cache)
-            => RespireClient.ConnectAsync(new RespireOptions
         // A pending fill has no payload.
         internal bool Pending
         {
             get; set;
         }
 
+        internal ValueTask<RespireClient> ConnectAsync(RespireClientSideCacheOptions cache)
+            => RespireClient.ConnectAsync(new RespireOptions
             {
                 Endpoints = [new("127.0.0.1", Server.Port)],
                 Connections = 1,
