@@ -46,6 +46,28 @@ public class PhysicalExceptionEndpointTests
     }
 
     [Test]
+    public async Task SharedEndpointReferenceAttributesErrorsAndClearsOnReuse()
+    {
+        var pool = new PendingResponsePool(1);
+        var shared = new RespireEndpointReference(Origin);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var source = pool.Rent(throwOnError: true, commandName: "GET");
+            await Assert.That(source.ErrorEndpoint).IsNull();
+            source.SetErrorEndpoint(shared);
+            var task = source.Task;
+            source.TrySetResult(RespValue.Error("ERR failed"u8.ToArray()));
+            source.ReleaseRef();
+            var error = await Assert.ThrowsAsync<RespireServerException>(async () =>
+            {
+                using var value = await task;
+            });
+            await Assert.That(error!.Endpoint).IsEqualTo((RespireEndpoint?)Origin);
+        }
+    }
+
+    [Test]
     public async Task RawPoolReuseDoesNotRetainPreviousEndpoint()
     {
         var pool = new PendingResponsePool(1);

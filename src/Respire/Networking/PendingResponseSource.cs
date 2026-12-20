@@ -75,10 +75,17 @@ internal abstract partial class PendingResponse
         get; set;
     }
 
+    // Only failure paths read the endpoint. Sends store the connection's shared reference,
+    // which costs one pointer write instead of copying a nullable endpoint per command.
+    private RespireEndpointReference? _errorEndpoint;
+
     internal RespireEndpoint? ErrorEndpoint
     {
-        get; set;
+        get => _errorEndpoint?.Value;
+        set => _errorEndpoint = value is { } endpoint ? new(endpoint) : null;
     }
+
+    internal void SetErrorEndpoint(RespireEndpointReference endpoint) => _errorEndpoint = endpoint;
 
     /// <summary>Completion state captured by the deadline sweep for its epoch-checked CAS.</summary>
     internal long State => Volatile.Read(ref _state);
@@ -90,7 +97,7 @@ internal abstract partial class PendingResponse
     {
         _refs = receiveReferences + 1;
         ErrorAttempts = 0;
-        ErrorEndpoint = null;
+        _errorEndpoint = null;
     }
 
     public virtual bool TrySetResult(in RespValue result)

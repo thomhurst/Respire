@@ -239,6 +239,12 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         get;
     }
 
+    /// <summary>This connection's endpoint, shared by every command it sends for error attribution.</summary>
+    internal RespireEndpointReference EndpointReference
+    {
+        get;
+    }
+
     // Captures this handshake's effective identity. Reconnects use the original options.
     internal string TlsHost
     {
@@ -426,6 +432,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         Host = host;
         TlsHost = options.TlsOptions?.TargetHost ?? host;
         Port = port;
+        EndpointReference = new(new(host, port));
         CredentialContext = options.GetCredentialContext(host, port);
         ClientTrackingEnabled = options.EnableClientTracking;
         OperationMetricDatabase = options.Database;
@@ -2891,7 +2898,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         if (!ReferenceEquals(source, InflightRing.DiscardSentinel))
         {
-            source.ErrorEndpoint = new(Host, Port);
+            source.SetErrorEndpoint(EndpointReference);
         }
 
         _cacheMutationAdmission?.ValidateDispatchAdmission(in command);

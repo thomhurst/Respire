@@ -141,7 +141,7 @@ internal sealed partial class RespireConnection
         {
             source = _sourcePool.Rent(throwOnError, commandName: "SET");
             source.ErrorAttempts = errorAttempts;
-            source.ErrorEndpoint = new(Host, Port);
+            source.SetErrorEndpoint(EndpointReference);
         }
         catch
         {
@@ -397,7 +397,7 @@ internal sealed partial class RespireConnection
     {
         var source = _sourcePool.Rent(throwOnError: true, commandName: "ASKING");
         source.ErrorAttempts = errorAttempts;
-        source.ErrorEndpoint = new(Host, Port);
+        source.SetErrorEndpoint(EndpointReference);
         bool startedBatch;
 
         try
