@@ -1,6 +1,8 @@
 using System.Buffers;
 using System.Net.Sockets;
 using System.Runtime.CompilerServices;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Respire.Serialization;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
@@ -23,6 +25,25 @@ public class TypedSerializationAllocationTests
     public async Task GenericJsonInt32AvoidsBoxingAndWriterAllocations(bool generated)
     {
         var serializer = generated ? RespireSystemTextJsonSerializer.FromContext(TestJsonContext.Default) : new RespireSystemTextJsonSerializer();
+        var destination = new ArrayBufferWriter<byte>(256);
+        _ = MeasureJson(serializer, destination, false);
+        _ = MeasureJson(serializer, destination, true);
+        var measured = AllocationMeasurement.WithoutConcurrentGc(() =>
+            (Actual: MeasureJson(serializer, destination, false), Control: MeasureJson(serializer, destination, true)));
+        await Assert.That(measured.Actual).IsEqualTo(0L);
+        await Assert.That(measured.Control).IsGreaterThanOrEqualTo(37L * Count);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CustomOptionsJsonReusesItsWriters(bool generated)
+    {
+        // Any non-default writer option takes the custom-writer path; earlier versions allocated a writer per call.
+        var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+        var serializer = generated
+            ? RespireSystemTextJsonSerializer.FromContext(new TestJsonContext(options))
+            : new RespireSystemTextJsonSerializer(options);
         var destination = new ArrayBufferWriter<byte>(256);
         _ = MeasureJson(serializer, destination, false);
         _ = MeasureJson(serializer, destination, true);
