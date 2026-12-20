@@ -841,6 +841,94 @@ public class DispatchResponseObservationTests
     }
 
     [Test]
+    public async Task StaleObservationCannotReachTheReusedOwner()
+    {
+        RespireTelemetry.ErrorObservation stale = default;
+        _ = DispatchResponseSource<StaleProbe>.Run(0, (_, observation) =>
+        {
+            stale = observation;
+            return new ValueTask<StaleProbe>(default(StaleProbe));
+        });
+        await Assert.That(stale.IsOpen).IsFalse();
+
+        RespireTelemetry.ErrorObservation current = default;
+        var completion = new TaskCompletionSource<StaleProbe>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = DispatchResponseSource<StaleProbe>.Run(completion, (completion, observation) =>
+        {
+            current = observation;
+            return new ValueTask<StaleProbe>(completion.Task);
+        });
+
+        stale.UseEndpoint(new RespireEndpoint("stale", 1));
+        stale.SetAttempts(3);
+        stale.Retry();
+        await Assert.That(stale.IsOpen).IsFalse();
+        await Assert.That(current.IsOpen).IsTrue();
+        await Assert.That(current.Attempts).IsEqualTo(0);
+        await Assert.That(current.Endpoint).IsNull();
+
+        completion.SetResult(default);
+        _ = await response;
+        await Assert.That(current.IsOpen).IsFalse();
+    }
+
+    [Test]
+    public async Task StaleBorrowersRacingReuseNeverReachTheNextGeneration()
+    {
+        const int Iterations = 20_000;
+        var endpoint = new RespireEndpoint("stale", 1);
+        StrongBox<RespireTelemetry.ErrorObservation>? published = null;
+        var violations = 0;
+        using var stop = new CancellationTokenSource();
+        var borrower = Task.Run(() =>
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                if (Volatile.Read(ref published) is { } box)
+                {
+                    box.Value.SetAttempts(7);
+                    box.Value.UseEndpoint(endpoint);
+                    box.Value.Retry();
+                }
+            }
+        });
+
+        try
+        {
+            for (var i = 0; i < Iterations; i++)
+            {
+                RespireTelemetry.ErrorObservation captured = default;
+                _ = DispatchResponseSource<RaceProbe>.Run(0, (_, observation) =>
+                {
+                    if (!observation.IsOpen || observation.Attempts != 0 || observation.Endpoint is not null)
+                    {
+                        Interlocked.Increment(ref violations);
+                    }
+
+                    captured = observation;
+                    return new ValueTask<RaceProbe>(default(RaceProbe));
+                });
+                Volatile.Write(ref published, new StrongBox<RespireTelemetry.ErrorObservation>(captured));
+            }
+        }
+        finally
+        {
+            stop.Cancel();
+            await borrower;
+        }
+
+        await Assert.That(violations).IsEqualTo(0);
+    }
+
+    private readonly struct StaleProbe
+    {
+    }
+
+    private readonly struct RaceProbe
+    {
+    }
+
+    [Test]
     [NotInParallel]
     public async Task RetryBorrowersShareOneFinalOwnerUntilCallerInspection()
     {
