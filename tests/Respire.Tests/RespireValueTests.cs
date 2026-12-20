@@ -61,6 +61,63 @@ public class RespireValueTests
     }
 
     [Test]
+    public async Task StringAndUtf8ByteKeysHashAndCompareEqualAcrossAlignmentsAndChunks()
+    {
+        // Covers the ASCII fast path, a non-ASCII character at every offset within a 4-byte group, and UTF-8
+        // remainders longer than the 64-byte encoding chunk with multi-byte scalars and surrogates on its edges.
+        string[] fragments = ["é", "あ", "😀", "\uD800", "\uDC00", "\uD800a", "é\uD800😀"];
+        // Distinct neighbouring characters catch packing mistakes that repeated characters would hide.
+        List<string> texts = ["", "a", "ab", "abc", "abcd", "abcde", "user:1234:profile", "~!Zz09 \u007f\u0001", new string('k', 300)];
+
+        for (var length = 1; length < 70; length++)
+        {
+            texts.Add(string.Concat(Enumerable.Range(0, length).Select(i => (char)(' ' + (i * 37 % 95)))));
+        }
+
+        for (var leading = 0; leading < 9; leading++)
+        {
+            foreach (var fragment in fragments)
+            {
+                texts.Add("qwertyuio"[..leading] + fragment);
+                texts.Add("qwertyuio"[..leading] + fragment + "xyz");
+            }
+        }
+
+        for (var leading = 0; leading < 4; leading++)
+        {
+            texts.Add(new string('a', leading) + string.Concat(Enumerable.Repeat("é", 70)));
+            texts.Add(new string('a', leading) + string.Concat(Enumerable.Repeat("あ", 50)) + "tail");
+            texts.Add(new string('a', leading) + string.Concat(Enumerable.Repeat("😀", 40)));
+            texts.Add(new string('a', leading) + string.Concat(Enumerable.Repeat("x\uD800yz😀", 30)));
+        }
+
+        // Keys of 16-64 chars with a non-ASCII char: their UTF-8 form fits the 64-byte chunk, fills it exactly, or
+        // overflows it, with the first non-ASCII char at offsets around the chunk end.
+        texts.Add("cache:read:tenant-é😀:product:0123456789");
+        texts.Add(string.Concat(Enumerable.Repeat("あ", 21)) + "a");
+        texts.Add(string.Concat(Enumerable.Repeat("あ", 22)));
+        texts.Add(string.Concat(Enumerable.Repeat("😀", 16)));
+        texts.Add(string.Concat(Enumerable.Repeat("😀", 17)));
+
+        for (var leading = 14; leading < 64; leading++)
+        {
+            foreach (var fragment in fragments)
+            {
+                texts.Add(new string('k', leading) + fragment);
+            }
+        }
+
+        foreach (var text in texts)
+        {
+            RespireValue value = text;
+            RespireValue bytes = System.Text.Encoding.UTF8.GetBytes(text);
+
+            await Assert.That(value.GetHashCode()).IsEqualTo(bytes.GetHashCode());
+            await Assert.That(value).IsEqualTo(bytes);
+        }
+    }
+
+    [Test]
     public async Task NullStringAndByteArray_ConvertToNullValue()
     {
         string? nullString = null;
