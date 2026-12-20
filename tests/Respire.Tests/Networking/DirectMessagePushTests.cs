@@ -208,6 +208,61 @@ public class DirectMessagePushTests
     }
 
     [Test]
+    public async Task MessageAfterAnAttributeIsDeliveredOnceWithoutTheAttribute()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        var direct = new List<string>();
+        var fallback = new List<string>();
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port, new()
+        {
+            PushHandler = (in RespValue value) =>
+            {
+                var text = string.Join(":", value.AsArray().ToArray().Select(element => element.AsString()));
+
+                lock (fallback)
+                {
+                    fallback.Add(text);
+                }
+
+                done.TrySetResult();
+            },
+            MessagePushHandler = (in MessagePushFrame frame) =>
+            {
+                lock (direct)
+                {
+                    direct.Add($"{Encoding.UTF8.GetString(frame.Channel)}:{Encoding.UTF8.GetString(frame.Payload)}");
+                }
+
+                done.TrySetResult();
+            },
+        });
+        using var deadline = new CancellationTokenSource(Limit);
+
+        // The receive loop consumes and discards a top-level attribute, then reads the message
+        // that follows like any other frame. The attribute itself must reach neither handler.
+        await server.SendRawAsync(
+            "|1\r\n+key\r\n+value\r\n>3\r\n$7\r\nmessage\r\n$2\r\nch\r\n$5\r\nhello\r\n"u8.ToArray());
+        await done.Task.WaitAsync(deadline.Token);
+
+        var pong = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame), cancellationToken: deadline.Token);
+        await Assert.That(pong.AsString()).IsEqualTo("PONG");
+        pong.Dispose();
+
+        string[] delivered;
+
+        lock (direct)
+        {
+            lock (fallback)
+            {
+                delivered = [.. direct, .. fallback.Select(text => text["message:".Length..])];
+            }
+        }
+
+        await Assert.That(delivered).IsEquivalentTo(new[] { "ch:hello" });
+    }
+
+    [Test]
     public async Task MessageHandlerIsIgnoredWithoutAPushHandler()
     {
         await using var server = new FakeRespServer { SuppressReply = _ => true };
