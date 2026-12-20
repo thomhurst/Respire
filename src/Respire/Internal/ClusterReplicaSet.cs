@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Respire.Infrastructure;
 
 namespace Respire.Internal;
@@ -28,8 +29,9 @@ internal sealed class ClusterReplicaSet
 
     private long Now => _clock?.Invoke() ?? Environment.TickCount64;
 
-    private int _cursor;
-    private int _latencyCursor;
+    // Both selection cursors share one padded line, away from Nodes and _revalidateAt, which
+    // every replica read also loads. Only reads over several replicas write it.
+    private readonly SelectionCursors _cursors = new();
     private long _refreshNotBefore;
     private long _revalidateAt;
     private Task? _refresh;
@@ -54,12 +56,44 @@ internal sealed class ClusterReplicaSet
         => Volatile.Write(ref _revalidateAt, Now + (long)revalidationInterval.TotalMilliseconds);
 
     /// <summary>Returns the next round-robin starting index. Requires a nonempty set.</summary>
-    internal int NextStart()
-        => (int)((uint)Interlocked.Increment(ref _cursor) % (uint)Nodes.Length);
+    internal int NextStart() => NextStart(out _);
+
+    /// <summary>
+    /// Returns the next round-robin starting index and the cursor ticket that produced it.
+    /// Requires a nonempty set.
+    /// </summary>
+    /// <remarks>
+    /// One replica is always index 0, so the shared cursor is left untouched and the ticket is 0.
+    /// </remarks>
+    internal int NextStart(out int ticket)
+    {
+        var nodes = Nodes;
+
+        if (nodes.Length == 1)
+        {
+            ticket = 0;
+            return 0;
+        }
+
+        ticket = Interlocked.Increment(ref _cursors.Start);
+        return (int)((uint)ticket % (uint)nodes.Length);
+    }
+
+    /// <summary>
+    /// Hands back an unused ticket from <see cref="NextStart(out int)"/>, so the next selection
+    /// starts at the same index. A later ticket taken meanwhile is never rewound.
+    /// </summary>
+    internal void ReturnStart(int ticket)
+    {
+        if (ticket != 0)
+        {
+            Interlocked.CompareExchange(ref _cursors.Start, unchecked(ticket - 1), ticket);
+        }
+    }
 
     // Keep the full ticket: the eligible band's size can differ from Nodes.Length.
     // Independent range cursors prevent interleaved shard traffic from pinning each band to one node.
-    internal uint NextLatencyStart() => (uint)Interlocked.Increment(ref _latencyCursor);
+    internal uint NextLatencyStart() => (uint)Interlocked.Increment(ref _cursors.Latency);
 
     /// <summary>
     /// Joins the refresh already in flight, starts one when the interval has elapsed, or returns
@@ -116,6 +150,17 @@ internal sealed class ClusterReplicaSet
         {
             completion.TrySetResult();
         }
+    }
+
+    // Selection cursors on their own cache line.
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private sealed class SelectionCursors
+    {
+        [FieldOffset(64)]
+        internal int Start;
+
+        [FieldOffset(68)]
+        internal int Latency;
     }
 
     internal bool HasSameNodes(RespireConnectionMultiplexer[] nodes)

@@ -20,8 +20,21 @@ public sealed partial class RespireClient
             && CommandRetries is null && !RespireTelemetry.Source.HasListeners()
             && !ShouldSkipTracking(operation, in command)
             && (!ScriptingEngineInfo.IsScriptingCommand(operation) || !RespireTelemetry.IsCommandMetricEnabled(operation))
-            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
+            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None
+                || CanUseReadyClusterRead(operation, in command))
             && (ReadCache is null || !command.GetClientCacheMetadata(operation).CacheableRead);
+
+    // Cluster Replica, ReplicaPreferred and PrimaryPreferred reads can take the ready cluster
+    // send: ClusterRouter.TryAcquireReadyReadConnection serves their warm first candidate and the
+    // reply source replays redirects, retirement and role fallback under the same policy.
+    // Hedging, latency bands, availability-zone and Nearest selection keep the routed path, and
+    // scripts keep it for their replica cache-miss handling.
+    private bool CanUseReadyClusterRead<TCommand>(string operation, in TCommand command)
+        where TCommand : struct, IRespCommand
+        => command.ReadKind == ReadCommandKind.Read
+            && _readFrom is (RespireReadFrom.Replica or RespireReadFrom.ReplicaPreferred or RespireReadFrom.PrimaryPreferred)
+            && _core is { Cluster: not null, HedgedReads: null, Options.ReplicaLatencyTolerance: null }
+            && !ScriptingEngineInfo.IsScriptingCommand(operation);
 
     private ValueTask<RespValue> SendOnReadyPrimaryAsync<TCommand>(
         string operation, RespireConnectionMultiplexer multiplexer, in TCommand command,
