@@ -162,7 +162,7 @@ jobs:
       # benchmark code (benchmarks/Respire.Benchmarks/CodeLayoutPadding.cs), moves the measured code
       # to other addresses in both sources. A slowdown caused only by one build's code placement is
       # then unlikely to repeat, while a slowdown in the code itself still does.
-      runtime-environment: DOTNET_JitAlignLoops=0 RESPIRE_BENCHMARK_CODE_PADDING=5
+      runtime-environment: DOTNET_JitAlignLoops=0 RESPIRE_BENCHMARK_CODE_PADDING=2
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
   verdict:

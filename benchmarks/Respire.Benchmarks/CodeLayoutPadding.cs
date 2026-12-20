@@ -40,7 +40,17 @@ internal static class CodeLayoutPadding
                 $"{VariableName} must be a whole number from 1 to {Methods.Length}, not '{value}'.");
         }
 
-        // The methods differ in length, so each count moves later code by a different number of bytes.
+        // Every later method, including tier 1 rejits, lands in the same code heap after these methods, so
+        // the shift that matters is its offset within a 64-byte cache line. Measured start addresses on
+        // net11.0 x64 put later code this many bytes further on:
+        //
+        //   count     1    2    3    4    5    6     7     8
+        //   Windows   336  416  544  704  896  1104  1344  1584
+        //   Linux     320  416  544  704  912  1120  1360  1552
+        //
+        // Counts 2 and 3 move later code by half a cache line on both systems. Counts that move it by a
+        // multiple of 64 bytes (4 everywhere, 1 on Linux, 5 and 7 on Windows) leave every method at the
+        // same offset within its cache line, so they do not change the layout that matters.
         for (var index = 0; index < count; index++)
         {
             var method = typeof(CodeLayoutPadding).GetMethod(Methods[index], BindingFlags.NonPublic | BindingFlags.Static)!;
