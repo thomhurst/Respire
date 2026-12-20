@@ -99,9 +99,49 @@ public abstract class RespireValueCodec : IRespireValueCodec
     }
 
     /// <summary>Appends a frame directly to the destination without allocating an intermediate frame array.</summary>
+    /// <remarks>Reserves room for an uncompressed frame and compresses in place, so the destination may be asked
+    /// for more memory than the final frame uses. Advances only after the frame is complete.</remarks>
     public void Encode(ReadOnlySpan<byte> payload, IBufferWriter<byte> destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
+        ThrowIfTooLong(payload);
+        var capacity = HeaderLength + payload.Length;
+        var frame = destination.GetSpan(capacity)[..capacity];
+
+        if (payload.Overlaps(frame))
+        {
+            // Compressing in place would overwrite input that has not been read yet.
+            EncodeThroughScratch(payload, destination);
+            return;
+        }
+
+        var algorithm = (byte)0;
+        var encodedLength = payload.Length;
+
+        if (ShouldTryCompress(payload))
+        {
+            var target = frame.Slice(HeaderLength, payload.Length - 1);
+
+            if (TryCompress(payload, target, out var written))
+            {
+                ThrowIfInvalidCompressedLength(written, target.Length);
+                algorithm = AlgorithmId;
+                encodedLength = written;
+            }
+        }
+
+        if (algorithm == 0)
+        {
+            payload.CopyTo(frame[HeaderLength..]);
+        }
+
+        var length = HeaderLength + encodedLength;
+        WriteHeader(frame[HeaderLength..length], payload.Length, algorithm, frame);
+        destination.Advance(length);
+    }
+
+    private void EncodeThroughScratch(ReadOnlySpan<byte> payload, IBufferWriter<byte> destination)
+    {
         byte[]? scratch = null;
 
         try
@@ -120,16 +160,31 @@ public abstract class RespireValueCodec : IRespireValueCodec
         }
     }
 
-    private ReadOnlySpan<byte> CompressIfSmaller(ReadOnlySpan<byte> payload, out byte algorithm, ref byte[]? scratch)
+    private void ThrowIfTooLong(ReadOnlySpan<byte> payload)
     {
         if (payload.Length > MaximumDecodedLength)
         {
             throw new ArgumentOutOfRangeException(nameof(payload), "Value exceeds the codec's maximum decoded length.");
         }
+    }
 
+    private bool ShouldTryCompress(ReadOnlySpan<byte> payload)
+        => payload.Length >= MinimumLength && !payload.IsEmpty;
+
+    private static void ThrowIfInvalidCompressedLength(int written, int capacity)
+    {
+        if ((uint)written > (uint)capacity)
+        {
+            throw new InvalidDataException("Codec returned an invalid compressed length.");
+        }
+    }
+
+    private ReadOnlySpan<byte> CompressIfSmaller(ReadOnlySpan<byte> payload, out byte algorithm, ref byte[]? scratch)
+    {
+        ThrowIfTooLong(payload);
         algorithm = 0;
 
-        if (payload.Length >= MinimumLength && !payload.IsEmpty)
+        if (ShouldTryCompress(payload))
         {
             // A result as large as the input is discarded, so never reserve expansion space.
             scratch = ArrayPool<byte>.Shared.Rent(payload.Length - 1);
@@ -137,10 +192,7 @@ public abstract class RespireValueCodec : IRespireValueCodec
 
             if (TryCompress(payload, destination, out var written))
             {
-                if ((uint)written > (uint)destination.Length)
-                {
-                    throw new InvalidDataException("Codec returned an invalid compressed length.");
-                }
+                ThrowIfInvalidCompressedLength(written, destination.Length);
 
                 payload = destination[..written];
                 algorithm = AlgorithmId;
@@ -152,12 +204,18 @@ public abstract class RespireValueCodec : IRespireValueCodec
 
     private void WriteFrame(ReadOnlySpan<byte> payload, int originalLength, byte algorithm, Span<byte> frame)
     {
+        WriteHeader(payload, originalLength, algorithm, frame);
+        payload.CopyTo(frame[HeaderLength..]);
+    }
+
+    // The encoded payload may already sit after the header in the same frame span.
+    private void WriteHeader(ReadOnlySpan<byte> encoded, int originalLength, byte algorithm, Span<byte> frame)
+    {
         Magic.CopyTo(frame);
         frame[4] = FrameVersion;
         frame[5] = algorithm;
         BinaryPrimitives.WriteInt32LittleEndian(frame[6..], originalLength);
-        WriteChecksum(payload, frame.Slice(10, 8), FrameVersion);
-        payload.CopyTo(frame[HeaderLength..]);
+        WriteChecksum(encoded, frame.Slice(10, 8), FrameVersion);
     }
 
     /// <inheritdoc/>
@@ -199,6 +257,20 @@ public abstract class RespireValueCodec : IRespireValueCodec
         }
 
         destination.Advance(length);
+    }
+
+    // Returns the stored bytes of an uncompressed frame without copying them. A frame whose algorithm
+    // byte is 0 is fully validated here and throws when malformed; other input returns false.
+    internal bool TryGetUncompressedValue(ReadOnlySpan<byte> payload, out ReadOnlySpan<byte> value)
+    {
+        if (payload.Length < HeaderLength || payload[5] != 0)
+        {
+            value = default;
+            return false;
+        }
+
+        value = ValidateFrame(payload, out _, out _);
+        return true;
     }
 
     private ReadOnlySpan<byte> ValidateFrame(ReadOnlySpan<byte> payload, out byte algorithm, out int length)

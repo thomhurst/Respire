@@ -2,6 +2,8 @@ using System.Buffers;
 using System.Buffers.Binary;
 using System.IO.Compression;
 using System.IO.Hashing;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using Respire.Compression;
@@ -256,22 +258,84 @@ public class ValueCodecTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task DecodeFailureDisposesUncommittedScratchStorage(bool runtimeType)
+    public async Task DecodeFailureReturnsUncommittedScratchStorage(bool runtimeType)
     {
         var codec = new FailingDestinationCodec();
         var serializer = new RespireValueCodecSerializer(new BinarySerializer(), codec);
+        var capacityAfterFailure = -1;
         await Assert.That(() =>
         {
-            if (runtimeType)
+            try
             {
-                serializer.Deserialize(typeof(BinaryValue), Array.Empty<byte>());
+                if (runtimeType)
+                {
+                    serializer.Deserialize(typeof(BinaryValue), Array.Empty<byte>());
+                }
+                else
+                {
+                    serializer.Deserialize<BinaryValue>(Array.Empty<byte>());
+                }
             }
-            else
+            catch (InvalidDataException)
             {
-                serializer.Deserialize<BinaryValue>(Array.Empty<byte>());
+                // Read on the failing thread: the scratch writer is reused by later calls on this thread.
+                capacityAfterFailure = ((PooledByteBufferWriter)codec.Destination!).Capacity;
+                throw;
             }
         }).Throws<InvalidDataException>();
-        await Assert.That(() => codec.Destination!.GetMemory(1)).Throws<ObjectDisposedException>();
+        await Assert.That(capacityAfterFailure).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SerializerReadsUncompressedFramesInPlace(bool runtimeType)
+    {
+        var inner = new InPlaceSerializer();
+        var serializer = new RespireValueCodecSerializer(inner, new RespireBrotliValueCodec());
+        var frame = new RespireBrotliValueCodec().Encode([1, 2, 3]);
+        inner.Frame = frame;
+        var value = runtimeType
+            ? (BinaryValue)serializer.Deserialize(typeof(BinaryValue), frame)!
+            : serializer.Deserialize<BinaryValue>(frame)!;
+        await Assert.That(value.Bytes).IsEquivalentTo(new byte[] { 1, 2, 3 });
+        await Assert.That(inner.ReadInPlace).IsTrue();
+
+        frame[^1] ^= 1;
+        await Assert.That(() => serializer.Deserialize<BinaryValue>(frame)).Throws<InvalidDataException>();
+        await Assert.That(() => serializer.Deserialize(typeof(BinaryValue), frame)).Throws<InvalidDataException>();
+    }
+
+    [Test]
+    public async Task NestedDecoratorCallsOnOneThreadUseSeparateScratchWriters()
+    {
+        var codec = new RespireBrotliValueCodec(new() { MinimumLength = 0 });
+        var nested = new RespireValueCodecSerializer(new BinarySerializer(), codec);
+        var serializer = new RespireValueCodecSerializer(new NestingSerializer(nested), codec);
+        var value = new BinaryValue(Encoding.UTF8.GetBytes(new string('n', 2048)));
+        var destination = new ArrayBufferWriter<byte>();
+        serializer.Serialize(destination, value);
+        await Assert.That(serializer.Deserialize<BinaryValue>(destination.WrittenSpan)!.Bytes).IsEquivalentTo(value.Bytes);
+    }
+
+    [Test]
+    [Arguments("brotli")]
+    [Arguments("deflate")]
+    [Arguments("lz4")]
+    [Arguments("zstd")]
+    public async Task EncodeReadsInputThatOverlapsTheDestination(string algorithm)
+    {
+        var codec = Create(algorithm, new() { MinimumLength = 0 });
+
+        foreach (var input in new[] { Encoding.UTF8.GetBytes(new string('o', 4096)), new byte[] { 7, 8, 9 } })
+        {
+            var expected = codec.Encode(input);
+            var storage = new byte[input.Length + (RespireValueCodec.HeaderLength * 2)];
+            input.CopyTo(storage, RespireValueCodec.HeaderLength);
+            var destination = new FixedBufferWriter(storage);
+            codec.Encode(storage.AsSpan(RespireValueCodec.HeaderLength, input.Length), destination);
+            await Assert.That(storage.AsSpan(0, destination.Written).ToArray()).IsEquivalentTo(expected);
+        }
     }
 
     [Test]
@@ -449,6 +513,48 @@ public class ValueCodecTests
                 Array.Clear(array);
             }
         }
+    }
+
+    private sealed class FixedBufferWriter(byte[] storage) : IBufferWriter<byte>
+    {
+        internal int Written;
+
+        public void Advance(int count) => Written += count;
+
+        public Memory<byte> GetMemory(int sizeHint = 0) => storage.AsMemory(Written);
+
+        public Span<byte> GetSpan(int sizeHint = 0) => storage.AsSpan(Written);
+    }
+
+    private sealed class InPlaceSerializer : IRespireSerializer
+    {
+        internal byte[] Frame = [];
+        internal bool ReadInPlace;
+
+        public void Serialize<T>(IBufferWriter<byte> destination, T value) => throw new NotSupportedException();
+
+        public T? Deserialize<T>(ReadOnlySpan<byte> payload) => (T)Deserialize(typeof(T), payload)!;
+
+        public void Serialize(IBufferWriter<byte> destination, Type type, object? value) => throw new NotSupportedException();
+
+        public object? Deserialize(Type type, ReadOnlySpan<byte> payload)
+        {
+            ReadInPlace = Unsafe.AreSame(
+                ref MemoryMarshal.GetReference(payload),
+                ref Frame[RespireValueCodec.HeaderLength]);
+            return new BinaryValue(payload.ToArray());
+        }
+    }
+
+    private sealed class NestingSerializer(IRespireSerializer nested) : IRespireSerializer
+    {
+        public void Serialize<T>(IBufferWriter<byte> destination, T value) => nested.Serialize(destination, value);
+
+        public T? Deserialize<T>(ReadOnlySpan<byte> payload) => nested.Deserialize<T>(payload);
+
+        public void Serialize(IBufferWriter<byte> destination, Type type, object? value) => nested.Serialize(destination, type, value);
+
+        public object? Deserialize(Type type, ReadOnlySpan<byte> payload) => nested.Deserialize(type, payload);
     }
 
     private sealed class BinarySerializer : IRespireSerializer

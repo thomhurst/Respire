@@ -15,6 +15,8 @@ internal sealed class PooledByteBufferWriter(ArrayPool<byte>? pool = null) : IBu
 
     internal ReadOnlyMemory<byte> WrittenMemory => _buffer.AsMemory(0, _written);
 
+    internal int Capacity => _buffer.Length;
+
     public void Advance(int count)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
