@@ -27,8 +27,11 @@ to the cases whose BenchmarkDotNet parameters include one of its `allocation-tol
 `allocation-tolerance-methods`; its other cases keep a tolerance of 0. Likewise a class can limit its
 `regression-threshold` to the methods in its `regression-threshold-methods`, for example
 nanosecond cases whose mean moves with JIT code placement; its other cases keep the default
-threshold. It writes a second matrix with
-only the suspected classes, which the workflow measures again. `verdict` turns the job results into
+threshold. A class can also list methods in `fastest-launch-methods`: a latency suspicion on those
+methods also needs the candidate's fastest launch (process) to be slower than the slower baseline's
+fastest launch by more than the threshold. Use it for a case where a single process sometimes runs
+every iteration slowly on unchanged code; a real regression slows every launch. It writes a second
+matrix with only the suspected classes, which the workflow measures again. `verdict` turns the job results into
 one pass or fail, and fails on a suspected regression only when the repeat measurement shows it
 again.
 """
@@ -72,7 +75,7 @@ DEFAULT_THRESHOLD = 5.0
 DEFAULT_ALLOCATION_TOLERANCE = 0
 GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "regression-threshold-methods": "",
              "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE, "allocation-tolerance-parameters": "",
-             "allocation-tolerance-methods": ""}
+             "allocation-tolerance-methods": "", "fastest-launch-methods": ""}
 METHOD_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*")
 PARAMETER_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^,&=]+")
 PHASES = ("baseline-a", "candidate", "baseline-b")
@@ -154,6 +157,12 @@ def validate(catalog, files=None):
                     errors.append(f"{name}: {key} must be comma-separated expected methods")
                 if not entry.get(setting):
                     errors.append(f"{name}: {key} needs a positive {setting}")
+        if "fastest-launch-methods" in entry:
+            value = entry["fastest-launch-methods"]
+            if not isinstance(value, str) or not METHOD_LIST.fullmatch(value) or not set(value.split(",")) <= methods:
+                errors.append(f"{name}: fastest-launch-methods must be comma-separated expected methods")
+            if entry.get("job", "Medium") != "Medium":
+                errors.append(f"{name}: fastest-launch-methods needs the Medium job, the only one that measures two launches")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
@@ -279,8 +288,9 @@ def plan(arguments):
 
 def limits(catalog, name):
     """Return the class's latency threshold in percent, allocation tolerance in bytes, the
-    parameters that scope the tolerance, the methods that scope the threshold, and the methods that
-    scope the tolerance. An empty scope applies its setting to every case."""
+    parameters that scope the tolerance, the methods that scope the threshold, the methods that
+    scope the tolerance, and the methods whose latency is also judged by their fastest launch. An
+    empty tolerance or threshold scope applies its setting to every case."""
     entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
 
     def scope(key):
@@ -290,7 +300,8 @@ def limits(catalog, name):
             int(entry.get("allocation-tolerance", DEFAULT_ALLOCATION_TOLERANCE)),
             scope("allocation-tolerance-parameters"),
             scope("regression-threshold-methods"),
-            scope("allocation-tolerance-methods"))
+            scope("allocation-tolerance-methods"),
+            scope("fastest-launch-methods"))
 
 
 def identity(case):
@@ -331,8 +342,19 @@ def class_directory(root, prefix, name, only):
     return matches[0]
 
 
+def fastest_launch(case):
+    """Return the mean nanoseconds per operation of the case's fastest launch (process)."""
+    launches = {}
+    for measurement in case.get("Measurements") or []:
+        if measurement.get("IterationStage") == "Result" and measurement.get("IterationMode") == "Workload":
+            launches.setdefault(measurement["LaunchIndex"], []).append(measurement["Nanoseconds"] / measurement["Operations"])
+    if not launches:
+        raise ValueError(f"{case['FullName']}: no per-launch workload results")
+    return min(sum(samples) / len(samples) for samples in launches.values())
+
+
 def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TOLERANCE, tolerance_parameters=frozenset(),
-           threshold_methods=frozenset(), tolerance_methods=frozenset()):
+           threshold_methods=frozenset(), tolerance_methods=frozenset(), launch_methods=frozenset()):
     """Return suspected regressions, one per case and kind, in case order.
 
     An allocation is suspected only when it exceeds the larger baseline by more than the spread
@@ -344,6 +366,10 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
     method is one of those methods, gets the tolerance; every other case gets 0. When
     `threshold_methods` is not empty, only those methods get `threshold_percent`; every other case
     gets the default threshold.
+
+    A latency suspicion on a method in `launch_methods` also needs the candidate's fastest launch
+    to be slower than the slower of the baselines' fastest launches by more than the threshold.
+    One process that runs every iteration slowly then cannot raise a suspicion on its own.
     """
     findings = []
     for key in sorted(phases["candidate"]):
@@ -358,9 +384,15 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
         if threshold_methods and candidate["Method"] not in threshold_methods:
             threshold = DEFAULT_THRESHOLD
         if lower > bound and change > threshold:
-            findings.append({"case": key, "label": label, "kind": "latency",
-                             "detail": f"mean {change:+.2f}% against the slower baseline (threshold {threshold:g}%); "
-                                       f"candidate lower bound {lower:.3f} ns is above both baseline upper bounds ({bound:.3f} ns)"})
+            detail = (f"mean {change:+.2f}% against the slower baseline (threshold {threshold:g}%); "
+                      f"candidate lower bound {lower:.3f} ns is above both baseline upper bounds ({bound:.3f} ns)")
+            launch_change = None
+            if candidate["Method"] in launch_methods:
+                fastest = [fastest_launch(case) for case in (a, candidate, b)]
+                launch_change = 100 * (fastest[1] / max(fastest[0], fastest[2]) - 1)
+                detail += f"; fastest launch {launch_change:+.2f}% against the slower baseline's fastest launch"
+            if launch_change is None or launch_change > threshold:
+                findings.append({"case": key, "label": label, "kind": "latency", "detail": detail})
         allocated = [(case.get("Memory") or {}).get("BytesAllocatedPerOperation") for case in (a, candidate, b)]
         if None not in allocated:
             spread = abs(allocated[0] - allocated[2])
