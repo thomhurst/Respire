@@ -100,7 +100,9 @@ public abstract class RespireValueCodec : IRespireValueCodec
 
     /// <summary>Appends a frame directly to the destination without allocating an intermediate frame array.</summary>
     /// <remarks>Reserves room for an uncompressed frame and compresses in place, so the destination may be asked
-    /// for more memory than the final frame uses. Advances only after the frame is complete.</remarks>
+    /// for more memory than the final frame uses. Advances only after the frame is complete. The payload must not
+    /// be memory that the destination owns, such as its own written bytes: a writer that releases or clears its
+    /// buffer when it grows invalidates the payload before it is read.</remarks>
     public void Encode(ReadOnlySpan<byte> payload, IBufferWriter<byte> destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
@@ -234,7 +236,8 @@ public abstract class RespireValueCodec : IRespireValueCodec
     }
 
     /// <summary>Validates and appends a decoded value directly to the destination.</summary>
-    /// <remarks>Advances only after successful decoding. On failure, uncommitted destination memory may have been written.</remarks>
+    /// <remarks>Advances only after successful decoding. On failure, uncommitted destination memory may have been written.
+    /// The payload must not be memory that the destination owns, because a growing writer may release it before it is read.</remarks>
     public void Decode(ReadOnlySpan<byte> payload, IBufferWriter<byte> destination)
     {
         ArgumentNullException.ThrowIfNull(destination);
