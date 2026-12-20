@@ -9,8 +9,9 @@ namespace Respire.Commands;
 /// the arguments — serialization is one small header plus raw copies.
 /// </summary>
 /// <remarks>
-/// Every instance is a long-lived singleton, so commands hold a reference instead of copying the
-/// metadata into each command struct.
+/// Most instances are long-lived singletons, so commands hold a reference instead of copying the
+/// metadata into each command struct. Some administrative calls build a verb per call; those never
+/// write more than once, so they never build the cached frames.
 /// </remarks>
 internal sealed class Verb
 {
@@ -29,8 +30,13 @@ internal sealed class Verb
     public readonly bool HasOpaqueCursor;
     private readonly ClientCacheCommandMetadata.Cache? _cacheMetadata;
 
-    // Built on first write: "*<Tokens+n>\r\n" followed by Bulk, for n = 0 through MaxFramedArguments.
+    // Whether every framed count keeps a one-digit array header.
+    private readonly bool _framable;
+
+    // Built on the second framable write: "*<Tokens+n>\r\n" followed by Bulk, for n = 0 through
+    // MaxFramedArguments. Waiting one write keeps one-use verbs from allocating frames they never reuse.
     private byte[]? _frames;
+    private bool _framableWriteSeen;
 
     public ClientCacheCommandMetadata CacheMetadata => _cacheMetadata?.Value ?? default;
 
@@ -93,6 +99,8 @@ internal sealed class Verb
             destination[offset++] = (byte)'\r';
             destination[offset++] = (byte)'\n';
         }
+
+        _framable = Tokens + MaxFramedArguments <= 9;
     }
 
     /// <summary>
@@ -101,12 +109,31 @@ internal sealed class Verb
     /// </summary>
     public void WriteHeader(ref RespWriter writer, int argumentCount)
     {
-        if ((uint)argumentCount <= MaxFramedArguments && Tokens + MaxFramedArguments <= 9)
+        var frames = _frames;
+
+        if (frames is not null && (uint)argumentCount <= MaxFramedArguments)
         {
             var frameLength = FrameHeaderLength + Bulk.Length;
-            var frames = _frames ?? CreateFrames();
             writer.WriteRaw(new ReadOnlySpan<byte>(frames, argumentCount * frameLength, frameLength));
             return;
+        }
+
+        WriteHeaderUnframed(ref writer, argumentCount);
+    }
+
+    private void WriteHeaderUnframed(ref RespWriter writer, int argumentCount)
+    {
+        if (_framable && (uint)argumentCount <= MaxFramedArguments)
+        {
+            // A racing first write only builds the frames one write early.
+            if (_framableWriteSeen)
+            {
+                CreateFrames();
+            }
+            else
+            {
+                _framableWriteSeen = true;
+            }
         }
 
         writer.WriteArrayHeader(Tokens + argumentCount);

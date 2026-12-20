@@ -24,8 +24,8 @@ public class VerbHeaderTests
 
         foreach (var verb in verbs)
         {
-            // Twice per count, so the first pass builds the frames and the second reuses them.
-            for (var pass = 0; pass < 2; pass++)
+            // Three passes: the first writes without frames, the second builds them and the third reuses them.
+            for (var pass = 0; pass < 3; pass++)
             {
                 for (var argumentCount = 0; argumentCount <= 12; argumentCount++)
                 {
