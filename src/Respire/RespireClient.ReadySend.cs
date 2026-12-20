@@ -14,12 +14,17 @@ public sealed partial class RespireClient
     // Callers retain their response-specific streaming exclusions.
     private bool CanUseDirectReplySource<TCommand>(string operation, in TCommand command)
         where TCommand : struct, IRespCommand
+        => CanUseDirectReplySource(operation, in command, ScriptingEngineInfo.IsScriptingCommand(operation));
+
+    // Takes the caller's scripting classification so a route that already classified the
+    // command does not compare the operation name again.
+    private bool CanUseDirectReplySource<TCommand>(string operation, in TCommand command, bool isScripting)
+        where TCommand : struct, IRespCommand
         // With no listeners, IsOperationEnabled reduces to the command metric check, which only
         // scripting commands need here; the ready send captures that decision once afterwards.
-        => (!_core.Options.EnableReplicaRedirects || _core.Options.UseCluster)
-            && CommandRetries is null && !RespireTelemetry.Source.HasListeners()
+        => _directReplyOptionsAllow && !RespireTelemetry.Source.HasListeners()
             && !ShouldSkipTracking(operation, in command)
-            && (!ScriptingEngineInfo.IsScriptingCommand(operation) || !RespireTelemetry.IsCommandMetricEnabled(operation))
+            && (!isScripting || !RespireTelemetry.IsCommandMetricEnabled(operation))
             && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
             && (ReadCache is null || !command.GetClientCacheMetadata(operation).CacheableRead);
 

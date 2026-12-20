@@ -178,16 +178,7 @@ internal sealed class WriteBuffer
         get
         {
 #if DEBUG
-            if (HasBorrowedPayloads)
-            {
-                throw new InvalidOperationException("Gathered payloads require the ordered send segments.");
-            }
-
-            if (_writerGuard.HasUnpublishedBytes)
-            {
-                throw new InvalidOperationException("Complete or roll back the RESP writer before consuming its buffer.");
-            }
-
+            AssertWrittenBytesReadable();
 #endif
             // A pinned array alone is insufficient: ordinary AsMemory still allocates a native
             // GCHandle in Memory.Pin. The pre-pinned flag survives every Memory.Slice operation.
@@ -196,6 +187,33 @@ internal sealed class WriteBuffer
                 : _array.AsMemory(0, _count);
         }
     }
+
+    /// <summary>The written bytes as a span, for copies that do not need a <see cref="ReadOnlyMemory{T}"/>.</summary>
+    public ReadOnlySpan<byte> WrittenSpan
+    {
+        get
+        {
+#if DEBUG
+            AssertWrittenBytesReadable();
+#endif
+            return new ReadOnlySpan<byte>(_array, 0, _count);
+        }
+    }
+
+#if DEBUG
+    private void AssertWrittenBytesReadable()
+    {
+        if (HasBorrowedPayloads)
+        {
+            throw new InvalidOperationException("Gathered payloads require the ordered send segments.");
+        }
+
+        if (_writerGuard.HasUnpublishedBytes)
+        {
+            throw new InvalidOperationException("Complete or roll back the RESP writer before consuming its buffer.");
+        }
+    }
+#endif
 
     public Task WriteCompletion
         => (_writeCompletion ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
@@ -279,7 +297,13 @@ internal sealed class WriteBuffer
     public void CompleteWrite()
     {
         ReleaseBorrowedPayloads();
-        Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
+
+        // Almost no write has a waiter, so a plain read skips the interlocked exchange.
+        // The exchange still runs when one exists, so only one caller completes it.
+        if (Volatile.Read(ref _writeCompletion) is not null)
+        {
+            Interlocked.Exchange(ref _writeCompletion, null)?.TrySetResult();
+        }
     }
 
     /// <summary>

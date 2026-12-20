@@ -2868,16 +2868,11 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             var writer = new RespWriter(scratch, writeSizeHint);
             command.Write(ref writer);
             writer.Complete();
-            var frame = scratch.WrittenMemory.Span;
+            var frame = scratch.WrittenSpan;
 
             lock (_writeGate)
             {
-                ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
-
-                if (IsDead)
-                {
-                    throw ClosedBeforeEnqueue();
-                }
+                ThrowIfNotAdmittedUnderGate(IsMaintenanceDrainBarrier<TCommand>());
 
                 if (_streamingActive
                     || (_credentialRenewalPending && typeof(TCommand) != typeof(CredentialRenewalAuthCommand))
@@ -2993,12 +2988,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         lock (_writeGate)
         {
-            ThrowIfRetired(IsMaintenanceDrainBarrier<TCommand>());
-
-            if (IsDead)
-            {
-                throw ClosedBeforeEnqueue();
-            }
+            ThrowIfNotAdmittedUnderGate(IsMaintenanceDrainBarrier<TCommand>());
 
             if (_streamingActive
                 || (_credentialRenewalPending && typeof(TCommand) != typeof(CredentialRenewalAuthCommand))
@@ -5596,6 +5586,27 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (!allowRetired && (IsRetired || _generation?.IsRetired == true))
         {
             throw new RespireConnectionRetiredException(Host, Port);
+        }
+    }
+
+    /// <summary>
+    /// Runs <see cref="ThrowIfRetired"/> and then the dead check with one read of the admission
+    /// state. Both flags change only under the write gate, so one read sees the same state as two.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void ThrowIfNotAdmittedUnderGate(bool allowRetired)
+    {
+        Debug.Assert(_writeGate.IsHeldByCurrentThread, "Admission flags are read once only under the write gate.");
+        var state = Volatile.Read(ref _admissionState);
+
+        if (!allowRetired && ((state & RetiredAdmissionState) != 0 || _generation?.IsRetired == true))
+        {
+            throw new RespireConnectionRetiredException(Host, Port);
+        }
+
+        if ((state & DeadAdmissionState) != 0)
+        {
+            throw ClosedBeforeEnqueue();
         }
     }
 

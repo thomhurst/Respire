@@ -49,6 +49,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     private readonly bool _snapshotPrefixedBinaryKeys;
     private readonly RespireReadFrom _readFrom;
     private readonly RespireBacklogPolicy _backlogPolicy;
+    // Immutable option gates for the direct reply source and the native dispatch route,
+    // computed once so each command reads one field instead of re-checking every option.
+    private readonly bool _directReplyOptionsAllow;
+    private readonly bool _nativeDispatchOptionsAllow;
     private static readonly bool s_getIsReadOnly = RespireCommands.String.GET.IsReadOnly;
     [ThreadStatic]
     private static PooledByteBufferWriter? s_serializationBuffer;
@@ -70,6 +74,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         _backlogPolicy = backlogPolicy ?? core.Options.BacklogPolicy;
         _broadcastTracking = core.Options.ClientSideCache?.TrackingMode == RespireClientTrackingMode.Broadcast;
         _optOutTracking = core.Options.ClientSideCache?.TrackingMode == RespireClientTrackingMode.OptOut;
+        _directReplyOptionsAllow = (!core.Options.EnableReplicaRedirects || core.Options.UseCluster) && CommandRetries is null;
+        _nativeDispatchOptionsAllow = _directReplyOptionsAllow && core.Cluster is null && core.Sentinel is null
+            && core.Circuits is null && core.ClientCache is null;
     }
 
     /// <summary>

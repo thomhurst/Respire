@@ -156,10 +156,10 @@ public sealed partial class RespireClient
 
         try
         {
-            if (CommandRetries is not null || core.Cluster is not null || core.Sentinel is not null || core.Circuits is not null
-                || core.ClientCache is not null || command is IStreamingRespCommand
+            // Scripting commands leave here, so the direct reply check runs with isScripting false.
+            if (!_nativeDispatchOptionsAllow || command is IStreamingRespCommand
                 || ScriptingEngineInfo.IsScriptingCommand(operation)
-                || !CanUseDirectReplySource(operation, in command)
+                || !CanUseDirectReplySource(operation, in command, isScripting: false)
                 || !core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
             {
                 return false;

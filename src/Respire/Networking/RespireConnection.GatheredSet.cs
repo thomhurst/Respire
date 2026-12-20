@@ -17,12 +17,7 @@ internal sealed partial class RespireConnection
 
         lock (_writeGate)
         {
-            ThrowIfRetired();
-
-            if (IsDead)
-            {
-                throw ClosedBeforeEnqueue();
-            }
+            ThrowIfNotAdmittedUnderGate(allowRetired: false);
 
             if (_streamingActive || _credentialRenewalPending || !_inflight.HasCapacity(discardRepliesBefore + 1))
             {
