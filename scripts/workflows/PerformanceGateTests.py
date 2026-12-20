@@ -383,7 +383,8 @@ class DetectionTests(unittest.TestCase):
     def test_catalog_tolerances_clear_measured_baseline_noise(self):
         # Suspected at zero tolerance on a change that cannot reach either fixture (A / candidate / B bytes per operation).
         noise = {"cache-query-hash": ("CachedFields=0&ReuseHashFields=False", [(3936, 4037, 3965), (3998, 4051, 4005)]),
-                 "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)])}
+                 "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)]),
+                 "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)])}
         catalog = load_catalog()
         for name, (parameters, measurements) in noise.items():
             _, tolerance, scoped = limits(catalog, name)
@@ -397,6 +398,14 @@ class DetectionTests(unittest.TestCase):
         _, tolerance, scoped = limits(load_catalog(), "cache-query-hash")
         cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 97, 96)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
+
+    def test_single_reply_socket_tolerance_still_flags_one_new_object_per_operation(self):
+        # The tolerance stays below the smallest 64-bit object (24 B), so one new allocation per call is still caught.
+        _, tolerance, scoped = limits(load_catalog(), "single-reply-socket")
+        for a, candidate, b in ((0, 24, 0), (280, 304, 280)):
+            with self.subTest(candidate=candidate):
+                cases = [case(100, 98, 102, allocated, method="Get64", parameters="") for allocated in (a, candidate, b)]
+                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
 
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
