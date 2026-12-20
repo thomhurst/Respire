@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Sockets;
-using System.Runtime.CompilerServices;
 using Respire.Internal;
 using Respire.Networking;
 using Respire.Protocol;
@@ -539,96 +538,10 @@ public class TransactionDeadlineTests
         await Assert.That(CommandDeadline.None.RemainingMilliseconds).IsEqualTo(long.MaxValue);
     }
 
+    // Runs in a child process; see TransactionAdmissionAllocationProbe.
     [Test, NotInParallel]
     public async Task SmallTransactionTransportAddsNoAllocationForCommandTimeout()
-    {
-        await using var timedServer = CreateCommitServer();
-        await using var untimedServer = CreateCommitServer();
-        await using var timed = await RespireConnection.ConnectAsync("127.0.0.1", timedServer.Port,
-            new RespireConnectionOptions { Protocol = RespireProtocol.Resp2, CommandTimeout = Timeout });
-        await using var untimed = await RespireConnection.ConnectAsync("127.0.0.1", untimedServer.Port,
-            new RespireConnectionOptions { Protocol = RespireProtocol.Resp2, CommandTimeout = null });
-        var body = "*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$1\r\nv\r\n"u8.ToArray();
-        // Measure atomic MULTI/SET/EXEC admission, excluding transaction construction,
-        // reply waits, and async-builder pool misses on other completion threads. The wire
-        // result is checked for every commit; the public API's token boundary is checked above.
-        Task<(long Timed, long Untimed, long Control)> measurement;
-        // Keep the test runner's ambient state outside the synchronous measurement worker.
-        using (ExecutionContext.SuppressFlow())
-        {
-            measurement = Task.Run(() =>
-        {
-            using var completed = new ManualResetEventSlim();
-            Action signal = completed.Set;
-            MeasureStarts(timed, body, completed, signal, false);
-            MeasureStarts(untimed, body, completed, signal, false);
-            MeasureStarts(timed, body, completed, signal, true);
-            return AllocationMeasurement.WithoutConcurrentGc(() => (
-                Timed: MeasureStarts(timed, body, completed, signal, false),
-                Untimed: MeasureStarts(untimed, body, completed, signal, false),
-                Control: MeasureStarts(timed, body, completed, signal, true)));
-        });
-        }
-
-        var measured = await measurement;
-        Console.WriteLine($"Transaction admission allocations (32 commits): timed={measured.Timed}, untimed={measured.Untimed}, control={measured.Control}.");
-        // A timeout must add nothing to admission. The untimed run can include a one-off
-        // allocation unrelated to timeouts (32 bytes on Windows net10.0), so compare one way.
-        await Assert.That(measured.Timed).IsLessThanOrEqualTo(measured.Untimed);
-        await Assert.That(measured.Control).IsGreaterThanOrEqualTo(measured.Timed + 32 * 37);
-    }
-
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static long MeasureStarts(RespireConnection connection, byte[] body,
-        ManualResetEventSlim completed, Action signal, bool control)
-    {
-        long allocated = 0;
-
-        for (var i = 0; i < 32; i++)
-        {
-            completed.Reset();
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            var commit = connection.SendTransactionAsync(body, commandCount: 1);
-
-            if (control)
-            {
-                GC.KeepAlive(new byte[37]);
-            }
-
-            allocated += GC.GetAllocatedBytesForCurrentThread() - before;
-            var awaiter = commit.GetAwaiter();
-
-            if (!awaiter.IsCompleted)
-            {
-                awaiter.UnsafeOnCompleted(signal);
-
-                if (!completed.Wait(Limit))
-                {
-                    throw new TimeoutException("Commit allocation fixture did not reply.");
-                }
-            }
-
-            using var reply = awaiter.GetResult();
-            var results = reply.AsArray();
-
-            if (results.Length != 1 || results[0].AsString() != "OK")
-            {
-                throw new InvalidOperationException("The measured transaction did not commit SET.");
-            }
-        }
-
-        return allocated;
-    }
-
-    private static FakeRespServer CreateCommitServer() => new()
-    {
-        ReplyOverride = (_, command) => command switch
-        {
-            "SET k v" => Queued,
-            "EXEC" => Committed,
-            _ => FakeRespServer.OkReply,
-        },
-    };
+        => await TransactionAdmissionAllocationProbe.RunAsync();
 
     private static ValueTask<RespireClient> ConnectAsync(int port, TimeSpan? timeout, bool cluster = false,
         IRespireCredentialProvider? credentialProvider = null)
