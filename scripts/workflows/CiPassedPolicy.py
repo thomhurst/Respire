@@ -19,9 +19,13 @@ REQUIRED_NAME = "CI Passed"
 DRAFT_GUARD = "github.event.pull_request.draft == false"
 
 
-def _push_only(job):
+MAIN_ONLY_EVENTS = ("github.event_name == 'push'", "github.event_name == 'schedule'")
+
+
+def _main_only(job):
+    # Jobs that run only for pushes or scheduled runs never run on a pull request.
     condition = str(job.get("if", ""))
-    return "github.event_name == 'push'" in condition and "pull_request" not in condition
+    return any(event in condition for event in MAIN_ONLY_EVENTS) and "pull_request" not in condition
 
 
 def check_workflow(text):
@@ -43,7 +47,7 @@ def check_workflow(text):
     needs = aggregator.get("needs", [])
     needs = [needs] if isinstance(needs, str) else list(needs)
     for job_id, job in jobs.items():
-        if job_id == AGGREGATOR or _push_only(job):
+        if job_id == AGGREGATOR or _main_only(job):
             continue
         if job_id not in needs:
             errors.append(f"jobs.{AGGREGATOR}.needs must include {job_id}")

@@ -15,20 +15,11 @@ name: CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - main
-    # Documentation-only commits pushed straight to main skip CI. The filter is on push only:
-    # on pull_request it would leave the required `CI Passed` check missing. Later entries win,
-    # so the files that tests read are listed again after the exclusions.
-    paths:
-      - '**'
-      - '!**/*.md'
-      - '!docs/**'
-      - '!website/**'
-      - 'website/docs/integrations/log-events.md'
-      - 'website/static/benchmarks/**'
-      - 'docs/TRANSPORT_WRITE_EVIDENCE.md'
+  # Pushes to main do not run CI: the pull request already ran it. Pull requests run only the
+  # affected jobs and need not be up to date with main, so a nightly run on main covers the full
+  # suite, catches breaks between pull requests merged in parallel, and uploads coverage.
+  schedule:
+    - cron: '0 0 * * *'
   pull_request:
     branches:
       - main
@@ -41,7 +32,7 @@ env:
   DOTNET_SKIP_FIRST_TIME_EXPERIENCE: 1
   DOTNET_NOLOGO: true
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
-  # Coverage adds about 40% to the unit shards, so pull requests skip it. Main and manual runs collect
+  # Coverage adds about 40% to the unit shards, so pull requests skip it. Nightly and manual runs collect
   # it, and the Codecov upload tolerates a missing report (fail_ci_if_error: false).
   COLLECT_COVERAGE: ${{ github.event_name != 'pull_request' }}
   COVERAGE_ARGS: ${{ github.event_name != 'pull_request' && '--coverage --coverage-output coverage.cobertura.xml --coverage-output-format cobertura' || '' }}
@@ -73,9 +64,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer commit on the same PR or branch supersedes older runs. Every main commit still runs.
+  # A newer commit on the same PR or branch cancels older runs.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  cancel-in-progress: true
 
 jobs:
   impact:
@@ -888,13 +879,13 @@ jobs:
           retention-days: 14
 
   coverage:
-    # Merges the net11.0 coverage into one report on main and manual runs. Pull requests collect
+    # Merges the net11.0 coverage into one report on nightly and manual runs. Pull requests collect
     # no coverage, so this job does not run for them: `CI Passed` gates the test jobs directly.
     name: Coverage (net11.0)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [net11-unit, net11-integration, net11-components, net11-analyzers]
-    if: always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
 
     steps:
       - name: Require every net11.0 job to pass

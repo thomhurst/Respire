@@ -84,4 +84,10 @@ $fixtureRuns += @(
 )
 Assert-MainFailure 'A recovery run clears only its own workflow' 20
 
+$fixtureRuns += New-Run 22 schedule failure -Workflow 4
+Assert-MainFailure 'A scheduled failure is reported' 20, 22
+
+$fixtureRuns += New-Run 23 schedule success -Workflow 4
+Assert-MainFailure 'A newer scheduled success clears an older scheduled failure' 20
+
 Write-Host 'Issue/PR loop main workflow health tests passed.'

@@ -14,6 +14,7 @@ jobs:
   unit: {{if: "{GUARD}", runs-on: x, steps: []}}
   lint: {{if: "{GUARD}", runs-on: x, steps: []}}
   perf: {{needs: unit, if: "github.event_name == 'push' && github.ref == 'refs/heads/main'", runs-on: x, steps: []}}
+  nightly: {{needs: unit, if: "always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')", runs-on: x, steps: []}}
 {extra}
   ci-passed:
     name: "{name}"
@@ -29,7 +30,7 @@ class CiPassedPolicyTests(unittest.TestCase):
         path = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
         self.assertEqual(check_workflow(path.read_text(encoding="utf-8")), [])
 
-    def test_valid_aggregator_passes_and_push_only_jobs_are_exempt(self):
+    def test_valid_aggregator_passes_and_push_or_schedule_only_jobs_are_exempt(self):
         self.assertEqual(check_workflow(workflow()), [])
 
     def test_fixed_name_is_rejected_because_a_skipped_run_would_satisfy_it(self):

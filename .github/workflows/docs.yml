@@ -23,9 +23,10 @@ permissions:
   contents: read
 
 concurrency:
-  # Groups are per PR, so a new push cancels only that PR's older build. Deployments stay serialized.
+  # Groups are per PR, so a new push cancels only that PR's older build. On main a newer commit
+  # cancels the older build or deployment, and the newer one deploys the site.
   group: ${{ github.event_name == 'pull_request' && format('pages-{0}', github.ref) || 'pages' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   build:

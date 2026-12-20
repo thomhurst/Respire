@@ -615,14 +615,18 @@ function New-Candidate([string]$Kind, [int]$Number, [int]$Rank, [string]$Fingerp
     }
 }
 
-# Recent push runs define the workflows to check. A newer push still in progress
-# suppresses an older failure, and a dispatch counts only after it completes.
+# Recent push and scheduled runs define the workflows to check (CI runs on main only nightly).
+# A newer run still in progress suppresses an older failure, and a dispatch counts only after
+# it completes.
 function Get-MainFailures {
     $fields = 'databaseId,workflowDatabaseId,workflowName,status,conclusion,headSha,url,createdAt'
-    $pushJson = gh run list --repo $repoSlug --branch main --event push --limit 50 --json $fields
-    if ($LASTEXITCODE -ne 0) { throw 'gh run list failed for push runs on main.' }
+    $pushRuns = foreach ($event in 'push', 'schedule') {
+        $eventJson = gh run list --repo $repoSlug --branch main --event $event --limit 50 --json $fields
+        if ($LASTEXITCODE -ne 0) { throw "gh run list failed for $event runs on main." }
+        $eventJson | ConvertFrom-Json
+    }
 
-    $latestPushRuns = $pushJson | ConvertFrom-Json | Group-Object workflowDatabaseId | ForEach-Object {
+    $latestPushRuns = $pushRuns | Group-Object workflowDatabaseId | ForEach-Object {
         $_.Group | Sort-Object createdAt, databaseId | Select-Object -Last 1
     }
     $latestRuns = foreach ($pushRun in $latestPushRuns) {

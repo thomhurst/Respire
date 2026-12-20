@@ -1,8 +1,7 @@
 name: Modular Pipeline
 
 on:
-  push:
-    branches: ["main"]
+  # Pushes to main do not run the pipeline: the pull request already ran it.
   pull_request:
     branches: ["main"]
     # Drafts skip the job before a runner starts; marking the PR ready runs it on the reviewed head.
@@ -15,10 +14,9 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A newer commit on the same PR or branch supersedes older runs. Every main commit and every
-  # release still runs.
+  # A newer commit on the same PR or branch cancels older runs. Every release still runs.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'release' }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
   modularpipeline:

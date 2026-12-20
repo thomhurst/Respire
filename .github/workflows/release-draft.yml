@@ -41,8 +41,9 @@ permissions: {}
 # draft. A run whose commit is no longer main's tip (an older push, or a re-run of one) leaves the
 # draft alone.
 concurrency:
+  # A newer commit cancels older runs; the newest run rewrites the whole draft.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   test:
