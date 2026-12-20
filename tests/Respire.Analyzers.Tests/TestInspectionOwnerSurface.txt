@@ -1,5 +1,5 @@
 # Reviewed source-declared member signatures: 508 total; per-type counts include owner, derived and accessible nested declarations.
-# Count: Respire.ClientSideCacheCoordinator | 78
+# Count: Respire.ClientSideCacheCoordinator | 81
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
 Respire.ClientSideCacheCoordinator | class InflightRead(RespireKey, bool)
@@ -43,12 +43,15 @@ Respire.ClientSideCacheCoordinator | method RemoveInvalidationObserver(RespireCl
 Respire.ClientSideCacheCoordinator | method StopInvalidationObservers() : void
 Respire.ClientSideCacheCoordinator | method StopSharedReads() : void
 Respire.ClientSideCacheCoordinator | method SubscribeInvalidations(RespireKey, Action<RespireClientCacheInvalidation>, CancellationToken) : IRespireClientCacheInvalidationSubscription
+Respire.ClientSideCacheCoordinator | method TryCreateQueryKey`1(string, in TCommand, out ClientCacheCommandKey) : bool
 Respire.ClientSideCacheCoordinator | method TryCreateQuery`1(string, in TCommand, out QueryRequest) : bool
 Respire.ClientSideCacheCoordinator | method TryGet(in QueryRequest, out RespValue) : bool
 Respire.ClientSideCacheCoordinator | method TryGet(in RespireKey, out RespValue) : bool
+Respire.ClientSideCacheCoordinator | method TryGetHit(in ClientCacheCommandKey, out RespValue) : bool
 Respire.ClientSideCacheCoordinator | method TryGetHit(in QueryRequest, out RespValue) : bool
 Respire.ClientSideCacheCoordinator | method TryGetHit(in RespireKey, out RespValue) : bool
 Respire.ClientSideCacheCoordinator | method TryGetString(in RespireKey, out string?) : bool
+Respire.ClientSideCacheCoordinator | method TryGetStringHit(in ClientCacheCommandKey, out string?) : bool
 Respire.ClientSideCacheCoordinator | method TryGetStringHit(in QueryRequest, out string?) : bool
 Respire.ClientSideCacheCoordinator | method TryGetStringHit(in RespireKey, out string?) : bool
 Respire.ClientSideCacheCoordinator | method TryPeek(in QueryRequest, out RespValue) : bool
