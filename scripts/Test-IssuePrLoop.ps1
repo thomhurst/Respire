@@ -272,6 +272,19 @@ $runCompleted = @{}
 Assert-Equal (Test-RunCompleted '111') $true 'A wait ends when the newest run for its head completes'
 $runCompleted = @{}
 Assert-Equal (Test-RunCompleted '404') $true 'A run that cannot be read cannot be waited on'
+
+# Each label event starts a run of every label-triggered workflow, and runs for unrelated
+# labels finish at once as skipped, so a skipped run must not end the wait.
+$script:runs['list abc 9'] = '[{"status":"completed","conclusion":"skipped"},{"status":"in_progress","conclusion":""}]'
+$runCompleted = @{}
+Assert-Equal (Test-RunCompleted '111') $false 'A skipped newer run must not end the wait on a running run'
+$script:runs['list abc 9'] = '[{"status":"completed","conclusion":"skipped"},{"status":"completed","conclusion":"success"}]'
+$runCompleted = @{}
+Assert-Equal (Test-RunCompleted '111') $true 'A wait ends when the newest run that was not skipped completes'
+$script:runs['view 111'] = '{"headSha":"abc","workflowDatabaseId":9,"status":"queued"}'
+$script:runs['list abc 9'] = '[{"status":"completed","conclusion":"skipped"}]'
+$runCompleted = @{}
+Assert-Equal (Test-RunCompleted '111') $false 'Without a run that was not skipped, the wait follows the reported run'
 Remove-Item Function:gh
 
 # -Stop touches the shared stop file.
