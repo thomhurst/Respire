@@ -184,7 +184,8 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
                  'connection.SendConvertedAsync(in command, state, converter, transferOwnership, ct, operation,\n'
                  '                        durationStarted: durationStarted, observation: observation)'),
                 ('StringOrNullCoreAsync', 'string?', 'StringReadySend',
-                 'connection.SendStringAsync(in command, ct, operation, durationStarted: durationStarted, observation: observation)'),
+                 'connection.SendStringAsync(in command, ct, operation, durationStarted: durationStarted, observation: observation,\n'
+                 '                        nullAsEmpty: nullAsEmpty)'),
                 ('BytesOrNullCoreAsync', 'byte[]?', 'BytesReadySend',
                  'connection.SendBytesAsync(in command, ct, operation, durationStarted: durationStarted, observation: observation)'),
             ):
@@ -192,7 +193,8 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
                     start = control.index(f' {method}<')
                     body = control[start:control.index('\n    private ', start)]
                     sender_value = ('new ConvertedReadySend<TState, TResult>(state, converter, transferOwnership)'
-                                    if method == 'ConvertResponseCoreAsync' else 'default')
+                                    if method == 'ConvertResponseCoreAsync' else
+                                    'sender' if method == 'StringOrNullCoreAsync' else 'default')
                     expected = f'''                var durationStarted = RespireTelemetry.CaptureCommandDurationStart(operation);
                 RespireConnection? connection;
 
