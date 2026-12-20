@@ -769,6 +769,20 @@
       ]
     },
     {
+      "name": "small-multi-key",
+      "fixture": "benchmarks/Respire.Benchmarks/SmallMultiKeyBenchmarks.cs",
+      "filter": "*SmallMultiKeyBenchmarks*",
+      "expected-case-count": 6,
+      "expected-methods": "GetManyTwo,GetManyFour,HashGetManyTwo,HashRemoveTwoMissing,SetManyTwo,HashSetTwo",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/Facets/StringCommands.cs",
+        "src/Respire/Facets/HashCommands.cs",
+        "src/Respire/RespireClient.DispatchObservation.cs",
+        "src/Respire/Internal/ResponseReader.cs"
+      ]
+    },
+    {
       "name": "single-reply-completion",
       "fixture": "benchmarks/Respire.Benchmarks/SingleReplyCompletionBenchmarks.cs",
       "filter": "*SingleReplyCompletionBenchmarks*",

@@ -100,6 +100,15 @@ public sealed partial class RespireClient
         catch (Exception error) { RecordPreflightFailure(error); throw; }
     }
 
+    internal RespireValue[] PreflightMapKeys(ReadOnlySpan<RespireKey> keys)
+    {
+        try
+        {
+            return MapKeys(keys);
+        }
+        catch (Exception error) { RecordPreflightFailure(error); throw; }
+    }
+
     internal RespireKey PreflightResolveKey(RespireKey key)
     {
         try

@@ -30,6 +30,12 @@ internal static class ArrayResponseReader
     internal static ulong[] Indexes(in RespValue value)
     {
         var elements = value.AsArray();
+
+        if (elements.Length == 0)
+        {
+            return [];
+        }
+
         var result = new ulong[elements.Length];
 
         for (var i = 0; i < elements.Length; i++)
@@ -47,6 +53,12 @@ internal static class ArrayResponseReader
     internal static RespireArrayEntry<string>[] Entries(in RespValue value)
     {
         var elements = value.AsArray();
+
+        if (elements.Length == 0)
+        {
+            return [];
+        }
+
         var result = new RespireArrayEntry<string>[elements.Length];
 
         for (var i = 0; i < result.Length; i++)
@@ -63,6 +75,12 @@ internal static class ArrayResponseReader
     internal static RespireArrayEntry<T>[] Entries<T>(RespireClient client, in RespValue value)
     {
         var elements = value.AsArray();
+
+        if (elements.Length == 0)
+        {
+            return [];
+        }
+
         var result = new RespireArrayEntry<T>[elements.Length];
 
         for (var i = 0; i < result.Length; i++)

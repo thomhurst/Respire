@@ -781,6 +781,11 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
 
     public ValueTask<string?[]> GetManyAsync(params ReadOnlySpan<RespireKey> keys)
     {
+        if (UsesStandaloneGetMany)
+        {
+            return GetManyStandaloneAsync(keys, CancellationToken.None);
+        }
+
         var owner = DispatchResponseSource<string?[]>.Start();
 
         try
@@ -795,6 +800,11 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
 
     public ValueTask<string?[]> GetManyAsync(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken)
     {
+        if (UsesStandaloneGetMany)
+        {
+            return GetManyStandaloneAsync(keys, cancellationToken);
+        }
+
         var owner = DispatchResponseSource<string?[]>.Start();
 
         try
@@ -805,18 +815,49 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
     }
 
     private ValueTask<string?[]> GetManyBorrowedAsync(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
-        => client.ReadCache is null && client.Core.Cluster is null
-            ? client.NullableStringArrayAsync(
-                "MGET", new CmdN(Verbs.MGet, client.MapKeys(keys)), cancellationToken, observation: observation)
-            : client.CachedGetManyAsync(
-                keys,
-                cancellationToken,
-                static (RespireClient _, in Protocol.RespValue value) => value.IsNull ? null : value.AsString(), observation: observation);
+        => client.CachedGetManyAsync(
+            keys,
+            cancellationToken,
+            static (RespireClient _, in Protocol.RespValue value) => value.IsNull ? null : value.AsString(), observation: observation);
+
+    // Standalone uncached MGET owns only its preflight and passes an empty observation, so the
+    // default route dispatches natively (see RespireClient.RecordPreflightFailure). Up to five
+    // keys are sent without a RespireValue[]. Cached and Cluster reads keep their dispatch owner.
+    private bool UsesStandaloneGetMany => client.ReadCache is null && client.Core.Cluster is null;
+
+    private ValueTask<string?[]> GetManyStandaloneAsync(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken) => keys.Length switch
+    {
+        1 => client.NullableStringArrayAsync("MGET", new Cmd1(Verbs.MGet, client.PreflightKey(in keys[0])), cancellationToken),
+        2 => client.NullableStringArrayAsync(
+            "MGET", new Cmd2(Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1])), cancellationToken),
+        3 => client.NullableStringArrayAsync(
+            "MGET",
+            new Cmd3(Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2])),
+            cancellationToken),
+        4 => client.NullableStringArrayAsync(
+            "MGET",
+            new Cmd4(
+                Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2]),
+                client.PreflightKey(in keys[3])),
+            cancellationToken),
+        5 => client.NullableStringArrayAsync(
+            "MGET",
+            new Cmd5(
+                Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2]),
+                client.PreflightKey(in keys[3]), client.PreflightKey(in keys[4])),
+            cancellationToken),
+        _ => client.NullableStringArrayAsync("MGET", new CmdN(Verbs.MGet, client.PreflightMapKeys(keys)), cancellationToken),
+    };
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public ValueTask<T?[]> GetManyAsync<T>(params ReadOnlySpan<RespireKey> keys)
     {
+        if (UsesStandaloneGetMany)
+        {
+            return GetManyStandaloneAsync<T>(keys, CancellationToken.None);
+        }
+
         var owner = DispatchResponseSource<T?[]>.Start();
 
         try
@@ -835,6 +876,11 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public ValueTask<T?[]> GetManyAsync<T>(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken)
     {
+        if (UsesStandaloneGetMany)
+        {
+            return GetManyStandaloneAsync<T>(keys, cancellationToken);
+        }
+
         var owner = DispatchResponseSource<T?[]>.Start();
 
         try
@@ -847,44 +893,71 @@ internal sealed partial class StringCommands(RespireClient client) : IRespireStr
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     private ValueTask<T?[]> GetManyBorrowedAsync<T>(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
-        => client.ReadCache is null && client.Core.Cluster is null
-            ? client.DeserializeNullableArrayAsync<T, CmdN>(
-                "MGET", new CmdN(Verbs.MGet, client.MapKeys(keys)), cancellationToken, observation: observation)
-            : client.CachedGetManyAsync(
-                keys,
-                cancellationToken,
-                static (RespireClient client, in Protocol.RespValue value) => client.DeserializeBorrowed<T>(in value), observation: observation);
+        => client.CachedGetManyAsync(
+            keys,
+            cancellationToken,
+            static (RespireClient client, in Protocol.RespValue value) => client.DeserializeBorrowed<T>(in value), observation: observation);
 
-    public ValueTask<bool> SetManyAsync(params ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs)
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    private ValueTask<T?[]> GetManyStandaloneAsync<T>(ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken) => keys.Length switch
     {
-        var owner = DispatchResponseSource<bool>.Start();
+        1 => client.DeserializeNullableArrayAsync<T, Cmd1>(
+            "MGET", new Cmd1(Verbs.MGet, client.PreflightKey(in keys[0])), cancellationToken),
+        2 => client.DeserializeNullableArrayAsync<T, Cmd2>(
+            "MGET", new Cmd2(Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1])), cancellationToken),
+        3 => client.DeserializeNullableArrayAsync<T, Cmd3>(
+            "MGET",
+            new Cmd3(Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2])),
+            cancellationToken),
+        4 => client.DeserializeNullableArrayAsync<T, Cmd4>(
+            "MGET",
+            new Cmd4(
+                Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2]),
+                client.PreflightKey(in keys[3])),
+            cancellationToken),
+        5 => client.DeserializeNullableArrayAsync<T, Cmd5>(
+            "MGET",
+            new Cmd5(
+                Verbs.MGet, client.PreflightKey(in keys[0]), client.PreflightKey(in keys[1]), client.PreflightKey(in keys[2]),
+                client.PreflightKey(in keys[3]), client.PreflightKey(in keys[4])),
+            cancellationToken),
+        _ => client.DeserializeNullableArrayAsync<T, CmdN>(
+            "MGET", new CmdN(Verbs.MGet, client.PreflightMapKeys(keys)), cancellationToken),
+    };
 
-        try
-        {
-            return owner.Attach(SetManyBorrowedAsync(pairs, owner.Observation));
-        }
-        catch (Exception error) { owner.Fail(error); throw; }
-    }
-
-    private ValueTask<bool> SetManyBorrowedAsync(ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs, RespireTelemetry.ErrorObservation observation)
-        => SetManyBorrowedAsync(pairs, CancellationToken.None, observation);
+    // MSET owns only its preflight (key resolution) and passes an empty observation, so the
+    // default standalone route dispatches natively; routes that need an owner (Cluster splits,
+    // client caching, retries) get one from the dispatch helper. One or two pairs are sent
+    // without a RespireValue[]. See RespireClient.RecordPreflightFailure.
+    public ValueTask<bool> SetManyAsync(params ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs)
+        => SetManyCoreAsync(pairs, CancellationToken.None);
 
     public ValueTask<bool> SetManyAsync(
         ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs, CancellationToken cancellationToken)
-    {
-        var owner = DispatchResponseSource<bool>.Start();
+        => SetManyCoreAsync(pairs, cancellationToken);
 
+    private ValueTask<bool> SetManyCoreAsync(
+        ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs, CancellationToken cancellationToken) => pairs.Length switch
+        {
+            1 => client.OkResultAsync(
+                "MSET", new Cmd2(Verbs.MSet, client.PreflightKey(in pairs[0].Key), pairs[0].Value), cancellationToken),
+            2 => client.OkResultAsync(
+                "MSET",
+                new Cmd4(
+                    Verbs.MSet, client.PreflightKey(in pairs[0].Key), pairs[0].Value, client.PreflightKey(in pairs[1].Key), pairs[1].Value),
+                cancellationToken),
+            _ => client.OkResultAsync("MSET", new CmdN(Verbs.MSet, PreflightSetManyArgs(pairs)), cancellationToken),
+        };
+
+    private RespireValue[] PreflightSetManyArgs(ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs)
+    {
         try
         {
-            return owner.Attach(SetManyBorrowedAsync(pairs, cancellationToken, owner.Observation));
+            return SetManyArgs(client, pairs);
         }
-        catch (Exception error) { owner.Fail(error); throw; }
+        catch (Exception error) { RespireClient.RecordPreflightFailure(error); throw; }
     }
-
-    private ValueTask<bool> SetManyBorrowedAsync(
-        ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
-        => client.OkResultAsync(
-            "MSET", new CmdN(Verbs.MSet, SetManyArgs(client, pairs)), cancellationToken, observation: observation);
 
     public ValueTask<bool> SetManyIfNotExistsAsync(params ReadOnlySpan<(RespireKey Key, RespireValue Value)> pairs)
     {
