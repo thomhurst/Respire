@@ -429,6 +429,7 @@ public class PubSubGapTests
         var second = Subscribe();
         var delivering = 1;
         var churned = 0;
+        var churnedDuringDelivery = false;
         using var churnStarted = new ManualResetEventSlim();
         var churn = Task.Run(() =>
         {
@@ -440,7 +441,7 @@ public class PubSubGapTests
                     // Unsubscribe completes the buffer before it removes the route, as disposal does.
                     transient.Buffer.Complete();
                     removeRoutes.Invoke(hub, [transient]);
-                    churned++;
+                    Interlocked.Increment(ref churned);
                     churnStarted.Set();
                 }
                 while (Volatile.Read(ref delivering) == 1);
@@ -457,6 +458,15 @@ public class PubSubGapTests
 
                 for (var i = 0; i < produced; i++)
                 {
+                    if (i == produced / 2)
+                    {
+                        // Hold the second half until a whole churn iteration has run after the first half, so a
+                        // scheduler that serializes the tasks cannot pass the test without concurrent mutation.
+                        var before = Volatile.Read(ref churned);
+                        churnedDuringDelivery = SpinWait.SpinUntil(() => Volatile.Read(ref churned) > before + 1,
+                            TimeSpan.FromSeconds(30));
+                    }
+
                     i.TryFormat(payload, out var written, provider: System.Globalization.CultureInfo.InvariantCulture);
                     deliver(epoch, RespireSubscriptionKind.Channel, "ch"u8, "ch"u8, false, payload[..written]);
                 }
@@ -484,7 +494,7 @@ public class PubSubGapTests
             await Assert.That(expected).IsEqualTo(produced);
         }
 
-        await Assert.That(churned).IsGreaterThan(0);
+        await Assert.That(churnedDuringDelivery).IsTrue();
         await Assert.That(channelRoutes.TryGetValue("ch", out var remaining)).IsTrue();
         await Assert.That(remaining).IsEquivalentTo([first, second]);
     }
