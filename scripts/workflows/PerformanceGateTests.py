@@ -268,6 +268,27 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(self.selected("src/Respire/RespireClient.cs"), ["parser", "cache"])
         self.assertEqual(self.selected("src/Respire/Internal/ClientCore.cs"), ["parser", "cache"])
 
+    def test_unclaimed_core_source_selects_only_the_fallback_classes_when_given(self):
+        self.assertEqual(select(SAMPLE, ["src/Respire/RespireClient.cs"], fallback_classes=["cache"])[0], ["cache"])
+        self.assertEqual(select(SAMPLE, ["src/Respire/RespireClient.cs", "src/Respire/Protocol/RespParser.cs"],
+                                fallback_classes=["cache"])[0], ["parser", "cache"])
+        self.assertEqual(select(SAMPLE, [".github/workflows/benchmark-compare.yml"], fallback_classes=["cache"])[0],
+                         ["parser", "cache"])
+
+    def test_fallback_classes_must_name_classes(self):
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["fallback-classes"] = ["cache", "missing"]
+        self.assertEqual(validate(catalog), ["fallback-classes: missing is not a class"])
+        catalog["fallback-classes"] = []
+        self.assertEqual(validate(catalog), ["fallback-classes: must be a non-empty list of class names"])
+
+    def test_repository_catalog_narrows_unclaimed_core_source_to_a_few_classes(self):
+        catalog = load_catalog()
+        core = catalog["fallback-classes"]
+        self.assertLessEqual(len(core), 8)
+        self.assertEqual(select(catalog, ["src/Respire/RespireClient.cs"], fallback_classes=core)[0],
+                         [entry["name"] for entry in catalog["classes"] if entry["name"] in core])
+
     def test_unclaimed_benchmark_helpers_fall_back_to_every_class(self):
         self.assertEqual(self.selected("benchmarks/Respire.Benchmarks/BenchmarkRedisServer.cs"), ["parser", "cache"])
 
@@ -386,6 +407,21 @@ class MatrixTests(unittest.TestCase):
                                        "--changed", str(root / "changed.txt")]), 0)
             outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
             self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
+
+    def test_plan_selects_only_the_fallback_classes_for_unclaimed_core_source(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = json.loads(json.dumps(SAMPLE))
+            catalog["fallback-classes"] = ["parser"]
+            (root / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (root / "changed.txt").write_text("src/Respire/RespireClient.cs\n", encoding="utf-8")
+            environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"):
+                self.assertEqual(main(["plan", "--catalog", str(root / "catalog.json"),
+                                       "--changed", str(root / "changed.txt")]), 0)
+            outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
+            self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
+            self.assertIn("the core `fallback-classes` only", (root / "summary").read_text())
 
     def test_summary_lists_fallback_files(self):
         changed = ["src/Respire/RespireClient.cs"]

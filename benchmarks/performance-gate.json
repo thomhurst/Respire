@@ -16,6 +16,14 @@
     "src/Respire/*.cs",
     "benchmarks/Respire.Benchmarks/*.cs"
   ],
+  "fallback-classes": [
+    "aggregate-parsing",
+    "argument-formatting",
+    "batch-get",
+    "byte-get",
+    "pubsub-delivery",
+    "single-reply-socket"
+  ],
   "unmeasured": [
     "benchmarks/Respire.Benchmarks/ClientCacheTrackingBenchmarks.cs",
     "benchmarks/Respire.Benchmarks/ClusterReadyRoutingBenchmarks.cs",

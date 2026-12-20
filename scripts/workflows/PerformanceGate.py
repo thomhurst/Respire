@@ -9,14 +9,18 @@ Selection rules, applied to every changed file:
 - A file that matches a `shared` pattern (comparison infrastructure, the benchmark project, build
   settings) selects every class. The catalog itself is the exception when `plan` gets the base
   revision's catalog: it then selects only the classes whose entry is new or differs from the base.
-  Its other keys (`shared`, `fallback`, `unmeasured`, the label) decide what is selected, not what a
+  Its other keys (`shared`, `fallback`, `fallback-classes`, `unmeasured`, the label) decide what is selected, not what a
   class measures, so changing them selects nothing.
 - A file that is a class's fixture, or matches one of its `paths`, selects that class. Classes may
   claim overlapping paths on purpose: a file that several classes measure selects all of them.
 - A file that selects no class and matches an `unmeasured` pattern (a benchmark fixture that the
   gate does not run) selects nothing.
 - A file that selects no class but matches a `fallback` pattern (core library source, shared
-  benchmark helpers) selects every class, because no narrower class is known to cover it.
+  benchmark helpers) selects the catalog's `fallback-classes` in a pull request `plan`: a small set
+  of hot-path classes, so that a change to an unclaimed core file does not measure all 60 classes.
+  The nightly gate calls `select` without that set, so there such a file still selects every class
+  and a regression outside the core set shows up on `main` the next day. Without `fallback-classes`
+  the pull request plan also selects every class.
 
 `plan` writes the selected classes as a GitHub Actions matrix. `assess` reads each class's
 baseline A / candidate / baseline B results and lists suspected regressions: a case whose candidate
@@ -178,6 +182,14 @@ def validate(catalog, files=None):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
             errors.append(f"{name}: fixture {fixture} is listed as unmeasured")
+    if "fallback-classes" in catalog:
+        value = catalog["fallback-classes"]
+        if not isinstance(value, list) or not value or not all(isinstance(item, str) for item in value):
+            errors.append("fallback-classes: must be a non-empty list of class names")
+        else:
+            for item in value:
+                if item not in names:
+                    errors.append(f"fallback-classes: {item} is not a class")
     if files is not None:
         files = list(files)
         patterns = [("shared", pattern) for pattern in catalog.get("shared", [])]
@@ -201,11 +213,12 @@ def changed_classes(catalog, base):
     return {entry["name"] for entry in catalog["classes"] if before.get(entry["name"]) != entry}
 
 
-def select(catalog, changed, base=None):
+def select(catalog, changed, base=None, fallback_classes=None):
     """Return selected class names in catalog order and the changed files behind each.
 
     `base` is the base revision's catalog. With it, a change to the catalog selects only the classes
-    whose entry changed instead of every class.
+    whose entry changed instead of every class. `fallback_classes` names the classes that a file
+    matching only a `fallback` pattern selects; without it, such a file selects every class.
     """
     classes = catalog["classes"]
     reasons = {entry["name"]: [] for entry in classes}
@@ -227,13 +240,14 @@ def select(catalog, changed, base=None):
         if matched or any(fnmatchcase(path, pattern) for pattern in catalog.get("unmeasured", [])):
             continue
         if any(fnmatchcase(path, pattern) for pattern in catalog.get("fallback", [])):
-            for files in reasons.values():
-                files.append(path)
+            for name, files in reasons.items():
+                if fallback_classes is None or name in fallback_classes:
+                    files.append(path)
     return [entry["name"] for entry in classes if reasons[entry["name"]]], reasons
 
 
 def fallback_files(catalog, changed):
-    """Return the changed files that selected every class only through a `fallback` pattern."""
+    """Return the changed files that selected classes only through a `fallback` pattern."""
     def claimed(path):
         return any(path == entry["fixture"] or any(fnmatchcase(path, pattern) for pattern in entry["paths"])
                    for entry in catalog["classes"])
@@ -266,7 +280,7 @@ def matrix(catalog, names, prefix=MEASURE_PREFIX):
     return {"include": include}
 
 
-def summary(names, reasons, changed, fallback=()):
+def summary(names, reasons, changed, fallback=(), fallback_classes=None):
     lines = ["## Performance gate plan", ""]
     if not names:
         lines.append(f"No benchmark class covers the {len(changed)} changed files, so nothing is measured.")
@@ -280,8 +294,10 @@ def summary(names, reasons, changed, fallback=()):
             shown += f" and {len(files) - 3} more"
         lines.append(f"| {name} | {shown} |")
     if fallback:
-        lines += ["", "No class claims these files, so they selected every class. Claim them with a class's "
-                  "`paths` in `benchmarks/performance-gate.json` to narrow later runs:", ""]
+        selected = ("the core `fallback-classes` only; the nightly gate measures every class after merge"
+                    if fallback_classes is not None else "every class")
+        lines += ["", f"No class claims these files, so they selected {selected}. Claim them with a class's "
+                  "`paths` in `benchmarks/performance-gate.json` to measure the classes that cover them:", ""]
         lines += [f"- `{path}`" for path in fallback]
     return "\n".join(lines) + "\n"
 
@@ -305,8 +321,9 @@ def plan(arguments):
         return 1
     changed = [line.strip() for line in Path(arguments.changed).read_text(encoding="utf-8").splitlines() if line.strip()]
     base = load_catalog(arguments.base_catalog) if arguments.base_catalog else None
-    names, reasons = select(catalog, changed, base)
-    text = summary(names, reasons, changed, fallback_files(catalog, changed))
+    core = catalog.get("fallback-classes")
+    names, reasons = select(catalog, changed, base, core)
+    text = summary(names, reasons, changed, fallback_files(catalog, changed), core)
     outputs = {"matrix": json.dumps(matrix(catalog, names), separators=(",", ":")),
                "count": str(len(names))}
     write_outputs(outputs, text)
