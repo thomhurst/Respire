@@ -60,11 +60,12 @@ public sealed partial class RespireClient
             return new ValueTask<string?>(hit ?? (nullAsEmpty ? string.Empty : null));
         }
 
-        return StringOrNullProbedAsync(operation, in command, ct);
+        return StringOrNullProbedAsync(operation, in command, ct, nullAsEmpty);
     }
 
     // The unobserved route after its cache probe missed or was skipped.
-    private ValueTask<string?> StringOrNullProbedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct)
+    private ValueTask<string?> StringOrNullProbedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct,
+        bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
     {
         if (TryGetNativeDispatchConnection(operation, in command, out var connection))
