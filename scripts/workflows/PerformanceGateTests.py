@@ -12,8 +12,8 @@ import yaml
 
 from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX,
                              REPEAT_RUNTIME_ENVIRONMENT, ROOT,
-                             changed_classes, confirm, detect, fallback_files, identity, judge, limits, load_catalog, main,
-                             matrix, select, summary, validate)
+                             LAUNCH_ALLOCATIONS, changed_classes, confirm, detect, fallback_files, identity, judge,
+                             launch_allocations, limits, load_cases, load_catalog, main, matrix, select, summary, validate)
 
 
 WORKFLOW = ROOT / ".github/workflows/benchmark-performance-gate.yml"
@@ -688,6 +688,87 @@ class DetectionTests(unittest.TestCase):
         self.assertEqual(confirmed, [("parser", latency)])
         self.assertEqual(cleared, [("parser", allocation), ("cache", latency)])
 
+
+
+def gc_log(*cases):
+    """Return a BenchmarkDotNet log with one `// GC:` sample per launch: cases are (display, [(bytes, operations)])."""
+    lines = []
+    for display, launches in cases:
+        lines.append(f"// Benchmark: {display}")
+        for number, (size, operations) in enumerate(launches, 1):
+            lines += [f"// Launch: {number} / {len(launches)}", "WorkloadResult  1: 4 op, 400 ns, 100 ns/op",
+                      f"// GC:  0 0 0 {size} {operations}", ""]
+    return "\n".join(lines) + "\n"
+
+
+def with_launches(value, *per_operation):
+    return dict(value, **{LAUNCH_ALLOCATIONS: list(per_operation)})
+
+
+class LaunchAllocationTests(unittest.TestCase):
+    DISPLAY = "Bench.Parse: Job-X(IterationCount=15, LaunchCount=2) [Size=1]"
+
+    def parse(self, text):
+        with TemporaryDirectory() as directory:
+            log = Path(directory) / "candidate.log"
+            log.write_text(text, encoding="utf-8")
+            return launch_allocations(log)
+
+    def test_reads_bytes_per_operation_for_every_launch(self):
+        other = "Bench.Parse: Job-X(IterationCount=15, LaunchCount=2) [Size=2]"
+        self.assertEqual(self.parse(gc_log((self.DISPLAY, [(25120, 1), (23888, 1)]), (other, [(128, 4), (96, 4)]))),
+                         {self.DISPLAY: [25120.0, 23888.0], other: [32.0, 24.0]})
+
+    def test_a_case_without_a_sample_for_every_launch_has_no_samples(self):
+        text = gc_log((self.DISPLAY, [(25120, 1), (23888, 1)]))
+        missing = text.replace("// GC:  0 0 0 23888 1\n", "")
+        self.assertEqual(self.parse(missing), {})
+        self.assertEqual(self.parse(text.replace("// Launch: 2 / 2", "// Launch: 3 / 2")), {})
+        self.assertEqual(self.parse(text.replace("23888 1", "23888 0")), {})
+        self.assertEqual(self.parse(text.replace("23888 1", "23888")), {})
+
+    def test_load_cases_attaches_samples_by_display_name(self):
+        value = dict(case(100, 98, 102, 23888), DisplayInfo=self.DISPLAY)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_artifact(root, "parser", value, value, value, flat=True)
+            (root / "candidate.log").write_text(gc_log((self.DISPLAY, [(25120, 1), (23888, 1)])), encoding="utf-8")
+            phases = load_cases(root)
+        self.assertEqual(phases["candidate"][identity(value)][LAUNCH_ALLOCATIONS], [25120.0, 23888.0])
+        self.assertNotIn(LAUNCH_ALLOCATIONS, phases["baseline-a"][identity(value)])
+
+    def kinds(self, a, candidate, b, tolerance=DEFAULT_ALLOCATION_TOLERANCE):
+        return [finding["kind"] for finding in detect(phases(a, candidate, b), 5.0, tolerance)]
+
+    def test_one_launch_above_the_baseline_launches_is_not_suspected(self):
+        # Performance gate repeat of job-queue: the report kept launch 2 alone, and that launch was
+        # 2392 B over the larger baseline report while the launches of the same commit spread by 3080 B.
+        a = with_launches(case(100, 98, 102, 20416), 21736, 20416)
+        candidate = with_launches(case(100, 98, 102, 23888), 25120, 23888)
+        b = with_launches(case(100, 98, 102, 21360), 23496, 21360)
+        self.assertEqual(self.kinds(a, candidate, b), [])
+        self.assertEqual(self.kinds(*(dict(value, **{LAUNCH_ALLOCATIONS: None}) for value in (a, candidate, b))), ["allocation"])
+
+    def test_every_launch_above_the_limit_is_suspected(self):
+        a = with_launches(case(100, 98, 102, 21000), 21000, 21500)
+        b = with_launches(case(100, 98, 102, 21200), 21200, 21100)
+        candidate = with_launches(case(100, 98, 102, 26000), 22024, 26000)
+        self.assertEqual(self.kinds(a, candidate, b), ["allocation"])
+        self.assertEqual(self.kinds(a, with_launches(candidate, 22023, 26000), b), [])
+        detail = detect(phases(a, candidate, b), 5.0, 23)[0]["detail"]
+        self.assertIn("22024.0/26000.0 B per operation", detail)
+        self.assertIn("limit 22023.0 B (baseline launch spread 500.0 B, tolerance 23 B)", detail)
+
+    def test_one_new_object_per_operation_is_still_suspected_in_deterministic_code(self):
+        base = with_launches(case(100, 98, 102, 32), 32.0000152, 32.0000152)
+        self.assertEqual(self.kinds(base, with_launches(case(100, 98, 102, 56), 56.0000152, 56.0000152), base),
+                         ["allocation"])
+        self.assertEqual(self.kinds(base, with_launches(case(100, 98, 102, 32), 32.0000152, 32.0000152), base), [])
+
+    def test_a_phase_without_samples_uses_the_reported_allocation(self):
+        a = with_launches(case(100, 98, 102, 32), 32, 32)
+        self.assertEqual(self.kinds(a, with_launches(case(100, 98, 102, 56), 32, 32), case(100, 98, 102, 32)),
+                         ["allocation"])
 
 class AssessTests(unittest.TestCase):
     def run_assess(self, root, artifacts, names, flat=False):

@@ -27,7 +27,9 @@ baseline A / candidate / baseline B results and lists suspected regressions: a c
 confidence interval sits above both baseline intervals and whose mean is slower than the slower
 baseline by more than the class's `regression-threshold` percent, or whose allocation per
 operation exceeds the larger baseline by more than the baselines' spread (the difference between
-them) plus the class's `allocation-tolerance` bytes. The default tolerance is 23 B, one byte less
+them) plus the class's `allocation-tolerance` bytes. When the artifact has each phase's log, the
+allocation check reads every launch's `// GC:` sample instead of the report, which keeps one launch:
+the limit then comes from all baseline launches, and every candidate launch must exceed it. The default tolerance is 23 B, one byte less
 than the smallest .NET object on 64-bit: one new object per operation is still flagged, while the
 few bytes per operation that thread-pool, timer and GC allocation-context work adds to concurrent
 and large-payload cases are not. A class tolerance must exceed that default. A class can limit its
@@ -359,16 +361,58 @@ def identity(case):
     return case["FullName"] + "|" + case.get("Parameters", "")
 
 
+def launch_allocations(log):
+    """Return {display name: [bytes per operation, one per launch]} from a BenchmarkDotNet log.
+
+    Each launch prints `// GC:  gen0 gen1 gen2 bytes operations` for its workload. A case is kept
+    only when every launch it announced (`// Launch: k / n`) printed one well-formed sample with
+    operations, so a partial or reordered log gives no samples rather than wrong ones.
+    """
+    samples, complete = {}, {}
+    display = expected = None
+    for line in Path(log).read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("// Benchmark: "):
+            display, expected = line.removeprefix("// Benchmark: ").strip(), None
+            samples[display] = []
+        elif display and line.startswith("// Launch: "):
+            match = re.fullmatch(r"(\d+) / (\d+)", line.removeprefix("// Launch: ").strip())
+            if match and int(match[1]) == len(samples[display]) + 1:
+                expected = int(match[2])
+            else:
+                display = None
+        elif display and expected and line.startswith("// GC:"):
+            fields = line.split()
+            if len(fields) == 7 and all(value.isdecimal() for value in fields[2:]) and int(fields[-1]) > 0:
+                samples[display].append(int(fields[-2]) / int(fields[-1]))
+                if len(samples[display]) == expected:
+                    complete[display] = samples[display]
+            else:
+                display = None
+    return complete
+
+
+LAUNCH_ALLOCATIONS = "LaunchAllocations"
+
+
 def load_cases(directory):
-    """Return {phase: {identity: case}} from one comparison artifact's BenchmarkDotNet reports."""
+    """Return {phase: {identity: case}} from one comparison artifact's BenchmarkDotNet reports.
+
+    When the artifact has the phase's log (`<phase>.log`), each case whose launches all printed an
+    allocation sample also gets them under `LaunchAllocations`, for `detect`.
+    """
     phases = {}
     for phase in PHASES:
         reports = sorted(Path(directory).glob(f"results/{phase}/results/*-report-full-compressed.json"))
         if not reports:
             raise ValueError(f"{directory}: no {phase} results")
+        log = Path(directory) / f"{phase}.log"
+        launches = launch_allocations(log) if log.is_file() else {}
         cases = {}
         for report in reports:
             for case in json.loads(report.read_text(encoding="utf-8"))["Benchmarks"]:
+                samples = launches.get((case.get("DisplayInfo") or "").strip())
+                if samples:
+                    case[LAUNCH_ALLOCATIONS] = samples
                 cases[identity(case)] = case
         phases[phase] = cases
     if any(cases.keys() != phases["candidate"].keys() for cases in phases.values()):
@@ -417,6 +461,14 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
     `threshold_methods` is not empty, only those methods get `threshold_percent`; every other case
     gets the default threshold.
 
+    BenchmarkDotNet's report keeps the allocation of only one launch (process), and a slow case
+    measures it over very few operations, so one process that picks up background allocation can
+    move the reported value on unchanged code. When every phase has its per-launch samples (from
+    `load_cases`), the check uses them instead: the limit is the highest baseline launch plus the
+    spread across all baseline launches plus the tolerance, and only a case whose every candidate
+    launch exceeds that limit is suspected. A real regression allocates in every launch; launches
+    of deterministic code agree, so one new object per operation is still suspected.
+
     A latency suspicion on a method in `launch_methods` also needs the candidate's fastest launch
     to be slower than the slower of the baselines' fastest launches by more than the threshold.
     One process that runs every iteration slowly then cannot raise a suspicion on its own.
@@ -443,20 +495,35 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
                 detail += f"; fastest launch {launch_change:+.2f}% against the slower baseline's fastest launch"
             if launch_change is None or launch_change > threshold:
                 findings.append({"case": key, "label": label, "kind": "latency", "detail": detail})
+        tolerance = allocation_tolerance
+        if tolerance_parameters or tolerance_methods:
+            in_parameters = not tolerance_parameters.isdisjoint(candidate.get("Parameters", "").split("&"))
+            if not in_parameters and candidate["Method"] not in tolerance_methods:
+                tolerance = DEFAULT_ALLOCATION_TOLERANCE
+        launches = [case.get(LAUNCH_ALLOCATIONS) for case in (a, candidate, b)]
+        if all(launches):
+            baselines = launches[0] + launches[2]
+            spread = max(baselines) - min(baselines)
+            limit = max(baselines) + spread + tolerance
+            if min(launches[1]) > limit:
+                findings.append({"case": key, "label": label, "kind": "allocation",
+                                 "detail": f"every candidate launch above the limit: {launch_text(launches[1])} B per operation "
+                                           f"against {launch_text(launches[0])} B (A) and {launch_text(launches[2])} B (B) by launch; "
+                                           f"limit {limit:.1f} B (baseline launch spread {spread:.1f} B, tolerance {tolerance} B)"})
+            continue
         allocated = [(case.get("Memory") or {}).get("BytesAllocatedPerOperation") for case in (a, candidate, b)]
         if None not in allocated:
             spread = abs(allocated[0] - allocated[2])
-            tolerance = allocation_tolerance
-            if tolerance_parameters or tolerance_methods:
-                in_parameters = not tolerance_parameters.isdisjoint(candidate.get("Parameters", "").split("&"))
-                if not in_parameters and candidate["Method"] not in tolerance_methods:
-                    tolerance = DEFAULT_ALLOCATION_TOLERANCE
             limit = max(allocated[0], allocated[2]) + spread + tolerance
             if allocated[1] > limit:
                 findings.append({"case": key, "label": label, "kind": "allocation",
                                  "detail": f"{allocated[1]} B per operation against {allocated[0]} B (A) and {allocated[2]} B (B); "
                                            f"limit {limit} B (baseline spread {spread} B, tolerance {tolerance} B)"})
     return findings
+
+
+def launch_text(values):
+    return "/".join(f"{value:.1f}" for value in values)
 
 
 def confirm(suspected, repeated):
