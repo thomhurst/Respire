@@ -215,7 +215,10 @@ public class DeferredExecutionOwnershipTests
 
         await Assert.That(rentals).IsEqualTo(success ? 0 : transaction ? 1 : 0);
         await Assert.That(outer.Attempts).IsEqualTo(3);
-        await Assert.That(second.Observation.Attempts).IsEqualTo(transaction ? 3 : 1);
+
+        // A succeeded transaction command with no retry owner closes without the shared attempts:
+        // only an error metric reads them, and it publishes none.
+        await Assert.That(second.Observation.Attempts).IsEqualTo(transaction ? (success ? 0 : 3) : 1);
         outer.Handled(new IOException("too late"));
         nested.Retry();
 

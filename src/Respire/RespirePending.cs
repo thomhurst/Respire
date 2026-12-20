@@ -253,10 +253,46 @@ public sealed class RespirePending<T> : IDispatchObservation
         SetStatus(RespirePendingStatus.Faulted);
     }
 
+    // A succeeded pending with no retry owner never reads its endpoint or attempts, so its
+    // owner can close it with one CAS instead of the gate. A later Fail stays owner-controlled.
+    // Returns false when the gated ReportError path is still required.
+    internal bool TryCloseSucceeded()
+    {
+        var state = Volatile.Read(ref _state);
+
+        // A retry owner still needs its shared attempts and ReportError, so leave it open.
+        if ((state & (StatusMask | ObservationGate)) != (int)RespirePendingStatus.Succeeded
+            || Volatile.Read(ref _failure) is not null)
+        {
+            return false;
+        }
+
+        if ((state & ObservationClosed) == 0
+            && Interlocked.CompareExchange(ref _state, state | ObservationClosed, state) != state)
+        {
+            return false;
+        }
+
+        // A gate holder restores the same state, so recheck after closing. Closed observation
+        // rejects new retry state, and ReportError still completes an owner that raced in.
+        if (Volatile.Read(ref _failure) is not null)
+        {
+            return false;
+        }
+
+        _errorEndpoint = null;
+        return true;
+    }
+
     // The batch/transaction owner reports after its correction and resource cleanup.
     // Reading Result again, or creating its summary, must not repeat this boundary.
     internal bool ReportError()
     {
+        if (TryCloseSucceeded())
+        {
+            return false;
+        }
+
         ErrorObservation.FinalOwner owner;
         int attempts;
         Exception? error;
