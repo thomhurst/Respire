@@ -17,48 +17,59 @@ internal sealed class ReadLatencySampler<TConnection>(
     internal const long IntervalMilliseconds = 1_000;
     internal const long MaximumAgeMilliseconds = 10_000;
     internal const int MaximumConcurrentProbes = 4;
+    private static readonly ConditionalWeakTable<TConnection, Sample>.CreateValueCallback s_createSample = static _ => new();
     private readonly ConditionalWeakTable<TConnection, Sample> _samples = new();
     private readonly ConditionalWeakTable<object, StrongBox<long>> _connectionFailures = new();
     private readonly Lock _gate = new();
     private readonly List<Task> _running = [];
     private readonly CancellationTokenSource _stop = new();
     private int _disposed;
+    // Recorded connection failures. Healthy reads skip the failure table while it is zero. A failed
+    // key that is collected before it succeeds keeps the count above zero, which only disables the skip.
+    private int _failureCount;
     private long _started;
     private long _reservationSequence;
 
     internal long SamplesStarted => Volatile.Read(ref _started);
 
+    internal int RecordedFailures => Volatile.Read(ref _failureCount);
+
     private long Now => clock?.Invoke() ?? Environment.TickCount64;
 
     internal bool HasPendingProbe(TConnection connection)
-        => _samples.TryGetValue(connection, out var sample) && Volatile.Read(ref sample.Pending) is not null;
+        => _samples.TryGetValue(connection, out var sample) && sample.Current.Pending is not null;
 
     /// <summary>
     /// True while an unanswered probe or a ROLE validation reservation owns this connection's FIFO.
     /// Selection treats either as occupied, since sampling reports both as <see cref="ReadLatencyResult.Pending"/>.
     /// </summary>
     internal bool IsOccupied(TConnection connection)
-        => _samples.TryGetValue(connection, out var sample)
-            && (Volatile.Read(ref sample.Pending) is not null || Volatile.Read(ref sample.Reservation) != 0);
+        => _samples.TryGetValue(connection, out var sample) && sample.IsOccupied;
+
+    /// <summary>
+    /// Returns this connection's sample record, creating it if needed. Selection checks occupancy on the
+    /// record and passes it to <see cref="GetLatencyAsync(TConnection, Sample?, CancellationToken, long?)"/>,
+    /// so one table lookup serves both.
+    /// </summary>
+    internal Sample GetSample(TConnection connection) => _samples.GetValue(connection, s_createSample);
 
     internal bool TryReserveForValidation(TConnection connection, out ValidationReservation reservation)
     {
         reservation = default;
-        var sample = _samples.GetValue(connection, static _ => new Sample());
+        var sample = GetSample(connection);
 
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
+            var state = sample.Current;
 
-            if (sample.Pending is not null || sample.Reservation != 0)
+            if (state.Pending is not null || state.Reservation != 0)
             {
                 return false;
             }
 
             var identity = ++_reservationSequence;
-            sample.BeginUpdate();
-            Volatile.Write(ref sample.Reservation, identity);
-            sample.EndUpdate();
+            sample.Publish(state.WithReservation(identity));
             reservation = new(this, connection, identity);
             return true;
         }
@@ -68,26 +79,47 @@ internal sealed class ReadLatencySampler<TConnection>(
     {
         lock (_gate)
         {
-            if (_samples.TryGetValue(connection, out var sample) && sample.Reservation == identity)
+            if (_samples.TryGetValue(connection, out var sample) && sample.Current.Reservation == identity)
             {
-                sample.BeginUpdate();
-                Volatile.Write(ref sample.Reservation, 0);
-                sample.EndUpdate();
+                sample.Publish(sample.Current.WithReservation(0));
             }
         }
     }
 
     internal bool CanConnect(object candidate)
-        => !_connectionFailures.TryGetValue(candidate, out var retry) || Now >= Volatile.Read(ref retry.Value);
+        => Volatile.Read(ref _failureCount) == 0
+            || !_connectionFailures.TryGetValue(candidate, out var retry) || Now >= Volatile.Read(ref retry.Value);
 
     internal void ConnectionFailed(object candidate)
-        => Volatile.Write(ref _connectionFailures.GetValue(candidate, static _ => new()).Value, Now + IntervalMilliseconds);
+    {
+        var retryAt = Now + IntervalMilliseconds;
+
+        lock (_gate)
+        {
+            if (_connectionFailures.TryGetValue(candidate, out var retry))
+            {
+                Volatile.Write(ref retry.Value, retryAt);
+                return;
+            }
+            // Publish the entry before the count, so a reader that sees the count also finds the entry.
+            _connectionFailures.Add(candidate, new(retryAt));
+            Interlocked.Increment(ref _failureCount);
+        }
+    }
 
     internal void ConnectionSucceeded(object candidate)
     {
-        if (_connectionFailures.TryGetValue(candidate, out _))
+        if (Volatile.Read(ref _failureCount) == 0)
         {
-            _connectionFailures.Remove(candidate);
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_connectionFailures.Remove(candidate))
+            {
+                Interlocked.Decrement(ref _failureCount);
+            }
         }
     }
 
@@ -96,33 +128,32 @@ internal sealed class ReadLatencySampler<TConnection>(
     // probe that could not answer in time. An outstanding probe is still returned so its connection stays excluded.
     internal ValueTask<ReadLatencyResult> GetLatencyAsync(TConnection connection, CancellationToken cancellationToken,
         long? probeDeadline = null)
+        => GetLatencyAsync(connection, null, cancellationToken, probeDeadline);
+
+    /// <param name="connection">The connection to sample.</param>
+    /// <param name="sample">The record <see cref="GetSample"/> returned for <paramref name="connection"/>, or null to look it up.</param>
+    /// <param name="cancellationToken">Cancels this caller's wait for an outstanding probe.</param>
+    /// <param name="probeDeadline">The selection's shared sampling deadline.</param>
+    internal ValueTask<ReadLatencyResult> GetLatencyAsync(TConnection connection, Sample? sample, CancellationToken cancellationToken,
+        long? probeDeadline = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        var sample = _samples.GetValue(connection, static _ => new Sample());
+        sample ??= GetSample(connection);
+        var now = Now;
+        // Writers replace the whole immutable state under _gate, so one read is a consistent snapshot.
+        // Read it after the clock: a ROLE reservation taken while the clock was read must still exclude this socket.
+        var state = sample.Current;
         // ROLE owns this socket until validation completes. Exclude it without starting
-        // a probe or publishing a cached estimate to a concurrent selection. This first read
-        // is only an early exit; the versioned snapshot and the locked path below re-check it.
-        if (Volatile.Read(ref sample.Reservation) != 0)
+        // a probe or publishing a cached estimate to a concurrent selection.
+        if (state.Reservation != 0)
         {
             return ValueTask.FromResult(ReadLatencyResult.Pending);
         }
 
-        var version = Volatile.Read(ref sample.Version);
-        var now = Now;
-        var cached = Volatile.Read(ref sample.Measurement);
-        var cachedPending = Volatile.Read(ref sample.Pending);
-        var nextAttempt = Volatile.Read(ref sample.NextAttempt);
-        var reservation = Volatile.Read(ref sample.Reservation);
-        // Keep snapshot reads before the final version read. Writers bracket every
-        // state change with odd/even versions, including probe publication and ROLE.
-        Interlocked.MemoryBarrier();
-
-        if ((version & 1) == 0 && version == Volatile.Read(ref sample.Version)
-            && reservation == 0 && cachedPending is null && now < nextAttempt)
+        if (state.Pending is null && now < state.NextAttempt)
         {
-            return ValueTask.FromResult(cached is not null && now - cached.MeasuredAt < MaximumAgeMilliseconds
-                ? ReadLatencyResult.Measured(cached.Latency) : ReadLatencyResult.Unknown);
+            return ValueTask.FromResult(state.Estimate(now));
         }
 
         Task<ReadLatencyResult>? pending;
@@ -133,31 +164,29 @@ internal sealed class ReadLatencySampler<TConnection>(
             ObjectDisposedException.ThrowIf(_disposed != 0, this);
             // Changed snapshots and probe starts share the ROLE reservation gate.
             // Pending also means ROLE owns the FIFO, not only an outstanding PING.
-            if (sample.Reservation != 0)
+            state = sample.Current;
+
+            if (state.Reservation != 0)
             {
                 return ValueTask.FromResult(ReadLatencyResult.Pending);
             }
 
-            pending = sample.Pending;
+            pending = state.Pending;
             // No queue of health checks: callers without a sample can still select a
             // healthy connection without latency evidence when all four slots are busy.
-            if (pending is null && now >= sample.NextAttempt && _running.Count < MaximumConcurrentProbes
+            if (pending is null && now >= state.NextAttempt && _running.Count < MaximumConcurrentProbes
                 && (probeDeadline is not { } deadline || NearestReadSelection.CanStartProbe(deadline)))
             {
                 start = new();
                 _running.Add(start.Finished.Task);
-                sample.BeginUpdate();
-                pending = sample.Pending = start.Result.Task;
-                sample.NextAttempt = now + IntervalMilliseconds;
-                sample.EndUpdate();
+                pending = start.Result.Task;
+                sample.Publish(state.WithProbe(pending, now + IntervalMilliseconds));
                 Interlocked.Increment(ref _started);
             }
 
             if (pending is null)
             {
-                var measurement = sample.Measurement;
-                return ValueTask.FromResult(measurement is not null && now - measurement.MeasuredAt < MaximumAgeMilliseconds
-                    ? ReadLatencyResult.Measured(measurement.Latency) : ReadLatencyResult.Unknown);
+                return ValueTask.FromResult(state.Estimate(now));
             }
         }
 
@@ -187,8 +216,8 @@ internal sealed class ReadLatencySampler<TConnection>(
 
             if (elapsed >= 0 && elapsed != Unknown)
             {
-                var previous = Volatile.Read(ref sample.Measurement);
-                latency = previous is null ? elapsed : previous.Latency + (elapsed - previous.Latency) / 4;
+                var previous = sample.Current;
+                latency = !previous.HasMeasurement ? elapsed : previous.Latency + (elapsed - previous.Latency) / 4;
             }
         }
         catch
@@ -206,10 +235,8 @@ internal sealed class ReadLatencySampler<TConnection>(
         {
             // Failure deliberately invalidates even a young estimate: do not retain a known-fast
             // ranking after contrary probe evidence. Recovery starts a new, unsmoothed estimate.
-            var measurement = result.Kind == ReadLatencyKind.Measured ? new Measurement(result.Ticks, Now) : null;
-            sample.BeginUpdate();
-            Volatile.Write(ref sample.Measurement, measurement);
-            sample.EndUpdate();
+            sample.Publish(result.Kind == ReadLatencyKind.Measured
+                ? sample.Current.WithMeasurement(result.Ticks, Now) : sample.Current.WithoutMeasurement());
             probe.Result.TrySetResult(result);
         }
         // A late reply is observed but not used as a latency estimate. Disposal cancels the
@@ -225,9 +252,7 @@ internal sealed class ReadLatencySampler<TConnection>(
 
         lock (_gate)
         {
-            sample.BeginUpdate();
-            sample.Pending = null;
-            sample.EndUpdate();
+            sample.Publish(sample.Current.WithProbe(null, sample.Current.NextAttempt));
             _running.Remove(probe.Finished.Task);
             probe.Finished.TrySetResult();
         }
@@ -250,22 +275,83 @@ internal sealed class ReadLatencySampler<TConnection>(
         await _stop.CancelAsync().ConfigureAwait(false);
         await Task.WhenAll(running).ConfigureAwait(false);
         _samples.Clear();
-        _connectionFailures.Clear();
+
+        lock (_gate)
+        {
+            _connectionFailures.Clear();
+            Volatile.Write(ref _failureCount, 0);
+        }
+
         _stop.Dispose();
     }
 
-    private sealed class Sample
+    /// <summary>One connection's sampling record. Its state changes at most a few times per probe interval.</summary>
+    internal sealed class Sample
     {
-        // Writers hold _gate. Readers accept only an unchanged even version.
-        internal long Version;
-        internal Measurement? Measurement;
-        internal long NextAttempt;
-        internal Task<ReadLatencyResult>? Pending;
-        internal long Reservation;
+        private SampleState _state = SampleState.Initial;
 
-        internal void BeginUpdate() => Interlocked.Increment(ref Version);
+        internal SampleState Current => Volatile.Read(ref _state);
 
-        internal void EndUpdate() => Interlocked.Increment(ref Version);
+        internal bool IsOccupied
+        {
+            get
+            {
+                var state = Current;
+                return state.Pending is not null || state.Reservation != 0;
+            }
+        }
+
+        // Callers hold the sampler's _gate, so read-modify-write updates never race.
+        internal void Publish(SampleState state) => Volatile.Write(ref _state, state);
+    }
+
+    /// <summary>An immutable snapshot of one connection's measurement, probe and ROLE reservation.</summary>
+    internal sealed class SampleState(bool hasMeasurement, long latency, long measuredAt, long nextAttempt,
+        Task<ReadLatencyResult>? pending, long reservation)
+    {
+        internal static readonly SampleState Initial = new(false, 0, 0, 0, null, 0);
+
+        internal bool HasMeasurement
+        {
+            get;
+        } = hasMeasurement;
+
+        internal long Latency
+        {
+            get;
+        } = latency;
+
+        internal long MeasuredAt
+        {
+            get;
+        } = measuredAt;
+
+        internal long NextAttempt
+        {
+            get;
+        } = nextAttempt;
+
+        internal Task<ReadLatencyResult>? Pending
+        {
+            get;
+        } = pending;
+
+        internal long Reservation
+        {
+            get;
+        } = reservation;
+
+        internal ReadLatencyResult Estimate(long now)
+            => HasMeasurement && now - MeasuredAt < MaximumAgeMilliseconds ? ReadLatencyResult.Measured(Latency) : ReadLatencyResult.Unknown;
+
+        internal SampleState WithReservation(long identity) => new(HasMeasurement, Latency, MeasuredAt, NextAttempt, Pending, identity);
+
+        internal SampleState WithProbe(Task<ReadLatencyResult>? probe, long nextAttempt)
+            => new(HasMeasurement, Latency, MeasuredAt, nextAttempt, probe, Reservation);
+
+        internal SampleState WithMeasurement(long value, long at) => new(true, value, at, NextAttempt, Pending, Reservation);
+
+        internal SampleState WithoutMeasurement() => new(false, 0, 0, NextAttempt, Pending, Reservation);
     }
 
     internal readonly struct ValidationReservation(
@@ -275,8 +361,6 @@ internal sealed class ReadLatencySampler<TConnection>(
         // another validation has reserved the same connection.
         public void Dispose() => owner?.ReleaseValidationReservation(connection, identity);
     }
-
-    private sealed record Measurement(long Latency, long MeasuredAt);
 
     private sealed class Probe
     {
