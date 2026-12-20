@@ -91,8 +91,8 @@ internal static class DeferredRawCommands
             cacheMutation: descriptor.CacheMutation,
             readKind: descriptor.ReadKind, cursorArgumentIndex: cursorArgumentIndex,
             hasExplicitCacheMutation: descriptor.HasExplicitCacheMutation,
-            cacheMetadata: descriptor.Verb.CacheMetadata.IsInitialized
-                ? descriptor.Verb.CacheMetadata : ClientCacheCommandMetadata.Get(descriptor.Name.ToUpperInvariant()),
+            cacheMetadata: descriptor.CacheMetadata.IsInitialized
+                ? descriptor.CacheMetadata : ClientCacheCommandMetadata.Get(descriptor.Name.ToUpperInvariant()),
             retryCategory: descriptor.DeclaredRetryCategory);
     }
 

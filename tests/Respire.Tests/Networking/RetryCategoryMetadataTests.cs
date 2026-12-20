@@ -111,7 +111,6 @@ public class RetryCategoryMetadataTests
     public async Task CallerSuppliedAndDefaultCommandsCannotAcquireRetryPermission()
     {
         await Assert.That(default(RespireCommand).RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
-        await Assert.That(default(Verb).RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
 
         foreach (var name in new[] { "GET", "SET", "INCR", "PING", "CUSTOM.GET" })
         {
@@ -126,7 +125,11 @@ public class RetryCategoryMetadataTests
             })
             {
                 await Assert.That(descriptor.RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
-                await Assert.That(descriptor.Verb.RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
+
+                if (!descriptor.IsCallerSupplied)
+                {
+                    await Assert.That(descriptor.Verb.RetryCategory).IsEqualTo(RespireCommandRetryCategory.Never);
+                }
             }
         }
 
@@ -182,10 +185,9 @@ public class RetryCategoryMetadataTests
         await Assert.That(RespireCommands.Search.FT_CURSOR_READ.CacheMutation)
             .IsEqualTo(RespireCacheMutation.ReadOnly);
         await Assert.That(RespireCommands.Json.JSON_GET.IsReadOnly).IsTrue();
-        // Baseline measured on the 64-bit runtime before adding retry metadata.
-        await Assert.That(Unsafe.SizeOf<Verb>()).IsEqualTo(IntPtr.Size == 8 ? 32 : 24);
-        await Assert.That(Unsafe.SizeOf<RespireCommand>())
-            .IsEqualTo(Unsafe.SizeOf<Verb>() + IntPtr.Size + 2 * sizeof(int));
+        // Descriptors and commands hold the shared verb by reference, so retry metadata adds nothing to them.
+        await Assert.That(typeof(Verb).IsValueType).IsFalse();
+        await Assert.That(Unsafe.SizeOf<RespireCommand>()).IsEqualTo(2 * IntPtr.Size + 2 * sizeof(int));
     }
 
     [Test]

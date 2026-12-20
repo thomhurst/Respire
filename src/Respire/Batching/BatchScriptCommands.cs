@@ -178,8 +178,7 @@ internal readonly struct BatchScriptCommand(
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 1 + tail.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 1 + tail.Length);
         source.WriteTo(ref writer);
 
         foreach (var value in tail)

@@ -121,8 +121,7 @@ internal readonly struct Cmd(Verb verb) : IRespCommand
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 0);
     }
 }
 
@@ -162,8 +161,7 @@ internal readonly struct Cmd1(Verb verb, RespireValue a1) : IRespCommand
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 1);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 1);
         a1.WriteTo(ref writer);
     }
 }
@@ -200,8 +198,7 @@ internal readonly struct Cmd2(Verb verb, RespireValue a1, RespireValue a2) : IRe
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 2);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 2);
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
     }
@@ -242,8 +239,7 @@ internal readonly struct Cmd3(Verb verb, RespireValue a1, RespireValue a2, Respi
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 3);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 3);
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
         a3.WriteTo(ref writer);
@@ -287,8 +283,7 @@ internal readonly struct Cmd4(Verb verb, RespireValue a1, RespireValue a2, Respi
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 4);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 4);
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
         a3.WriteTo(ref writer);
@@ -335,8 +330,7 @@ internal readonly struct Cmd5(Verb verb, RespireValue a1, RespireValue a2, Respi
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 5);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 5);
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
         a3.WriteTo(ref writer);
@@ -405,8 +399,7 @@ internal readonly struct CmdN(Verb verb, RespireValue[] args) : IRespCommand
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + args.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, args.Length);
 
         foreach (ref readonly var arg in args.AsSpan())
         {
@@ -493,8 +486,7 @@ internal readonly struct Cmd1N(Verb verb, RespireValue a1, RespireValue[] rest) 
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 1 + rest.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 1 + rest.Length);
         a1.WriteTo(ref writer);
 
         foreach (ref readonly var arg in rest.AsSpan())
@@ -508,7 +500,7 @@ internal static class CommandRouting
 {
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryGetPrimaryKey(
-        in Verb verb,
+        Verb verb,
         int argumentIndex,
         in RespireValue argument,
         out RespireValue key)
@@ -525,7 +517,7 @@ internal static class CommandRouting
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static bool TryGetClusterSlot(
-        in Verb verb,
+        Verb verb,
         int argumentIndex,
         in RespireValue argument,
         out int slot)
@@ -639,8 +631,7 @@ internal readonly struct Cmd2N(Verb verb, RespireValue a1, RespireValue a2, Resp
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 2 + rest.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 2 + rest.Length);
         a1.WriteTo(ref writer);
         a2.WriteTo(ref writer);
 
@@ -912,8 +903,8 @@ internal readonly struct CatalogCommand(RespireCommand command, RespireValue[] a
             operation = command.Name;
         }
 
-        return operation.Equals(command.Name, StringComparison.OrdinalIgnoreCase) && command.Verb.CacheMetadata.IsInitialized
-            ? command.Verb.CacheMetadata : ClientCacheCommandMetadata.Get(operation);
+        return operation.Equals(command.Name, StringComparison.OrdinalIgnoreCase) && command.CacheMetadata.IsInitialized
+            ? command.CacheMetadata : ClientCacheCommandMetadata.Get(operation);
     }
 
     public RespireCacheMutation GetCacheMutation(string operation)
@@ -987,8 +978,7 @@ internal readonly struct CatalogCommand(RespireCommand command, RespireValue[] a
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(command.Verb.Tokens + args.Length);
-        writer.WriteRaw(command.Verb.Bulk);
+        command.Verb.WriteHeader(ref writer, args.Length);
 
         foreach (ref readonly var arg in args.AsSpan())
         {
@@ -1045,8 +1035,7 @@ internal readonly struct MSetExCommand(Verb verb, RespireValue[] args) : IRespCo
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + args.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, args.Length);
 
         foreach (ref readonly var arg in args.AsSpan())
         {
@@ -1060,41 +1049,51 @@ internal readonly struct MSetExCommand(Verb verb, RespireValue[] args) : IRespCo
 /// key delta otherwise. The wire-form choice lives here so the facet, batch, and transaction layers
 /// all share it.
 /// </summary>
-internal readonly struct IncrementCommand(Verb one, Verb by, RespireValue key, long delta) : IRespCommand
+internal readonly struct IncrementCommand : IRespCommand
 {
-    public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => (delta == 1 ? one : by).CacheMetadata;
+    // The delta picks the verb once, so the struct carries one verb reference instead of both.
+    private readonly Verb _verb;
+    private readonly RespireValue _key;
+    private readonly long _delta;
 
-    public RespireCommandRetryCategory RetryCategory => (delta == 1 ? one : by).RetryCategory;
+    public IncrementCommand(Verb one, Verb by, RespireValue key, long delta)
+    {
+        _verb = delta == 1 ? one : by;
+        _key = key;
+        _delta = delta;
+    }
 
-    public RespireCacheMutation GetCacheMutation(string operation) => GetClientCacheMetadata(operation).Policy;
+    public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => _verb.CacheMetadata;
 
-    public int GetWriteSizeHint() => CommandWriteSizeHint.For(delta == 1 ? one : by,
-        key.GetWriteSizeHint(), delta == 1 ? 0 : CommandWriteSizeHint.Bulk(20));
+    public RespireCommandRetryCategory RetryCategory => _verb.RetryCategory;
+
+    public RespireCacheMutation GetCacheMutation(string operation) => _verb.CacheMetadata.Policy;
+
+    public int GetWriteSizeHint() => CommandWriteSizeHint.For(_verb,
+        _key.GetWriteSizeHint(), _delta == 1 ? 0 : CommandWriteSizeHint.Bulk(20));
 
     public ReadCommandKind ReadKind => ReadCommandKind.None;
 
     public bool TryGetPrimaryKey(out RespireValue primaryKey)
     {
-        primaryKey = key;
+        primaryKey = _key;
         return true;
     }
 
-    public bool TryGetClusterSlot(out int slot) => key.TryGetClusterSlot(out slot);
+    public bool TryGetClusterSlot(out int slot) => _key.TryGetClusterSlot(out slot);
 
     public void Write(ref RespWriter writer)
     {
-        if (delta == 1)
+        if (_delta == 1)
         {
-            writer.WriteArrayHeader(one.Tokens + 1);
-            writer.WriteRaw(one.Bulk);
-            key.WriteTo(ref writer);
+            _verb.WriteHeader(ref writer, 1);
+            _key.WriteTo(ref writer);
         }
         else
         {
-            writer.WriteArrayHeader(by.Tokens + 2);
-            writer.WriteRaw(by.Bulk);
-            key.WriteTo(ref writer);
-            writer.WriteBulkInteger(delta);
+            _verb.WriteHeader(ref writer, 2);
+            _key.WriteTo(ref writer);
+            writer.WriteBulkInteger(_delta);
         }
     }
 }
@@ -1147,12 +1146,11 @@ internal readonly struct SetCommand(
         ValidateExpiry(expiry);
         ValidateWhen(when);
 
-        var count = 3
+        var argumentCount = 2
             + expiry.TokenCount
             + (when != RespireSetWhen.Always ? 1 : 0)
             + (returnOld ? 1 : 0);
-        writer.WriteArrayHeader(count);
-        writer.WriteRaw(Verbs.Set.Bulk);
+        Verbs.Set.WriteHeader(ref writer, argumentCount);
         key.WriteTo(ref writer);
     }
 
@@ -1235,8 +1233,7 @@ internal readonly struct GetExCommand(RespireValue key, RespireExpiry expiry) : 
     public void Write(ref RespWriter writer)
     {
         ValidateExpiry(expiry);
-        writer.WriteArrayHeader(expiry.IsPersist ? 3 : 4);
-        writer.WriteRaw(RespireCommands.String.GETEX.Verb.Bulk);
+        RespireCommands.String.GETEX.Verb.WriteHeader(ref writer, expiry.IsPersist ? 2 : 3);
         key.WriteTo(ref writer);
 
         if (expiry.TryGetRelativeMilliseconds(out var milliseconds))

@@ -852,8 +852,7 @@ internal readonly struct GeoSearchCommand(
             + (options.IncludeHash ? 1 : 0)
             + (options.IncludeCoordinates ? 1 : 0)
             + (storeDistance ? 1 : 0);
-        writer.WriteArrayHeader(verb.Tokens + argumentCount);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, argumentCount);
 
         if (destination is { } destinationKey)
         {
@@ -949,8 +948,7 @@ internal readonly struct GeoAddCommand(
     public void Write(ref RespWriter writer)
     {
         var optionCount = (when == RespireSetWhen.Always ? 0 : 1) + (changed ? 1 : 0);
-        writer.WriteArrayHeader(verb.Tokens + 1 + optionCount + entries.Length * 3);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 1 + optionCount + entries.Length * 3);
         key.WriteTo(ref writer);
 
         if (when != RespireSetWhen.Always)

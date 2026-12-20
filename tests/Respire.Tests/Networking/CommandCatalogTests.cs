@@ -908,8 +908,8 @@ public class CommandCatalogTests
         await Assert.That(Convert.ToInt32(noRedirect)).IsEqualTo(1);
         await Assert.That(raw.Name).IsEqualTo("CONFIG GET");
         await Assert.That(raw.Sources).IsEqualTo(RespireCommandSource.None);
-        await Assert.That(raw.Verb.Bulk).IsNull();
-        await Assert.That(raw.Verb.Tokens).IsEqualTo(0);
+        await Assert.That(raw.IsCallerSupplied).IsTrue();
+        await Assert.That(() => raw.Verb).Throws<InvalidOperationException>();
 
         await client.ExecuteFireAndForgetAsync("SET", "raw-key", "value");
         await client.ExecuteFireAndForgetAsync(

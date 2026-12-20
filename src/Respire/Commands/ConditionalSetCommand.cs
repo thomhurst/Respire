@@ -28,8 +28,7 @@ internal readonly struct ConditionalSetCommand(RespireValue key, RespireValue va
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(5 + expiry.TokenCount + (returnOld ? 1 : 0));
-        writer.WriteRaw(Verbs.Set.Bulk);
+        Verbs.Set.WriteHeader(ref writer, 4 + expiry.TokenCount + (returnOld ? 1 : 0));
         key.WriteTo(ref writer);
         value.WriteTo(ref writer);
         writer.WriteBulkString(condition.Token.Span);

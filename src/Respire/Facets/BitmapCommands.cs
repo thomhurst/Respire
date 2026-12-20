@@ -482,8 +482,7 @@ internal readonly struct BitOpCommand(
 
     public void Write(ref RespWriter writer)
     {
-        writer.WriteArrayHeader(verb.Tokens + 2 + sourceKeys.Length);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, 2 + sourceKeys.Length);
         operation.WriteTo(ref writer);
         destination.WriteTo(ref writer);
 
@@ -543,8 +542,7 @@ internal readonly struct BitFieldCommand(Verb verb, RespireValue key, RespireBit
             tokenCount += operation.TokenCount;
         }
 
-        writer.WriteArrayHeader(verb.Tokens + tokenCount);
-        writer.WriteRaw(verb.Bulk);
+        verb.WriteHeader(ref writer, tokenCount);
         key.WriteTo(ref writer);
         // stackalloc-audit[f29f3696bb954a6d]: init: each use writes byte 0 and TryFormat writes the width digits after it;
         // read: only encodingBuffer[..(encodingLength + 1)], the bytes just written; failure: a failed TryFormat
