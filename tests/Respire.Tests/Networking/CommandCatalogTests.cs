@@ -546,6 +546,7 @@ public class CommandCatalogTests
     [Test]
     [Arguments(1024)]
     [Arguments(1025)]
+    [Arguments(21_846)]
     public async Task EveryCatalogFrameBoundCoversBoundaryArguments(int textLength)
     {
         RespireValue[] arguments = [new string('é', textLength - 1) + "\uD800",
@@ -555,15 +556,7 @@ public class CommandCatalogTests
         {
             var command = new CatalogCommand(descriptor, arguments);
             var bound = command.GetWriteSizeHint();
-
-            if (textLength == 1024)
-            {
-                await Assert.That(bound).IsGreaterThan(0);
-            }
-            else
-            {
-                await Assert.That(bound).IsEqualTo(0);
-            }
+            await Assert.That(bound).IsGreaterThan(0);
 
             var buffer = new WriteBuffer(16);
 
