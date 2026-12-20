@@ -555,6 +555,7 @@ internal sealed partial class SubscriptionHub
         var options = core.CreateConnectionOptions((in RespValue value) => OnPrimaryPush(primary, in value));
         options = options with
         {
+            MessagePushHandler = (in MessagePushFrame frame) => OnPrimaryMessagePush(primary, in frame),
             SubscriptionConfirmationHandler = (in RespValue value) => OnSubscriptionConfirmation(0, in value, primary),
             SubscriptionPushFilter = (in RespValue value, bool hasPendingResponse) => FilterPrimaryConfirmation(primary, in value, hasPendingResponse),
             // ASKING and SSUBSCRIBE occupy two FIFO slots on this dedicated connection, even
@@ -588,6 +589,15 @@ internal sealed partial class SubscriptionHub
         if (elements.Length >= 3 && elements[0].AsSpan().SequenceEqual("smessage"u8))
         {
             DeliverPrimary(primary, elements[1].AsSpan(), elements[2].AsSpan());
+        }
+    }
+
+    /// <summary>The in-place counterpart of <see cref="OnPrimaryPush"/>.</summary>
+    private void OnPrimaryMessagePush(PrimarySubscriptionConnection primary, in MessagePushFrame frame)
+    {
+        if (frame.Kind == MessagePushKind.ShardedMessage)
+        {
+            DeliverPrimary(primary, frame.Route, frame.Payload);
         }
     }
 

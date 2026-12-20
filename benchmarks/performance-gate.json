@@ -646,6 +646,22 @@
       ]
     },
     {
+      "name": "pubsub-receive",
+      "fixture": "benchmarks/Respire.Benchmarks/PubSubReceiveBenchmarks.cs",
+      "filter": "*PubSubReceiveBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "ReceiveAndConsume",
+      "paths": [
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Protocol/MessagePushFrame.cs",
+        "src/Respire/Protocol/RespParser.cs",
+        "src/Respire/PubSub/SubscriptionHub.cs",
+        "src/Respire/PubSub/SubscriptionBuffer.cs",
+        "src/Respire/PubSub/RespireSubscription.cs",
+        "src/Respire/PubSub/RespireMessage.cs"
+      ]
+    },
+    {
       "name": "rate-limiters",
       "fixture": "benchmarks/Respire.Benchmarks/RedisRateLimiterBenchmarks.cs",
       "filter": "*RedisRateLimiterBenchmarks*",
