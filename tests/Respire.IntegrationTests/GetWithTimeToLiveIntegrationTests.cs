@@ -62,7 +62,7 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
-    public async Task GetWithTimeToLive_QueuesInBatchesAndTransactions(int protocol)
+    public async Task GetWithTimeToLive_QueuesInBatches(int protocol)
     {
         await using var root = await ConnectAsync(protocol);
         var client = root.WithKeyPrefix($"{Guid.NewGuid():N}:");
@@ -75,17 +75,30 @@ public class GetWithTimeToLiveIntegrationTests(RedisTestContainer fixture)
         var batchMissing = BatchValueWithTtl(batch.Strings).GetWithTimeToLive("missing");
         await batch.ExecuteAsync();
 
-        var transaction = client.CreateTransaction();
-        var transactionString = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive("string");
-        var transactionMissing = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive<int>("missing");
-        await transaction.CommitAsync();
-
         batchString.Result.Value.Should().Be("value");
         batchString.Result.Ttl.HasExpiry.Should().BeTrue();
         batchNumber.Result.Value.Should().Be(7);
         batchNumber.Result.Ttl.Exists.Should().BeTrue();
         batchNumber.Result.Ttl.HasExpiry.Should().BeFalse();
         batchMissing.Result.Found.Should().BeFalse();
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task GetWithTimeToLive_QueuesInTransactions(int protocol)
+    {
+        // A hung EXEC also leaves its keys locked, so later tests on the shared Garnet server time out too.
+        Skip.When(RedisTestContainer.GarnetSelected, "Garnet 2.2.12 with --lua-transaction-mode never replies to EXEC when MULTI queues a keyed EVAL (microsoft/garnet#2420).");
+        await using var root = await ConnectAsync(protocol);
+        var client = root.WithKeyPrefix($"{Guid.NewGuid():N}:");
+        await client.SetAsync("string", "value", RespireExpiry.In(TimeSpan.FromMinutes(1)));
+
+        var transaction = client.CreateTransaction();
+        var transactionString = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive("string");
+        var transactionMissing = BatchValueWithTtl(transaction.Strings).GetWithTimeToLive<int>("missing");
+        await transaction.CommitAsync();
+
         transactionString.Result.Value.Should().Be("value");
         transactionString.Result.Ttl.HasExpiry.Should().BeTrue();
         transactionMissing.Result.Found.Should().BeFalse();
