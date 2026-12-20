@@ -425,9 +425,11 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
             _ => throw new ArgumentOutOfRangeException(nameof(when), when, null),
         };
 
-    // Multi-field HSET, HMGET and HDEL own only their preflight (key resolution) and pass an
-    // empty observation, as the single-field commands above do. One or two HSET pairs and up
-    // to four HMGET or HDEL fields are sent without a RespireValue[].
+    // Without a command hook, multi-field HSET, HMGET and HDEL own only their preflight (key
+    // resolution) and pass an empty observation, as the single-field commands above do. With
+    // a hook they keep a result owner, so hook rejection and early cancellation are reported
+    // (see RespireClient.HasCommandHook). One or two HSET pairs and up to four HMGET or HDEL
+    // fields are sent without a RespireValue[].
     public ValueTask<long> SetAsync(RespireKey key, params ReadOnlySpan<(string Field, RespireValue Value)> fields)
         => SetManyFieldsAsync(key, fields, CancellationToken.None);
 
@@ -438,17 +440,38 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
         => SetManyFieldsAsync(key, fields, cancellationToken);
 
     private ValueTask<long> SetManyFieldsAsync(
-        RespireKey key, ReadOnlySpan<(string Field, RespireValue Value)> fields, CancellationToken cancellationToken) => fields.Length switch
+        RespireKey key, ReadOnlySpan<(string Field, RespireValue Value)> fields, CancellationToken cancellationToken)
+    {
+        if (!client.HasCommandHook)
+        {
+            return SetManyFieldsAsync(key, fields, cancellationToken, default);
+        }
+
+        var owner = DispatchResponseSource<long>.Start();
+
+        try
+        {
+            return owner.Attach(SetManyFieldsAsync(key, fields, cancellationToken, owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
+
+    private ValueTask<long> SetManyFieldsAsync(
+        RespireKey key, ReadOnlySpan<(string Field, RespireValue Value)> fields, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation) => fields.Length switch
         {
             1 => client.IntegerAsync(
-                "HSET", new Cmd3(Verbs.HSet, client.PreflightKey(in key), fields[0].Field, fields[0].Value), cancellationToken),
+                "HSET", new Cmd3(Verbs.HSet, client.ObservedKey(in key, observation), fields[0].Field, fields[0].Value),
+                cancellationToken, observation: observation),
             2 => client.IntegerAsync(
                 "HSET",
                 new Cmd5(
-                    Verbs.HSet, client.PreflightKey(in key), fields[0].Field, fields[0].Value, fields[1].Field, fields[1].Value),
-                cancellationToken),
+                    Verbs.HSet, client.ObservedKey(in key, observation), fields[0].Field, fields[0].Value, fields[1].Field,
+                    fields[1].Value),
+                cancellationToken, observation: observation),
             _ => client.IntegerAsync(
-                "HSET", new Cmd1N(Verbs.HSet, client.PreflightKey(in key), FieldValuePairs(fields)), cancellationToken),
+                "HSET", new Cmd1N(Verbs.HSet, client.ObservedKey(in key, observation), FieldValuePairs(fields)),
+                cancellationToken, observation: observation),
         };
 
     public ValueTask<string?> GetStringAsync(RespireKey key, string field, CancellationToken cancellationToken = default)
@@ -518,17 +541,42 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
         => GetManyFieldsAsync(key, fields, cancellationToken);
 
     private ValueTask<string?[]> GetManyFieldsAsync(
-        RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken) => fields.Length switch
+        RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken)
+    {
+        if (!client.HasCommandHook)
         {
-            1 => client.NullableStringArrayAsync("HMGET", new Cmd2(Verbs.HMGet, client.PreflightKey(in key), fields[0]), cancellationToken),
+            return GetManyFieldsAsync(key, fields, cancellationToken, default);
+        }
+
+        var owner = DispatchResponseSource<string?[]>.Start();
+
+        try
+        {
+            return owner.Attach(GetManyFieldsAsync(key, fields, cancellationToken, owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
+
+    private ValueTask<string?[]> GetManyFieldsAsync(
+        RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation) => fields.Length switch
+        {
+            1 => client.NullableStringArrayAsync(
+                "HMGET", new Cmd2(Verbs.HMGet, client.ObservedKey(in key, observation), fields[0]), cancellationToken,
+                observation: observation),
             2 => client.NullableStringArrayAsync(
-                "HMGET", new Cmd3(Verbs.HMGet, client.PreflightKey(in key), fields[0], fields[1]), cancellationToken),
+                "HMGET", new Cmd3(Verbs.HMGet, client.ObservedKey(in key, observation), fields[0], fields[1]), cancellationToken,
+                observation: observation),
             3 => client.NullableStringArrayAsync(
-                "HMGET", new Cmd4(Verbs.HMGet, client.PreflightKey(in key), fields[0], fields[1], fields[2]), cancellationToken),
+                "HMGET", new Cmd4(Verbs.HMGet, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2]),
+                cancellationToken, observation: observation),
             4 => client.NullableStringArrayAsync(
-                "HMGET", new Cmd5(Verbs.HMGet, client.PreflightKey(in key), fields[0], fields[1], fields[2], fields[3]), cancellationToken),
+                "HMGET",
+                new Cmd5(Verbs.HMGet, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2], fields[3]),
+                cancellationToken, observation: observation),
             _ => client.NullableStringArrayAsync(
-                "HMGET", new Cmd1N(Verbs.HMGet, client.PreflightKey(in key), ToValues(fields)), cancellationToken),
+                "HMGET", new Cmd1N(Verbs.HMGet, client.ObservedKey(in key, observation), ToValues(fields)), cancellationToken,
+                observation: observation),
         };
 
     public ValueTask<Dictionary<string, string>> GetAllAsync(RespireKey key, CancellationToken cancellationToken = default)
@@ -579,16 +627,43 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
     public ValueTask<long> RemoveAsync(RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken)
         => RemoveFieldsAsync(key, fields, cancellationToken);
 
-    private ValueTask<long> RemoveFieldsAsync(RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken) => fields.Length switch
+    private ValueTask<long> RemoveFieldsAsync(RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken)
     {
-        1 => client.IntegerAsync("HDEL", new Cmd2(Verbs.HDel, client.PreflightKey(in key), fields[0]), cancellationToken),
-        2 => client.IntegerAsync("HDEL", new Cmd3(Verbs.HDel, client.PreflightKey(in key), fields[0], fields[1]), cancellationToken),
-        3 => client.IntegerAsync(
-            "HDEL", new Cmd4(Verbs.HDel, client.PreflightKey(in key), fields[0], fields[1], fields[2]), cancellationToken),
-        4 => client.IntegerAsync(
-            "HDEL", new Cmd5(Verbs.HDel, client.PreflightKey(in key), fields[0], fields[1], fields[2], fields[3]), cancellationToken),
-        _ => client.IntegerAsync("HDEL", new Cmd1N(Verbs.HDel, client.PreflightKey(in key), ToValues(fields)), cancellationToken),
-    };
+        if (!client.HasCommandHook)
+        {
+            return RemoveFieldsAsync(key, fields, cancellationToken, default);
+        }
+
+        var owner = DispatchResponseSource<long>.Start();
+
+        try
+        {
+            return owner.Attach(RemoveFieldsAsync(key, fields, cancellationToken, owner.Observation));
+        }
+        catch (Exception error) { owner.Fail(error); throw; }
+    }
+
+    private ValueTask<long> RemoveFieldsAsync(
+        RespireKey key, ReadOnlySpan<string> fields, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation) => fields.Length switch
+        {
+            1 => client.IntegerAsync(
+                "HDEL", new Cmd2(Verbs.HDel, client.ObservedKey(in key, observation), fields[0]), cancellationToken,
+                observation: observation),
+            2 => client.IntegerAsync(
+                "HDEL", new Cmd3(Verbs.HDel, client.ObservedKey(in key, observation), fields[0], fields[1]), cancellationToken,
+                observation: observation),
+            3 => client.IntegerAsync(
+                "HDEL", new Cmd4(Verbs.HDel, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2]),
+                cancellationToken, observation: observation),
+            4 => client.IntegerAsync(
+                "HDEL",
+                new Cmd5(Verbs.HDel, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2], fields[3]),
+                cancellationToken, observation: observation),
+            _ => client.IntegerAsync(
+                "HDEL", new Cmd1N(Verbs.HDel, client.ObservedKey(in key, observation), ToValues(fields)), cancellationToken,
+                observation: observation),
+        };
 
     public ValueTask<bool> ExistsAsync(RespireKey key, string field, CancellationToken cancellationToken = default)
     {

@@ -109,6 +109,19 @@ public sealed partial class RespireClient
         catch (Exception error) { RecordPreflightFailure(error); throw; }
     }
 
+    // A configured hook can reject a call, or see an already-canceled token, before the helper
+    // runs, and nothing reports that failure when the observation is empty. Multi-item facets
+    // that skip their owner on the default route keep it while a hook is configured. They
+    // resolve keys with ObservedKey and ObservedMapKeys, so a key failure is reported once:
+    // here when the observation is empty, or by the owner otherwise.
+    internal bool HasCommandHook => _core.Options.CommandHook is not null;
+
+    internal RespireValue ObservedKey(in RespireKey key, RespireTelemetry.ErrorObservation observation)
+        => observation.IsEmpty ? PreflightKey(in key) : Key(in key);
+
+    internal RespireValue[] ObservedMapKeys(ReadOnlySpan<RespireKey> keys, RespireTelemetry.ErrorObservation observation)
+        => observation.IsEmpty ? PreflightMapKeys(keys) : MapKeys(keys);
+
     internal RespireKey PreflightResolveKey(RespireKey key)
     {
         try
