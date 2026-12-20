@@ -10,7 +10,9 @@
 #   - every status check is terminal AND passing (CheckRun: status=COMPLETED and
 #     conclusion in SUCCESS/SKIPPED/NEUTRAL; StatusContext: state=SUCCESS), except
 #     a failed `Performance gate` verdict that a maintainer accepted (see below)
-#   - no current-head top-level review has actionable finding headings
+#   - no top-level review has actionable finding headings, except a stale Claude
+#     review whose current-head check passed, or a CodeRabbit or Greptile review
+#     that a later maintainer comment marked <!-- REVIEW_DISPOSITION --> links
 #   - no unresolved review threads
 #   - the latest Claude review comment is CLEAR, or a maintainer replied after
 #     it with a comment marked <!-- REVIEW_DISPOSITION -->
@@ -261,11 +263,41 @@ if ($acceptedRegressions -gt 0) {
 $headCommit = @($view.commits | Where-Object { $null -ne $_ }) | Select-Object -Last 1
 $headCommittedAt = if ($headCommit) { ConvertTo-UtcDateTimeOffset $headCommit.committedDate } else { $null }
 
+# PR conversation comments carry Claude Code Review's reviews and the maintainer
+# replies, marked <!-- REVIEW_DISPOSITION -->, that disposition review findings.
+$commentLines = gh api "repos/$owner/$name/issues/$Pr/comments" --paginate --jq '.[] | {login: .user.login, createdAt: .created_at, body: .body}' 2>$null
+if ($LASTEXITCODE -ne 0) { Deny "could not fetch PR comments (exit $LASTEXITCODE)" }
+try {
+    $issueComments = @($commentLines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+}
+catch {
+    Deny "could not parse PR comments: $($_.Exception.Message)"
+}
+
+# Only a disposition reply from someone with write access can answer a review.
+# Look up permissions just for the logins that posted a marked reply.
+$authorizedLogins = @()
+$candidateLogins = @(
+    $issueComments |
+        Where-Object { ([string]$_.body).Contains('<!-- REVIEW_DISPOSITION -->') } |
+        ForEach-Object { Get-CommentAuthorLogin $_ } |
+        Where-Object { -not (Test-IsBotLogin $_) } |
+        Sort-Object -Unique
+)
+foreach ($login in $candidateLogins) {
+    $permission = gh api "repos/$owner/$name/collaborators/$login/permission" --jq '.permission' 2>$null
+    if ($LASTEXITCODE -eq 0 -and ([string]$permission).Trim() -in @('admin', 'maintain', 'write')) {
+        $authorizedLogins += $login
+    }
+}
+
 # Top-level review comments are not review threads, so GitHub does not expose a
 # resolved flag for them. Fail closed on common review-finding shapes instead
 # of treating a COMMENTED review as automatically safe. A stale Claude review
 # from before the current head commit is ignored only when the current-head
-# claude-review check completed green.
+# claude-review check completed green. A review from a non-required bot
+# (CodeRabbit, Greptile), stale or current, is cleared by a later maintainer
+# comment marked <!-- REVIEW_DISPOSITION --> that links the review.
 $latestReviews = @($view.latestReviews | Where-Object { $null -ne $_ })
 $requestedChanges = @($latestReviews | Where-Object { $_.state -eq 'CHANGES_REQUESTED' })
 if ($requestedChanges.Count -gt 0) {
@@ -274,6 +306,7 @@ if ($requestedChanges.Count -gt 0) {
 }
 
 $actionableReviews = @()
+$restReviews = $null
 foreach ($review in $latestReviews) {
     if ($review.state -ne 'COMMENTED') { continue }
     if (Test-StaleBotReviewCanBeIgnored -Review $review -HeadCommitCommittedAt $headCommittedAt -Checks $checks) {
@@ -282,9 +315,30 @@ foreach ($review in $latestReviews) {
 
     $body = [string]$review.body
     $reason = Get-ActionableReviewBodyReason -Body $body
-    if ($reason) {
-        $actionableReviews += "$($review.author.login): $reason"
+    if (-not $reason) {
+        continue
     }
+
+    if (Get-OptionalReviewBotName ([string]$review.author.login)) {
+        if ($null -eq $restReviews) {
+            $restReviewLines = gh api "repos/$owner/$name/pulls/$Pr/reviews" --paginate --jq '.[] | {id: .id, login: .user.login, type: .user.type, state: .state, submittedAt: .submitted_at}' 2>$null
+            if ($LASTEXITCODE -ne 0) { Deny "could not fetch PR reviews (exit $LASTEXITCODE)" }
+            try {
+                $restReviews = @($restReviewLines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
+            }
+            catch {
+                Deny "could not parse PR reviews: $($_.Exception.Message)"
+            }
+        }
+
+        if (Test-OptionalBotReviewDispositioned -Review $review -RestReviews $restReviews -Comments $issueComments -AuthorizedLogins $authorizedLogins) {
+            continue
+        }
+
+        $reason += "; a later maintainer comment marked <!-- REVIEW_DISPOSITION --> that links the review clears it"
+    }
+
+    $actionableReviews += "$($review.author.login): $reason"
 }
 if ($actionableReviews.Count -gt 0) {
     Deny ("latest top-level review comment has actionable finding(s): " + ($actionableReviews -join '; '))
@@ -336,32 +390,6 @@ if ($unresolved -gt 0) { Deny "$unresolved unresolved review thread(s)" }
 # latestReviews. Its latest review must either carry a CLEAR verdict or have a
 # later maintainer reply, marked <!-- REVIEW_DISPOSITION -->, recording how
 # each finding was handled.
-$commentLines = gh api "repos/$owner/$name/issues/$Pr/comments" --paginate --jq '.[] | {login: .user.login, createdAt: .created_at, body: .body}' 2>$null
-if ($LASTEXITCODE -ne 0) { Deny "could not fetch PR comments (exit $LASTEXITCODE)" }
-try {
-    $issueComments = @($commentLines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json })
-}
-catch {
-    Deny "could not parse PR comments: $($_.Exception.Message)"
-}
-
-# Only a disposition reply from someone with write access can answer a review.
-# Look up permissions just for the logins that posted a marked reply.
-$authorizedLogins = @()
-$candidateLogins = @(
-    $issueComments |
-        Where-Object { ([string]$_.body).Contains('<!-- REVIEW_DISPOSITION -->') } |
-        ForEach-Object { Get-CommentAuthorLogin $_ } |
-        Where-Object { -not (Test-IsBotLogin $_) } |
-        Sort-Object -Unique
-)
-foreach ($login in $candidateLogins) {
-    $permission = gh api "repos/$owner/$name/collaborators/$login/permission" --jq '.permission' 2>$null
-    if ($LASTEXITCODE -eq 0 -and ([string]$permission).Trim() -in @('admin', 'maintain', 'write')) {
-        $authorizedLogins += $login
-    }
-}
-
 $requiresClaude = Test-ClaudeReviewRequired -Checks $checks -AuthorLogin $view.author.login
 $skippedClaude = Test-ClaudeReviewSkipped -Checks $checks -AuthorLogin $view.author.login
 $claudeReviewReason = Get-UnansweredClaudeReviewReason -Comments $issueComments -AuthorizedLogins $authorizedLogins `

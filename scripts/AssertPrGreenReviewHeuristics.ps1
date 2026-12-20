@@ -472,3 +472,85 @@ function Get-UnansweredClaudeReviewReason {
 
     return "latest Claude review comment ($($reviewedAt.ToString('u'))) has no later maintainer reply marked $($script:ReviewDispositionMarker): $reason"
 }
+
+# CodeRabbit and Greptile comment on pull requests but are not required
+# reviewers. Their top-level reviews carry finding headings that the gate cannot
+# resolve like a thread, so a maintainer disposition comment that links the
+# review clears it instead.
+$script:OptionalReviewBotNames = @('coderabbitai', 'greptile-apps')
+
+function Get-OptionalReviewBotName {
+    [CmdletBinding()]
+    param(
+        [AllowNull()][string]$Login
+    )
+
+    $name = (([string]$Login) -replace '^app/', '' -replace '\[bot\]$', '').ToLowerInvariant()
+    if ($script:OptionalReviewBotNames -contains $name) {
+        return $name
+    }
+
+    return $null
+}
+
+# `gh pr view --json latestReviews` drops both the review id and the `[bot]`
+# suffix, so match the review to the REST record by bot account and submission
+# time. A human account that shares the bot's name never matches, because the
+# REST record must be a Bot user with the `[bot]` login.
+function Get-OptionalBotReviewId {
+    [CmdletBinding()]
+    param(
+        [AllowNull()]$Review,
+        [AllowNull()][object[]]$RestReviews
+    )
+
+    if ($null -eq $Review) { return $null }
+    $name = Get-OptionalReviewBotName ([string]$Review.author.login)
+    if ($null -eq $name) { return $null }
+
+    $submittedAt = ConvertTo-UtcDateTimeOffset $Review.submittedAt
+    if ($null -eq $submittedAt) { return $null }
+
+    $matching = @(
+        $RestReviews |
+            Where-Object { $null -ne $_ } |
+            Where-Object {
+                ([string]$_.login -eq "$name[bot]") -and
+                    ([string]$_.type -eq 'Bot') -and
+                    ([string]$_.state -eq [string]$Review.state) -and
+                    ((ConvertTo-UtcDateTimeOffset $_.submittedAt) -eq $submittedAt)
+            }
+    )
+    if ($matching.Count -ne 1) { return $null }
+
+    $id = [string]$matching[0].id
+    if ($id -notmatch '^[0-9]+$') { return $null }
+    return $id
+}
+
+function Test-OptionalBotReviewDispositioned {
+    [CmdletBinding()]
+    param(
+        [AllowNull()]$Review,
+        [AllowNull()][object[]]$RestReviews,
+        [AllowNull()][object[]]$Comments,
+        [AllowNull()][string[]]$AuthorizedLogins
+    )
+
+    $id = Get-OptionalBotReviewId -Review $Review -RestReviews $RestReviews
+    if ($null -eq $id) { return $false }
+
+    $submittedAt = ConvertTo-UtcDateTimeOffset $Review.submittedAt
+    $linkPattern = "(?<![0-9])pullrequestreview-$id(?![0-9])"
+    $replies = @(
+        $Comments |
+            Where-Object { $null -ne $_ } |
+            Where-Object {
+                $createdAt = Get-CommentCreatedAt $_
+                ($null -ne $createdAt) -and ($createdAt -gt $submittedAt) -and
+                    (Test-IsReviewDispositionComment -Comment $_ -AuthorizedLogins $AuthorizedLogins) -and
+                    [regex]::IsMatch([string]$_.body, $linkPattern)
+            }
+    )
+    return $replies.Count -gt 0
+}
