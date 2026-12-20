@@ -129,6 +129,12 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         var ops = _ops;
         _releasedCount = ops.Count;
         _ops = s_releasedOps;
+
+        foreach (var op in ops)
+        {
+            op.Recycle();
+        }
+
         ops.Clear();
 
         if (ops.Capacity <= MaxCachedOpsCapacity)
@@ -1342,11 +1348,92 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         return pending;
     }
 
-    private abstract class Op(RespireBatch batch, string operation) : DeferredOperation(operation), RespireConnection.IBatchCommand
+    /// <summary>
+    /// A per-thread pool of completed ops of one closed type, so a queued command reuses an op instead of
+    /// allocating one. Lifetime rule: only <see cref="ReleaseOps"/> returns ops, and it runs only when the
+    /// batch is disposed and either never sent or finished executing. An op is then reused only when nothing
+    /// else can still call into it: its pending has completed, no direct reply source is attached, and no
+    /// retry attempt or script-source closure remains. Every execution path awaits each op's send, capture
+    /// and cluster task before execution finishes, so no task still refers to a returned op.
+    /// </summary>
+    private static class OpPool<TOp>
+        where TOp : Op
     {
+        private const int InitialCapacity = 16;
+        private const int MaxCapacity = 256;
+
+        [ThreadStatic]
+        private static Bin? t_bin;
+
+        private sealed class Bin
+        {
+            internal TOp?[] Items = new TOp?[InitialCapacity];
+            internal int Count;
+        }
+
+        internal static TOp? TryRent()
+        {
+            var bin = t_bin;
+
+            if (bin is null || bin.Count == 0)
+            {
+                return null;
+            }
+
+            var index = --bin.Count;
+            var op = bin.Items[index];
+            bin.Items[index] = null;
+            return op;
+        }
+
+        internal static void Return(TOp op)
+        {
+            var bin = t_bin ??= new();
+
+            if (bin.Count == bin.Items.Length)
+            {
+                if (bin.Items.Length >= MaxCapacity)
+                {
+                    return;
+                }
+
+                Array.Resize(ref bin.Items, bin.Items.Length * 2);
+            }
+
+            bin.Items[bin.Count++] = op;
+        }
+    }
+
+    private abstract class Op() : DeferredOperation(string.Empty), RespireConnection.IBatchCommand
+    {
+        private RespireBatch _batch = null!;
+
         internal abstract ClientSideCacheCoordinator.MutationScope ClassifyMutation();
 
-        protected ClientSideCacheCoordinator.MutationFence MutationFence => batch._mutationFence;
+        protected ClientSideCacheCoordinator.MutationFence MutationFence => _batch._mutationFence;
+
+        protected void Initialize(RespireBatch batch, string operation)
+        {
+            _batch = batch;
+            Operation = operation;
+        }
+
+        /// <summary>Returns this op to its pool when <see cref="OpPool{TOp}"/>'s lifetime rule allows it.</summary>
+        internal abstract void Recycle();
+
+        // Clears batch-level state; false when a retry attempt or script-source closure may still run this op.
+        private protected bool TryResetOp()
+        {
+            if (_attempt is { IsActive: true } or { SendScriptSource: not null })
+            {
+                return false;
+            }
+
+            _attempt = null;
+            _batch = null!;
+            Operation = string.Empty;
+            return true;
+        }
 
         // Retry and script state is rare, so it lives in one lazily allocated object. Only
         // retry-enabled execution retains replies and snapshot state; default batches keep
@@ -1548,26 +1635,41 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     {
         if (ReferenceEquals(convert, BatchReplyConverters.StringOrNull))
         {
-            return new DirectStringOp<TCommand>(this, operation, command, (RespirePending<string?>)(object)pending);
+            return DirectStringOp<TCommand>.Rent(this, operation, in command, (RespirePending<string?>)(object)pending);
         }
 
         if (ReferenceEquals(convert, BatchReplyConverters.BytesOrNull))
         {
-            return new DirectBytesOp<TCommand>(this, operation, command, (RespirePending<byte[]?>)(object)pending);
+            return DirectBytesOp<TCommand>.Rent(this, operation, in command, (RespirePending<byte[]?>)(object)pending);
         }
 
-        return new ConvertedOp<TCommand, T>(this, operation, command, pending, convert);
+        return ConvertedOp<TCommand, T>.Rent(this, operation, in command, pending, convert);
     }
 
-    private sealed class ConvertedOp<TCommand, T>(
-        RespireBatch batch,
-        string operation,
-        TCommand command,
-        RespirePending<T> pending,
-        Func<RespireClient, RespValue, T> convert) : Op<TCommand, T>(batch, operation, command, pending)
+    private sealed class ConvertedOp<TCommand, T> : Op<TCommand, T>
         where TCommand : struct, IRespCommand
     {
-        protected override T Convert(RespireClient client, RespValue value) => convert(client, value);
+        private Func<RespireClient, RespValue, T> _convert = null!;
+
+        internal static ConvertedOp<TCommand, T> Rent(RespireBatch batch, string operation, in TCommand command,
+            RespirePending<T> pending, Func<RespireClient, RespValue, T> convert)
+        {
+            var op = OpPool<ConvertedOp<TCommand, T>>.TryRent() ?? new();
+            op.Initialize(batch, operation, in command, pending);
+            op._convert = convert;
+            return op;
+        }
+
+        internal override void Recycle()
+        {
+            if (TryReset())
+            {
+                _convert = null!;
+                OpPool<ConvertedOp<TCommand, T>>.Return(this);
+            }
+        }
+
+        protected override T Convert(RespireClient client, RespValue value) => _convert(client, value);
     }
 
     /// <summary>
@@ -1575,12 +1677,27 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     /// bulk admission completes it through a <see cref="StringPendingResponseSource"/>, which decodes a fully
     /// buffered reply off the receive buffer and converts any other reply as <see cref="ResponseReader.StringOrNull"/>.
     /// </summary>
-    private sealed class DirectStringOp<TCommand>(RespireBatch batch, string operation, TCommand command, RespirePending<string?> pending)
-        : Op<TCommand, string?>(batch, operation, command, pending)
+    private sealed class DirectStringOp<TCommand> : Op<TCommand, string?>
         where TCommand : struct, IRespCommand
     {
         // Set between bulk admission and reply completion, in place of a converter delegate.
         private StringPendingResponseSource? _directSource;
+
+        internal static DirectStringOp<TCommand> Rent(RespireBatch batch, string operation, in TCommand command,
+            RespirePending<string?> pending)
+        {
+            var op = OpPool<DirectStringOp<TCommand>>.TryRent() ?? new();
+            op.Initialize(batch, operation, in command, pending);
+            return op;
+        }
+
+        internal override void Recycle()
+        {
+            if (TryReset())
+            {
+                OpPool<DirectStringOp<TCommand>>.Return(this);
+            }
+        }
 
         protected override string? Convert(RespireClient client, RespValue value) => ResponseReader.StringOrNull(in value);
 
@@ -1611,12 +1728,27 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     /// bulk admission completes it through a <see cref="BytesPendingResponseSource"/>, which copies a fully
     /// buffered reply once off the receive buffer and converts any other reply as <see cref="ResponseReader.BytesOrNull"/>.
     /// </summary>
-    private sealed class DirectBytesOp<TCommand>(RespireBatch batch, string operation, TCommand command, RespirePending<byte[]?> pending)
-        : Op<TCommand, byte[]?>(batch, operation, command, pending)
+    private sealed class DirectBytesOp<TCommand> : Op<TCommand, byte[]?>
         where TCommand : struct, IRespCommand
     {
         // Set between bulk admission and reply completion, in place of a converter delegate.
         private BytesPendingResponseSource? _directSource;
+
+        internal static DirectBytesOp<TCommand> Rent(RespireBatch batch, string operation, in TCommand command,
+            RespirePending<byte[]?> pending)
+        {
+            var op = OpPool<DirectBytesOp<TCommand>>.TryRent() ?? new();
+            op.Initialize(batch, operation, in command, pending);
+            return op;
+        }
+
+        internal override void Recycle()
+        {
+            if (TryReset())
+            {
+                OpPool<DirectBytesOp<TCommand>>.Return(this);
+            }
+        }
 
         protected override byte[]? Convert(RespireClient client, RespValue value) => ResponseReader.BytesOrNull(in value);
 
@@ -1642,13 +1774,32 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         private protected override void ReleaseDirectReply() => _directSource = null;
     }
 
-    private abstract class Op<TCommand, T>(
-        RespireBatch batch,
-        string operation,
-        TCommand command,
-        RespirePending<T> pending) : Op(batch, operation)
+    private abstract class Op<TCommand, T> : Op
         where TCommand : struct, IRespCommand
     {
+        private TCommand _command;
+        private RespirePending<T> _pending = null!;
+
+        protected void Initialize(RespireBatch batch, string operation, in TCommand command, RespirePending<T> pending)
+        {
+            Initialize(batch, operation);
+            _command = command;
+            _pending = pending;
+        }
+
+        // Clears per-command state; false when the op must not be reused (see OpPool's lifetime rule).
+        private protected bool TryReset()
+        {
+            if (!_pending.IsCompleted || TryPeekDirectReply(out _) || !TryResetOp())
+            {
+                return false;
+            }
+
+            _command = default;
+            _pending = null!;
+            return true;
+        }
+
         protected abstract T Convert(RespireClient client, RespValue value);
 
         /// <summary>Admits this member under the batch write gate through a source that completes with
@@ -1670,37 +1821,37 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         internal override ClientSideCacheCoordinator.MutationScope ClassifyMutation()
-            => ClientSideCacheCoordinator.ClassifyMutation(Operation, in command);
+            => ClientSideCacheCoordinator.ClassifyMutation(Operation, in _command);
 
-        public override RespireCommandRetryCategory RetryCategory => command.RetryCategory;
+        public override RespireCommandRetryCategory RetryCategory => _command.RetryCategory;
 
-        protected override ImmediateRetryState SnapshotArguments() => ImmediateRetryState.Rent(in command);
+        protected override ImmediateRetryState SnapshotArguments() => ImmediateRetryState.Rent(in _command);
 
         protected override void PublishResponse(RespireClient client, RespValue value) => Complete(client, value);
 
-        public override Exception? Error => pending.Error;
+        public override Exception? Error => _pending.Error;
 
-        public override bool IsCompleted => pending.IsCompleted;
+        public override bool IsCompleted => _pending.IsCompleted;
 
-        public override bool AllowsReadRouting => command.ReadKind != ReadCommandKind.None;
+        public override bool AllowsReadRouting => _command.ReadKind != ReadCommandKind.None;
 
-        public override bool IsCursorRead => CursorCommandMetadata.IsServerCursorContinuation(in command);
+        public override bool IsCursorRead => CursorCommandMetadata.IsServerCursorContinuation(in _command);
 
         // ARSCAN pages are index ranges without an issuing server cursor. They can follow
         // same-slot writes on the primary while the catalog retains its CursorRead classification.
-        public override bool? IsCursorContinuation => command.ReadKind == ReadCommandKind.CursorRead && Operation != "ARSCAN"
-            ? CursorCommandMetadata.IsCursorContinuation(in command) : null;
+        public override bool? IsCursorContinuation => _command.ReadKind == ReadCommandKind.CursorRead && Operation != "ARSCAN"
+            ? CursorCommandMetadata.IsCursorContinuation(in _command) : null;
 
         public override void Fail(Exception error)
-            => pending.Fail(command is GeoSearchCommand { IsPolygon: true } ? GeoCommands.PolygonError(error) : error);
+            => _pending.Fail(_command is GeoSearchCommand { IsPolygon: true } ? GeoCommands.PolygonError(error) : error);
 
-        public override bool ReportError() => pending.ReportError();
+        public override bool ReportError() => _pending.ReportError();
 
-        public override void AllowErrorInspection() => pending.AllowErrorInspection();
+        public override void AllowErrorInspection() => _pending.AllowErrorInspection();
 
-        public override RespireTelemetry.ErrorObservation Observation => pending.Observation;
+        public override RespireTelemetry.ErrorObservation Observation => _pending.Observation;
 
-        public override bool TryGetClusterSlot(out int slot) => command.TryGetClusterSlot(out slot);
+        public override bool TryGetClusterSlot(out int slot) => _command.TryGetClusterSlot(out slot);
 
         public override ValueTask<RespValue> StartClusterSend(
             RespireClient client,
@@ -1708,7 +1859,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             CancellationToken cancellationToken,
             RespireTelemetry.ErrorObservation observation, CommandDeadline deadline = default)
         {
-            var bound = new MutationCommand<TCommand>(command, MutationFence);
+            var bound = new MutationCommand<TCommand>(_command, MutationFence);
 
             if (SnapshotError is { } error)
             {
@@ -1740,7 +1891,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                 return false;
             }
 
-            return Unsafe.As<TCommand, BatchScriptCommand>(ref command).TryUseDigest(connection, out digest);
+            return Unsafe.As<TCommand, BatchScriptCommand>(ref _command).TryUseDigest(connection, out digest);
         }
 
         // Digest sends live in their own methods so the source-send closure is allocated only for scripts.
@@ -1750,7 +1901,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             CommandDeadline deadline)
         {
             SendScriptSource = () => client.SendOnConnectionAsync(Operation, connection,
-                new MutationCommand<TCommand>(command, MutationFence), cancellationToken,
+                new MutationCommand<TCommand>(_command, MutationFence), cancellationToken,
                 observation: observation, commandDeadline: deadline);
             return client.SendOnConnectionAsync(digest.Script!.EvalShaOperation, connection,
                 new MutationCommand<BatchScriptCommand>(digest, MutationFence), cancellationToken,
@@ -1782,7 +1933,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         private void RetainScriptSource(RespireConnection connection, CancellationToken cancellationToken,
             RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
-            => SendScriptSource = () => connection.SendAsync(new MutationCommand<TCommand>(command, MutationFence),
+            => SendScriptSource = () => connection.SendAsync(new MutationCommand<TCommand>(_command, MutationFence),
                 cancellationToken, commandName: Operation, observation: observation, commandDeadline: deadline);
 
         // NOSCRIPT means Redis did not run the script, so resending its source cannot run it twice.
@@ -1841,14 +1992,14 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     value = await ResumeAsync(error, retired: true).ConfigureAwait(false);
                 }
                 catch (RespireServerException error) when (batch.ConnectionPolicy.CanReplayRejectedCommands
-                    && command.TryGetClusterSlot(out var readSlot)
+                    && _command.TryGetClusterSlot(out var readSlot)
                     && ReadFallbackPolicy.CanFallBackToOtherRole(error, readFrom, readSlot,
                         ReadFallbackPolicy.IsReplicaConnection(connection)))
                 {
                     // Complete each operation in queue order; retry only its rejected read.
                     value = await ResumeAsync(error, retired: false).ConfigureAwait(false);
                 }
-                catch (RespireServerException error) when (batch.ConnectionPolicy.CanRecoverRejectedCommand(error, command.TryGetClusterSlot(out var slot) ? slot : null))
+                catch (RespireServerException error) when (batch.ConnectionPolicy.CanRecoverRejectedCommand(error, _command.TryGetClusterSlot(out var slot) ? slot : null))
                 {
                     value = await ResumeAsync(error, retired: false).ConfigureAwait(false);
                 }
@@ -1877,7 +2028,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             ValueTask<RespValue> ResumeAsync(Exception error, bool retired)
             {
-                var bound = new MutationCommand<TCommand>(command, MutationFence);
+                var bound = new MutationCommand<TCommand>(_command, MutationFence);
 
                 if (SnapshotState is { } snapshot)
                 {
@@ -1900,7 +2051,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             try
             {
-                var bound = new MutationCommand<TCommand>(command, MutationFence);
+                var bound = new MutationCommand<TCommand>(_command, MutationFence);
                 var reply = client.Core.Circuits is { } circuits
                     ? await QueuedCircuitDispatch.EnqueueAsync(circuits, connection, bound, Operation, cancellationToken).ConfigureAwait(false)
                     : await connection.EnqueuePinnedAsync(bound, cancellationToken, Operation).ConfigureAwait(false);
@@ -1917,7 +2068,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, bool admittedUnderWriteGate,
             CommandDeadline deadline)
         {
-            var bound = new MutationCommand<TCommand>(command, MutationFence);
+            var bound = new MutationCommand<TCommand>(_command, MutationFence);
             // Retryable batches bulk-admit their serialized snapshot so every attempt sends the original bytes.
             if (SnapshotError is { } error)
             {
@@ -1957,7 +2108,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             try
             {
-                var bound = new MutationCommand<TCommand>(command, MutationFence);
+                var bound = new MutationCommand<TCommand>(_command, MutationFence);
 
                 if (SnapshotError is { } error)
                 {
@@ -2012,7 +2163,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                 if (TryPeekDirectReply(out var direct))
                 {
                     ReleaseDirectReply();
-                    pending.Succeed(await direct.ConfigureAwait(false));
+                    _pending.Succeed(await direct.ConfigureAwait(false));
                     return null;
                 }
 
@@ -2044,7 +2195,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 try
                 {
-                    pending.Succeed(direct.Result);
+                    _pending.Succeed(direct.Result);
                 }
                 catch (Exception ex)
                 {
@@ -2084,7 +2235,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 try
                 {
-                    pending.Succeed(Convert(client, value));
+                    _pending.Succeed(Convert(client, value));
                     return null;
                 }
                 catch (Exception ex)

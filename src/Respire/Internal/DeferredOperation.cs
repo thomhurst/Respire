@@ -4,9 +4,11 @@ namespace Respire.Internal;
 // keep their own dispatch, conversion and cleanup; their pending retains publication rights.
 internal abstract class DeferredOperation(string operation)
 {
+    // Pooled batch ops reassign the name when they are reused.
     public string Operation
     {
         get;
+        private protected set;
     } = operation;
 
     public abstract bool IsCompleted
