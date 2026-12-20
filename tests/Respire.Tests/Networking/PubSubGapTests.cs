@@ -141,7 +141,7 @@ public class PubSubGapTests
         buffer.Complete();
         var items = new List<RespireMessage>();
 
-        await foreach (var item in buffer.ReadAllAsync())
+        await foreach (var item in buffer)
         {
             items.Add(item);
         }
@@ -173,7 +173,7 @@ public class PubSubGapTests
         buffer.Complete();
         var items = new List<RespireMessage>();
 
-        await foreach (var item in buffer.ReadAllAsync())
+        await foreach (var item in buffer)
         {
             items.Add(item);
         }
@@ -190,7 +190,7 @@ public class PubSubGapTests
     {
         var buffer = new SubscriptionBuffer(2, RespireSubscriptionOverflow.DropOldest);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var first = buffer.ReadAllAsync(deadline.Token).GetAsyncEnumerator();
+        var first = buffer.GetAsyncEnumerator(deadline.Token);
         var pending = first.MoveNextAsync().AsTask();
         var now = DateTimeOffset.UtcNow;
         buffer.WriteGap(new(RespireSubscriptionGapReason.Reconnect, now, now));
@@ -198,7 +198,7 @@ public class PubSubGapTests
         buffer.Write(Message("a"));
         buffer.Write(Message("b"));
         await first.DisposeAsync();
-        await using var next = buffer.ReadAllAsync(deadline.Token).GetAsyncEnumerator();
+        await using var next = buffer.GetAsyncEnumerator(deadline.Token);
         await Assert.That(await next.MoveNextAsync()).IsTrue();
         await Assert.That(next.Current.Text).IsEqualTo("a");
         await Assert.That(await next.MoveNextAsync()).IsTrue();
@@ -217,13 +217,13 @@ public class PubSubGapTests
         using var cancelled = new CancellationTokenSource();
         await cancelled.CancelAsync();
 
-        await using (var first = buffer.ReadAllAsync(cancelled.Token).GetAsyncEnumerator())
+        await using (var first = buffer.GetAsyncEnumerator(cancelled.Token))
         {
             await Assert.That(async () => await first.MoveNextAsync()).Throws<OperationCanceledException>();
         }
 
         buffer.Complete();
-        await using var next = buffer.ReadAllAsync().GetAsyncEnumerator();
+        await using var next = buffer.GetAsyncEnumerator();
         await Assert.That(await next.MoveNextAsync()).IsTrue();
         await Assert.That(next.Current.Kind).IsEqualTo(RespireMessageKind.Gap);
         await Assert.That(await next.MoveNextAsync()).IsTrue();
@@ -239,7 +239,7 @@ public class PubSubGapTests
         for (int consumed = 0; consumed < capacity; consumed++)
         {
             var buffer = new SubscriptionBuffer(capacity, RespireSubscriptionOverflow.DropOldest);
-            await using var messages = buffer.ReadAllAsync().GetAsyncEnumerator();
+            await using var messages = buffer.GetAsyncEnumerator();
 
             // Move the first queued message away from the start of the storage before it has to grow.
             for (int i = 0; i < consumed; i++)
@@ -301,7 +301,7 @@ public class PubSubGapTests
         long discarded = 0;
         var ordered = true;
 
-        await foreach (var message in buffer.ReadAllAsync(deadline.Token))
+        await foreach (var message in buffer.WithCancellation(deadline.Token))
         {
             if (message.Gap is { } gap)
             {
@@ -384,7 +384,7 @@ public class PubSubGapTests
         buffer.Complete();
         var items = new List<RespireMessage>();
 
-        await foreach (var item in buffer.ReadAllAsync())
+        await foreach (var item in buffer)
         {
             items.Add(item);
         }
