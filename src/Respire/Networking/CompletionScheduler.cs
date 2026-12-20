@@ -153,7 +153,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
     // Entries are sources whose reply is already published and whose caller continuation is
     // registered; delivering one means invoking that continuation.
-    private readonly struct Batch(PendingResponse?[] items, int count)
+    internal readonly struct Batch(PendingResponse?[] items, int count)
     {
         public readonly PendingResponse?[] Items = items;
         public readonly int Count = count;
@@ -237,7 +237,7 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// <summary>
     /// Hands deferred completions to the runner like <see cref="Flush"/>, but when that makes
     /// a runner necessary it returns <see langword="true"/> instead of queueing one. The
-    /// caller then owns the runner and must call <see cref="Execute"/> or
+    /// caller then owns the runner and must call <see cref="Execute()"/> or
     /// <see cref="ScheduleRunner"/> exactly once.
     /// </summary>
     public bool FlushDeferred()
@@ -282,6 +282,98 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         }
 
         return schedule;
+    }
+
+    /// <summary>
+    /// Hands deferred completions to the runner like <see cref="FlushDeferred"/>, for a caller
+    /// that runs the runner on the current thread straight away. When no runner is running,
+    /// the drained batch becomes the active batch here, under the same gate acquisition,
+    /// instead of being queued and dequeued again. On <see langword="true"/> the caller owns
+    /// that runner and must call <see cref="Execute(in ActivatedBatch)"/> with
+    /// <paramref name="activated"/> exactly once, without queueing it.
+    /// </summary>
+    public bool TryFlushForDelivery(out ActivatedBatch activated)
+    {
+        activated = default;
+
+        if (_hot.FillingCount == 0)
+        {
+            return false;
+        }
+
+        var batch = new Batch(_hot.Filling, _hot.FillingCount);
+        PendingResponse?[]? replacement = null;
+        bool owned;
+
+        lock (_gate)
+        {
+            // Nothing is pending while no runner is running: a runner only goes idle with an
+            // empty queue, and a handoff keeps one running while replies remain.
+            owned = !_running;
+
+            if (owned)
+            {
+                _running = true;
+                _executing = true;
+                var generation = ++_generation;
+                _activeItems = batch.Items;
+                _activeCount = batch.Count;
+                // Claimed here, as ExecuteCore does when it dequeues a batch.
+                Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
+                activated = new ActivatedBatch(batch, generation);
+            }
+            else
+            {
+                if (_pendingCount == _pending.Length)
+                {
+                    GrowPending();
+                }
+
+                _pending[(_pendingHead + _pendingCount) % _pending.Length] = batch;
+                _pendingCount++;
+            }
+
+            if (_spareCount > 0)
+            {
+                replacement = _spares[--_spareCount];
+                _spares[_spareCount] = null;
+                _spareEntryCount -= replacement!.Length;
+            }
+        }
+
+        _hot.Filling = replacement ?? new PendingResponse[InitialBatchSize];
+        _hot.FillingCount = 0;
+
+        if (!owned)
+        {
+            // Queued behind a runner that is already delivering.
+            ArmStallWatch();
+        }
+
+        return owned;
+    }
+
+    /// <summary>
+    /// A batch that <see cref="TryFlushForDelivery"/> made the active batch, with its first
+    /// reply claimed, for the caller to deliver through <see cref="Execute(in ActivatedBatch)"/>.
+    /// </summary>
+    internal readonly struct ActivatedBatch
+    {
+        internal ActivatedBatch(Batch batch, int generation)
+        {
+            Batch = batch;
+            Generation = generation;
+        }
+
+        internal Batch Batch
+        {
+            get;
+        }
+
+        internal int Generation
+        {
+            get;
+        }
     }
 
     /// <summary>
@@ -332,14 +424,21 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
     /// <summary>Queues the runner that <see cref="FlushDeferred"/> handed to the caller.</summary>
     public void ScheduleRunner() => ThreadPool.UnsafeQueueUserWorkItem(this, preferLocal: true);
 
-    public void Execute()
+    public void Execute() => Execute(default);
+
+    /// <summary>
+    /// Runs the runner that <see cref="FlushDeferred"/> or <see cref="TryFlushForDelivery"/>
+    /// handed to the caller. Pass the batch that <see cref="TryFlushForDelivery"/> activated,
+    /// or <see langword="default"/> to start from the queue.
+    /// </summary>
+    internal void Execute(in ActivatedBatch activated)
     {
         var previousScheduler = t_runnerScheduler;
         var previousGeneration = t_runnerGeneration;
 
         try
         {
-            ExecuteCore();
+            ExecuteCore(activated);
         }
         finally
         {
@@ -348,55 +447,64 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
         }
     }
 
-    private void ExecuteCore()
+    private void ExecuteCore(ActivatedBatch activated)
     {
         PendingResponse?[]? delivered = null;
         var generation = 0;
+        var batch = activated.Batch;
 
         while (true)
         {
-            Batch batch;
             bool armStallWatch;
 
-            lock (_gate)
+            if (delivered is null && batch.Items is not null)
             {
-                if (delivered is not null)
+                // TryFlushForDelivery already made this batch the active one under the gate.
+                generation = activated.Generation;
+                armStallWatch = batch.Count > 1;
+            }
+            else
+            {
+                lock (_gate)
                 {
-                    RetainSpareLocked(delivered);
-
-                    // Handed off while delivering: the replacement runner owns what is left.
-                    if (_generation != generation)
+                    if (delivered is not null)
                     {
+                        RetainSpareLocked(delivered);
+
+                        // Handed off while delivering: the replacement runner owns what is left.
+                        if (_generation != generation)
+                        {
+                            return;
+                        }
+                    }
+
+                    _activeItems = null;
+                    _activeCount = 0;
+
+                    if (_pendingCount == 0)
+                    {
+                        _running = false;
+                        _executing = false;
+                        _idleWaiter?.TrySetResult();
+                        _idleWaiter = null;
                         return;
                     }
+
+                    _executing = true;
+                    batch = _pending[_pendingHead];
+                    _pending[_pendingHead] = default;
+                    _pendingHead = (_pendingHead + 1) % _pending.Length;
+                    _pendingCount--;
+                    generation = ++_generation;
+                    _activeItems = batch.Items;
+                    _activeCount = batch.Count;
+                    // The first reply is claimed here rather than by CAS: until this runner leaves the
+                    // gate nothing can hand it off, and the runner itself cannot release before it
+                    // delivers. A rescue treats the claimed, still populated entry as mid-delivery.
+                    Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
+                    // A reply can only wait behind this runner if more than one is due.
+                    armStallWatch = batch.Count > 1 || _pendingCount > 0;
                 }
-
-                _activeItems = null;
-                _activeCount = 0;
-
-                if (_pendingCount == 0)
-                {
-                    _running = false;
-                    _executing = false;
-                    _idleWaiter?.TrySetResult();
-                    _idleWaiter = null;
-                    return;
-                }
-
-                _executing = true;
-                batch = _pending[_pendingHead];
-                _pending[_pendingHead] = default;
-                _pendingHead = (_pendingHead + 1) % _pending.Length;
-                _pendingCount--;
-                generation = ++_generation;
-                _activeItems = batch.Items;
-                _activeCount = batch.Count;
-                // The first reply is claimed here rather than by CAS: until this runner leaves the
-                // gate nothing can hand it off, and the runner itself cannot release before it
-                // delivers. A rescue treats the claimed, still populated entry as mid-delivery.
-                Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
-                // A reply can only wait behind this runner if more than one is due.
-                armStallWatch = batch.Count > 1 || _pendingCount > 0;
             }
 
             t_runnerScheduler = this;

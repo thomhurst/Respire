@@ -268,6 +268,120 @@ public class CompletionSchedulerTests
     }
 
     [Test]
+    public async Task FlushForDeliveryActivatesAnIdleDrainWithoutQueueingIt()
+    {
+        var sources = Enumerable.Range(0, 3).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var order = new List<long>();
+        var tasks = sources.Select(source => ConsumeAsync(source.Task)).ToArray();
+        var scheduler = new CompletionScheduler();
+
+        for (var index = 0; index < sources.Length; index++)
+        {
+            scheduler.Add(sources[index], RespValue.Integer(index));
+        }
+
+        await Assert.That(scheduler.TryFlushForDelivery(out var drained)).IsTrue();
+        // The first reply is already claimed by the activated runner; nothing sits in the queue.
+        await Assert.That(scheduler.IsDeliveryExecuting).IsTrue();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(2);
+        await Assert.That(scheduler.HasWaitingReplies).IsTrue();
+        await Assert.That(scheduler.WaitForIdleAsync().IsCompleted).IsFalse();
+
+        scheduler.Execute(in drained);
+
+        await Assert.That(tasks.All(task => task.IsCompleted)).IsTrue();
+        await Assert.That(order).IsEquivalentTo(new long[] { 0, 1, 2 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(scheduler.IsDeliveryExecuting).IsFalse();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(0);
+        await Assert.That(scheduler.WaitForIdleAsync().IsCompleted).IsTrue();
+        // The delivered buffer returns to the spares exactly as a queued batch's does.
+        var spares = scheduler.InspectSpareStorageForTests();
+        await Assert.That(spares.TrackedBufferCount).IsEqualTo(1);
+        await Assert.That(spares.EntriesCleared).IsTrue();
+
+        async Task ConsumeAsync(ValueTask<RespValue> pending)
+        {
+            using var value = await pending.ConfigureAwait(false);
+            order.Add(value.AsInteger());
+        }
+    }
+
+    [Test]
+    public async Task FlushForDeliveryQueuesBehindARunnerThatIsAlreadyRunning()
+    {
+        var sources = Enumerable.Range(0, 2).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var order = new List<long>();
+        var tasks = sources.Select(source => ConsumeAsync(source.Task)).ToArray();
+        var scheduler = new CompletionScheduler();
+        scheduler.Add(sources[0], RespValue.Integer(0));
+        await Assert.That(scheduler.FlushDeferred()).IsTrue();
+
+        scheduler.Add(sources[1], RespValue.Integer(1));
+        await Assert.That(scheduler.TryFlushForDelivery(out _)).IsFalse();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(2);
+
+        scheduler.Execute();
+
+        await Assert.That(tasks.All(task => task.IsCompleted)).IsTrue();
+        await Assert.That(order).IsEquivalentTo(new long[] { 0, 1 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(scheduler.WaitForIdleAsync().IsCompleted).IsTrue();
+
+        async Task ConsumeAsync(ValueTask<RespValue> pending)
+        {
+            using var value = await pending.ConfigureAwait(false);
+            order.Add(value.AsInteger());
+        }
+    }
+
+    [Test]
+    public async Task StalledActivatedDrainHandsItsUnclaimedRepliesToANewRunnerInOrder()
+    {
+        var first = new PendingResponsePool(1).Rent();
+        var sources = Enumerable.Range(0, 2).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var order = new System.Collections.Concurrent.ConcurrentQueue<long>();
+        var tasks = sources.Select(source => ConsumeAsync(source.Task)).ToArray();
+        var firstAwaiter = first.Task.ConfigureAwait(false).GetAwaiter();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Not disposed: a continuation delayed by a starved pool may still wait after the test ends.
+        var release = new ManualResetEventSlim();
+        firstAwaiter.UnsafeOnCompleted(() =>
+        {
+            using var value = firstAwaiter.GetResult();
+            entered.TrySetResult();
+            release.Wait(TimeSpan.FromSeconds(10));
+        });
+        var scheduler = new CompletionScheduler();
+        scheduler.Add(first, RespValue.Integer(0));
+        scheduler.Add(sources[0], RespValue.Integer(1));
+        scheduler.Add(sources[1], RespValue.Integer(2));
+        await Assert.That(scheduler.TryFlushForDelivery(out var drained)).IsTrue();
+        var runner = Task.Run(() => scheduler.Execute(in drained));
+
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(scheduler.RescueStalledRunner(0, 500)).IsFalse();
+            await Assert.That(scheduler.RescueStalledRunner(500, 500)).IsTrue();
+            await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(5));
+            await Assert.That(order.ToArray()).IsEquivalentTo(
+                new long[] { 1, 2 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        }
+        finally
+        {
+            release.Set();
+        }
+
+        await runner.WaitAsync(TimeSpan.FromSeconds(5));
+        await scheduler.WaitForIdleAsync().WaitAsync(TimeSpan.FromSeconds(5));
+
+        async Task ConsumeAsync(ValueTask<RespValue> pending)
+        {
+            using var value = await pending;
+            order.Enqueue(value.AsInteger());
+        }
+    }
+
+    [Test]
     public async Task MultiReplyIntermediateRepliesDrainWithoutQueueing()
     {
         var source = MultiReplyPendingResponseSource.Rent(3, 0, "MULTI/EXEC");

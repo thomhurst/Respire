@@ -4136,22 +4136,31 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 int received;
 
-                if (_inflight.Count != 0
-                    || !Thread.CurrentThread.IsThreadPoolThread
-                    || !_completions.FlushDeferred())
+                if (_inflight.Count != 0 || !Thread.CurrentThread.IsThreadPoolThread)
                 {
-                    // Busy connection (more replies due), a socket engine thread that must not
-                    // run caller code, or nothing to deliver: hand completions to the pool
-                    // before receiving, as before.
+                    // Busy connection (more replies due), or a socket engine thread that must not
+                    // run caller code: hand completions to the pool before receiving, as before.
                     _completions.Flush();
                     received = await ReceiveAsync(receiveBuffer.Memory[end..]).ConfigureAwait(false);
                 }
                 else if (_pushHandler is null)
                 {
-                    // Every reply is in and this loop owns the runner for the drained batch.
-                    // Deliver it before starting the next receive, so the caller does not wait
-                    // behind that socket call.
-                    received = await new DeliverThenReceive(this, receiveBuffer.Memory[end..]);
+                    if (_completions.TryFlushForDelivery(out var drained))
+                    {
+                        // Every reply is in and this loop owns the runner for the drained batch,
+                        // already active. Deliver it before starting the next receive, so the
+                        // caller does not wait behind that socket call.
+                        received = await new DeliverThenReceive(this, receiveBuffer.Memory[end..], drained);
+                    }
+                    else
+                    {
+                        // Nothing to deliver, or the batch queued behind a running runner.
+                        received = await ReceiveAsync(receiveBuffer.Memory[end..]).ConfigureAwait(false);
+                    }
+                }
+                else if (!_completions.FlushDeferred())
+                {
+                    received = await ReceiveAsync(receiveBuffer.Memory[end..]).ConfigureAwait(false);
                 }
                 else
                 {
@@ -4786,7 +4795,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// the receive outstanding instead.
     /// </para>
     /// </remarks>
-    private readonly struct DeliverThenReceive(RespireConnection connection, Memory<byte> buffer)
+    private readonly struct DeliverThenReceive(
+        RespireConnection connection, Memory<byte> buffer, CompletionScheduler.ActivatedBatch drained)
         : ICriticalNotifyCompletion
     {
         public DeliverThenReceive GetAwaiter() => this;
@@ -4801,12 +4811,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             return receive.GetAwaiter().GetResult();
         }
 
-        public void OnCompleted(Action continuation) => connection.DeliverThenReceiveCore(continuation, buffer);
+        public void OnCompleted(Action continuation) => connection.DeliverThenReceiveCore(continuation, buffer, in drained);
 
-        public void UnsafeOnCompleted(Action continuation) => connection.DeliverThenReceiveCore(continuation, buffer);
+        public void UnsafeOnCompleted(Action continuation) => connection.DeliverThenReceiveCore(continuation, buffer, in drained);
     }
 
-    private void DeliverThenReceiveCore(Action continuation, Memory<byte> buffer)
+    private void DeliverThenReceiveCore(
+        Action continuation, Memory<byte> buffer, in CompletionScheduler.ActivatedBatch drained)
     {
         _deferredReceiveContinuation = continuation;
         _deferredReceiveBuffer = buffer;
@@ -4825,13 +4836,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         if (!deferred)
         {
             TryStartDeferredReceive();
-            _completions.Execute();
+            _completions.Execute(in drained);
             return;
         }
 
         try
         {
-            _completions.Execute();
+            _completions.Execute(in drained);
         }
         finally
         {
