@@ -85,13 +85,13 @@ internal sealed partial class RespireConnection
     }
 
     internal ValueTask<string?> SendNativeStringAsync<TCommand>(in TCommand command, CancellationToken cancellationToken,
-        string operation)
+        string operation, bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
     {
         var started = RespireTelemetry.CaptureCommandDurationStart(operation);
         var source = StringPendingResponseSource.Rent(operation,
             duration: new RespireTelemetry.DurationObservation(this, started),
-            runContinuationsAsynchronously: _runContinuationsAsynchronously);
+            runContinuationsAsynchronously: _runContinuationsAsynchronously, nullAsEmpty: nullAsEmpty);
         var response = source.Task;
 
         if (TryAdmitNative(in command, source, cancellationToken, started.Timestamp != 0, out var destination, out var deadline, out var retirement))
@@ -100,7 +100,8 @@ internal sealed partial class RespireConnection
         }
 
         return DispatchResponseSource<string?>.Run(
-            (Connection: destination, Command: command, Token: cancellationToken, Operation: operation, Deadline: deadline, Retirement: retirement, Started: started, FailedEndpoint: new RespireEndpoint(Host, Port)),
+            (Connection: destination, Command: command, Token: cancellationToken, Operation: operation, Deadline: deadline, Retirement: retirement, Started: started, FailedEndpoint: new RespireEndpoint(Host, Port),
+                NullAsEmpty: nullAsEmpty),
             static (state, observation) =>
             {
                 if (state.Retirement is not null)
@@ -109,7 +110,8 @@ internal sealed partial class RespireConnection
                 }
 
                 return state.Connection.SendStringAsync(state.Command, state.Token, state.Operation,
-                    commandDeadline: state.Deadline, observation: observation, durationStarted: state.Started);
+                    commandDeadline: state.Deadline, observation: observation, durationStarted: state.Started,
+                    nullAsEmpty: state.NullAsEmpty);
             });
     }
 

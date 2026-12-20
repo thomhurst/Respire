@@ -11,7 +11,7 @@
     {
       "Name": "string-dispatch-owner",
       "Role": "helper",
-      "Member": "Respire.RespireClient.StringOrNullUnhookedAsync`1(string,in TCommand,CancellationToken,RespireTelemetry.ErrorObservation):ValueTask<string?>",
+      "Member": "Respire.RespireClient.StringOrNullUnhookedAsync`1(string,in TCommand,CancellationToken,RespireTelemetry.ErrorObservation,bool):ValueTask<string?>",
       "Owner": "Respire.Internal.DispatchResponseSource`1.IValueTaskSource<TResult>.GetResult(short):TResult",
       "Contract": "Immediately admitted ordinary standalone commands return native string inspection as final owner. Other string dispatch owns preflight through response consumption; ready routes and transparent retries borrow the same failure-only dispatch lease."
     },

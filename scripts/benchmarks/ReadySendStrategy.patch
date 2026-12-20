@@ -1,9 +1,9 @@
 diff --git b/src/Respire/RespireClient.ReadySend.cs a/src/Respire/RespireClient.ReadySend.cs
 new file mode 100644
-index 000000000..67ef732fb
+index 000000000..079699732
 --- /dev/null
 +++ a/src/Respire/RespireClient.ReadySend.cs
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,343 @@
 +using System.Runtime.CompilerServices;
 +using Respire.Commands;
 +using Respire.Infrastructure;
@@ -256,26 +256,30 @@ index 000000000..67ef732fb
 +                commandDeadline: commandDeadline, pinToConnection: pinToConnection, observation: observation);
 +    }
 +
-+    private readonly struct StringReadySend : IReadySend<string?>, IClusterReadySend<string?>
++    /// <param name="nullAsEmpty">Reads a nil reply as an empty string, for non-null reads.</param>
++    private readonly struct StringReadySend(bool nullAsEmpty) : IReadySend<string?>, IClusterReadySend<string?>
 +    {
 +        public bool ObserveDuration => true;
 +
 +        public bool TransferOwnership => false;
 +
-+        public string? Convert(in RespValue response) => ResponseReader.StringOrNull(in response);
++        public string? Convert(in RespValue response)
++            => nullAsEmpty ? ResponseReader.String(in response) : ResponseReader.StringOrNull(in response);
 +
 +        public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
 +            in TCommand command, CancellationToken cancellationToken,
 +            RespireTelemetry.OperationStart durationStarted, CommandDeadline commandDeadline = default,
 +            bool pinToConnection = false, RespireTelemetry.ErrorObservation errorObservation = default) where TCommand : struct, IRespCommand
 +            => connection.SendStringAsync(in command, cancellationToken, operation,
-+                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation);
++                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation,
++                nullAsEmpty: nullAsEmpty);
 +
 +        public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
 +            in TCommand command, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
 +            RespireTelemetry.OperationStart durationStarted)
 +            where TCommand : struct, IRespCommand
-+            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted);
++            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted,
++                nullAsEmpty: nullAsEmpty);
 +    }
 +
 +    private readonly struct BytesReadySend : IReadySend<byte[]?>, IClusterReadySend<byte[]?>
@@ -344,10 +348,10 @@ index 000000000..67ef732fb
 +        => await ValueTask.FromException<TResult>(error).ConfigureAwait(false);
 +}
 diff --git b/src/Respire/RespireClient.cs a/src/Respire/RespireClient.cs
-index 3387a6dc0..ddb9a117d 100644
+index c0691a139..c5f54907b 100644
 --- b/src/Respire/RespireClient.cs
 +++ a/src/Respire/RespireClient.cs
-@@ -7704,61 +7704,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -7900,61 +7900,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                  // Redis response, not user converter work (conversion runs at the caller).
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -413,7 +417,7 @@ index 3387a6dc0..ddb9a117d 100644
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -7860,60 +7809,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8062,61 +8011,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                  // CommandTimeout is enforced by the connection's deadline sweep.
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -447,37 +451,38 @@ index 3387a6dc0..ddb9a117d 100644
 -
 -                if (connection is null)
 -                {
--                    return SendBackloggedReadyAsync<TCommand, string?, StringReadySend>(operation, command, ct, default,
+-                    return SendBackloggedReadyAsync<TCommand, string?, StringReadySend>(operation, command, ct, sender,
 -                        durationStarted, cache, mutationFence, false, observation);
 -                }
 -
 -                if (core.Circuits is not null && !_snapshotPrefixedBinaryKeys)
 -                {
--                    return SendCircuitReadyAsync<TCommand, string?, StringReadySend>(operation, connection, command, ct, default,
+-                    return SendCircuitReadyAsync<TCommand, string?, StringReadySend>(operation, connection, command, ct, sender,
 -                        durationStarted, cache, mutationFence, observation);
 -                }
 -
 -                if (mutationFence.IsRequired)
 -                {
--                    return SendReadyMutationAsync<TCommand, string?, StringReadySend>(connection, operation, in command, ct, default,
+-                    return SendReadyMutationAsync<TCommand, string?, StringReadySend>(connection, operation, in command, ct, sender,
 -                        cache!, mutationFence, durationStarted, observation);
 -                }
 -
 -                try
 -                {
--                    return connection.SendStringAsync(in command, ct, operation, durationStarted: durationStarted, observation: observation);
+-                    return connection.SendStringAsync(in command, ct, operation, durationStarted: durationStarted, observation: observation,
+-                        nullAsEmpty: nullAsEmpty);
 -                }
 -                catch (Exception error) when (core.Sentinel is not null || durationStarted.MetricEnabled)
 -                {
 -                    return CaptureReadySendFailure<string?>(error);
 -                }
 +                return SendOnReadyPrimaryAsync<TCommand, string?, StringReadySend>(
-+                    operation, readyMultiplexer, command, ct, default, cache, mutationFence,
++                    operation, readyMultiplexer, command, ct, sender, cache, mutationFence,
 +                    observeSelectionErrors: false, observation: observation);
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -7951,60 +7849,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8159,60 +8056,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
              {
                  var cache = core.ClientCache;
                  var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
@@ -541,7 +546,7 @@ index 3387a6dc0..ddb9a117d 100644
              }
              else if (TryGetDirectReplyCluster(in command, out var cluster))
              {
-@@ -8207,292 +8054,4 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
+@@ -8415,296 +8261,4 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
  
          return result;
      }
@@ -747,26 +752,30 @@ index 3387a6dc0..ddb9a117d 100644
 -                commandDeadline: commandDeadline, pinToConnection: pinToConnection, observation: observation);
 -    }
 -
--    private readonly struct StringReadySend : IReadySend<string?>, IClusterReadySend<string?>
+-    /// <param name="nullAsEmpty">Reads a nil reply as an empty string, for non-null reads.</param>
+-    private readonly struct StringReadySend(bool nullAsEmpty) : IReadySend<string?>, IClusterReadySend<string?>
 -    {
 -        public bool ObserveDuration => true;
 -
 -        public bool TransferOwnership => false;
 -
--        public string? Convert(in RespValue response) => ResponseReader.StringOrNull(in response);
+-        public string? Convert(in RespValue response)
+-            => nullAsEmpty ? ResponseReader.String(in response) : ResponseReader.StringOrNull(in response);
 -
 -        public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
 -            in TCommand command, CancellationToken cancellationToken,
 -            RespireTelemetry.OperationStart durationStarted, CommandDeadline commandDeadline = default,
 -            bool pinToConnection = false, RespireTelemetry.ErrorObservation errorObservation = default) where TCommand : struct, IRespCommand
 -            => connection.SendStringAsync(in command, cancellationToken, operation,
--                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation);
+-                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation,
+-                nullAsEmpty: nullAsEmpty);
 -
 -        public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
 -            in TCommand command, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
 -            RespireTelemetry.OperationStart durationStarted)
 -            where TCommand : struct, IRespCommand
--            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted);
+-            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted,
+-                nullAsEmpty: nullAsEmpty);
 -    }
 -
 -    private readonly struct BytesReadySend : IReadySend<byte[]?>, IClusterReadySend<byte[]?>

@@ -2003,7 +2003,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         CancellationToken cancellationToken = default,
         string? commandName = null,
         CommandDeadline commandDeadline = default, int errorAttempts = 0,
-        RespireTelemetry.ErrorObservation observation = default, RespireTelemetry.OperationStart durationStarted = default, bool pinToConnection = false)
+        RespireTelemetry.ErrorObservation observation = default, RespireTelemetry.OperationStart durationStarted = default, bool pinToConnection = false,
+        bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
     {
         observation.UseEndpoint(new(Host, Port), cancellationToken);
@@ -2012,12 +2013,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         {
             return DispatchResponseSource<string?>.Run(
                 (Connection: this, Command: command, Token: cancellationToken, Name: commandName,
-                    Deadline: commandDeadline, Attempts: errorAttempts, Duration: durationStarted, Pinned: pinToConnection),
+                    Deadline: commandDeadline, Attempts: errorAttempts, Duration: durationStarted, Pinned: pinToConnection,
+                    NullAsEmpty: nullAsEmpty),
                 static (state, owner) =>
                 {
                     owner.SetAttempts(state.Attempts);
                     return state.Connection.SendStringAsync(state.Command, state.Token, state.Name, state.Deadline,
-                        state.Attempts, owner, state.Duration, state.Pinned);
+                        state.Attempts, owner, state.Duration, state.Pinned, state.NullAsEmpty);
                 });
         }
 
@@ -2028,7 +2030,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         var duration = new RespireTelemetry.DurationObservation(this, durationStarted);
         var source = StringPendingResponseSource.Rent(commandName, (observation.IsEmpty ? errorAttempts : observation.Attempts),
-            observeErrors: observation.IsEmpty, duration: duration, runContinuationsAsynchronously: _runContinuationsAsynchronously);
+            observeErrors: observation.IsEmpty, duration: duration, runContinuationsAsynchronously: _runContinuationsAsynchronously,
+            nullAsEmpty: nullAsEmpty);
         bool enqueued;
         bool startedBatch;
 
@@ -2050,7 +2053,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             }
 
             return target.SendStringAsync(in command, cancellationToken, commandName,
-                rerouted, errorAttempts + 1, observation, durationStarted, pinToConnection);
+                rerouted, errorAttempts + 1, observation, durationStarted, pinToConnection, nullAsEmpty);
         }
         catch (Exception error)
         {
@@ -2072,7 +2075,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             return source.Task;
         }
 
-        return SendStringSlowAsync(command, source, cancellationToken, commandName, commandDeadline, errorAttempts, observation, durationStarted, pinToConnection);
+        return SendStringSlowAsync(command, source, cancellationToken, commandName, commandDeadline, errorAttempts, observation, durationStarted, pinToConnection,
+            nullAsEmpty);
     }
 
     /// <summary>Sends a command whose reply must be a bulk string or null without retaining its payload.</summary>
@@ -2268,7 +2272,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private async ValueTask<string?> SendStringSlowAsync<TCommand>(
         TCommand command, StringPendingResponseSource source, CancellationToken cancellationToken,
         string? commandName, CommandDeadline commandDeadline, int errorAttempts, RespireTelemetry.ErrorObservation observation,
-        RespireTelemetry.OperationStart durationStarted, bool pinToConnection)
+        RespireTelemetry.OperationStart durationStarted, bool pinToConnection, bool nullAsEmpty)
         where TCommand : struct, IRespCommand
     {
         bool startedBatch;
@@ -2289,7 +2293,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 observation.Handled(error, new(Host, Port));
             }
 
-            return await target.SendStringAsync(in command, cancellationToken, commandName, rerouted, errorAttempts + 1, observation, durationStarted, pinToConnection).ConfigureAwait(false);
+            return await target.SendStringAsync(in command, cancellationToken, commandName, rerouted, errorAttempts + 1, observation, durationStarted, pinToConnection,
+                nullAsEmpty).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -4683,7 +4688,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     /// <summary>
     /// Completes the head in-flight command straight from the receive buffer when the reply is
     /// a fully buffered bulk string and the head source asked for a <c>string?</c> (decoded
-    /// here) or a <c>byte[]?</c> (copied once into the caller's array). Skips the pooled
+    /// here), a <c>byte[]?</c> (copied once into the caller's array) or a primitive it decodes
+    /// itself (<see cref="PendingResponse.DecodesBulkDirectly"/>). Skips the pooled
     /// payload rent/copy/return and the <see cref="RespValue"/> round-trip of the general path.
     /// A bulk string is never a push frame, so FIFO pairing with the ring head is safe. Returns
     /// false — leaving the general parser to handle the frame — for any other reply shape, an
@@ -4696,7 +4702,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         var stringSource = head as StringPendingResponseSource;
         var bytesSource = stringSource is null ? head as BytesPendingResponseSource : null;
 
-        if (stringSource is null && bytesSource is null)
+        if (stringSource is null && bytesSource is null && !head.DecodesBulkDirectly)
         {
             return false;
         }
@@ -4709,9 +4715,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             {
                 stringSource.SetDirectResult(null);
             }
-            else
+            else if (bytesSource is not null)
             {
-                bytesSource!.SetDirectResult(null);
+                bytesSource.SetDirectResult(null);
+            }
+            else if (!head.TrySetDirectBulk(default, isNull: true))
+            {
+                return false;
             }
         }
         else
@@ -4746,9 +4756,15 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                 {
                     stringSource.SetDirectResult(Utf8String.GetString(payload));
                 }
-                else
+                else if (bytesSource is not null)
                 {
-                    bytesSource!.SetDirectResult(payload.ToArray());
+                    bytesSource.SetDirectResult(payload.ToArray());
+                }
+                else if (!head.TrySetDirectBulk(payload, isNull: false))
+                {
+                    // Not the plain form: the general path converts it on the caller's thread,
+                    // where a malformed value raises its FormatException.
+                    return false;
                 }
             }
 

@@ -250,26 +250,30 @@ public sealed partial class RespireClient
                 commandDeadline: commandDeadline, pinToConnection: pinToConnection, observation: observation);
     }
 
-    private readonly struct StringReadySend : IReadySend<string?>, IClusterReadySend<string?>
+    /// <param name="nullAsEmpty">Reads a nil reply as an empty string, for non-null reads.</param>
+    private readonly struct StringReadySend(bool nullAsEmpty) : IReadySend<string?>, IClusterReadySend<string?>
     {
         public bool ObserveDuration => true;
 
         public bool TransferOwnership => false;
 
-        public string? Convert(in RespValue response) => ResponseReader.StringOrNull(in response);
+        public string? Convert(in RespValue response)
+            => nullAsEmpty ? ResponseReader.String(in response) : ResponseReader.StringOrNull(in response);
 
         public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
             in TCommand command, CancellationToken cancellationToken,
             RespireTelemetry.OperationStart durationStarted, CommandDeadline commandDeadline = default,
             bool pinToConnection = false, RespireTelemetry.ErrorObservation errorObservation = default) where TCommand : struct, IRespCommand
             => connection.SendStringAsync(in command, cancellationToken, operation,
-                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation);
+                commandDeadline: commandDeadline, durationStarted: durationStarted, pinToConnection: pinToConnection, observation: errorObservation,
+                nullAsEmpty: nullAsEmpty);
 
         public ValueTask<string?> Send<TCommand>(RespireConnection connection, string operation,
             in TCommand command, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation,
             RespireTelemetry.OperationStart durationStarted)
             where TCommand : struct, IRespCommand
-            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted);
+            => connection.SendStringAsync(in command, cancellationToken, operation, observation: observation, durationStarted: durationStarted,
+                nullAsEmpty: nullAsEmpty);
     }
 
     private readonly struct BytesReadySend : IReadySend<byte[]?>, IClusterReadySend<byte[]?>

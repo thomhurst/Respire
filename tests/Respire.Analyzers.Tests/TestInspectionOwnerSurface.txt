@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 508 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 511 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 81
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -224,7 +224,7 @@ Respire.Networking.BytesPendingResponseSource | method SetDirectResult(byte[]?) 
 Respire.Networking.BytesPendingResponseSource | method SetExceptionCore(Exception) : void
 Respire.Networking.BytesPendingResponseSource | property CommandName [internal; get] : string?
 Respire.Networking.BytesPendingResponseSource | property Task [public; get] : ValueTask<byte[]?>
-# Count: Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | 10
+# Count: Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | 11
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method IValueTaskSource<TResult>.GetResult(short) : TResult
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method IValueTaskSource<TResult>.GetStatus(short) : ValueTaskSourceStatus
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method IValueTaskSource<TResult>.OnCompleted(Action<object?>, object?, short, ValueTaskSourceOnCompletedFlags) : void
@@ -233,6 +233,7 @@ Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method Publ
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method Rent(TState, ResponseConverter<TState, TResult>, bool, string?, int, bool, RespireTelemetry.DurationObservation, ErrorObservation.FinalOwner, bool) : ConvertedPendingResponseSource<TState, TResult>
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method ResetAndReturn() : void
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method SetExceptionCore(Exception) : void
+Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | method TrySetDirectBulk(ReadOnlySpan<byte>, bool) : bool
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | property CommandName [internal; get] : string?
 Respire.Networking.ConvertedPendingResponseSource<TState, TResult> | property Task [public; get] : ValueTask<TResult>
 # Count: Respire.Networking.MultiReplyPendingResponseSource | 16
@@ -252,7 +253,7 @@ Respire.Networking.MultiReplyPendingResponseSource | method TryReserveResult() :
 Respire.Networking.MultiReplyPendingResponseSource | method TrySetResult(in RespValue) : bool
 Respire.Networking.MultiReplyPendingResponseSource | property CommandName [internal; get] : string?
 Respire.Networking.MultiReplyPendingResponseSource | property Task [internal; get] : ValueTask<RespValue>
-# Count: Respire.Networking.PendingResponse | 30
+# Count: Respire.Networking.PendingResponse | 32
 Respire.Networking.PendingResponse | field WriteEnd : long
 Respire.Networking.PendingResponse | field WriteStart : long
 Respire.Networking.PendingResponse | method CompleteCallerInspection(ErrorObservation.FinalOwner, Exception?, bool) : void
@@ -285,6 +286,8 @@ Respire.Networking.PendingResponse | property State [internal; get] : long
 Respire.Networking.PendingResponse | readonly ref struct TestInspection(PendingResponse)
 Respire.Networking.PendingResponse | method BindMutationFence(in ClientSideCacheCoordinator.MutationFence) : void
 Respire.Networking.PendingResponse | method DispatchException(Exception) : void
+Respire.Networking.PendingResponse | method TrySetDirectBulk(ReadOnlySpan<byte>, bool) : bool
+Respire.Networking.PendingResponse | property DecodesBulkDirectly [internal; get, private protected set] : bool
 # Count: Respire.Networking.PendingResponseSource | 12
 Respire.Networking.PendingResponseSource | constructor PendingResponseSource()
 Respire.Networking.PendingResponseSource | method Configure(bool, string?, bool, ErrorObservation.FinalOwner) : void
@@ -372,13 +375,13 @@ Respire.Networking.RespireConnection | method SendFireAndForgetAsync`1(in TComma
 Respire.Networking.RespireConnection | method SendNativeBytesAsync`1(in TCommand, CancellationToken, string) : ValueTask<byte[]?>
 Respire.Networking.RespireConnection | method SendNativeCheckedAsync`1(in TCommand, CancellationToken, string) : ValueTask<RespValue>
 Respire.Networking.RespireConnection | method SendNativeConvertedAsync`3(in TCommand, CancellationToken, string, TState, ResponseConverter<TState, TResult>, bool) : ValueTask<TResult>
-Respire.Networking.RespireConnection | method SendNativeStringAsync`1(in TCommand, CancellationToken, string) : ValueTask<string?>
+Respire.Networking.RespireConnection | method SendNativeStringAsync`1(in TCommand, CancellationToken, string, bool) : ValueTask<string?>
 Respire.Networking.RespireConnection | method SendPrefixedAsync`2(in TPrefix, in TCommand, bool, CancellationToken, string?, bool, bool, CommandDeadline, bool, string?, RespireTelemetry.ErrorObservation, int) : ValueTask<RespValue>
 Respire.Networking.RespireConnection | method SendPrefixedBulkStreamAsync`2(in TPrefix, in TCommand, CancellationToken, string?, Action<Exception?>?, string?, RespireTelemetry.ErrorObservation, bool, CommandDeadline) : ValueTask<Stream?>
 Respire.Networking.RespireConnection | method SendPrefixedBulkStreamAsync`3(in TFirst, in TSecond, in TCommand, CancellationToken, string?, Action<Exception?>?, string?, RespireTelemetry.ErrorObservation, bool, CommandDeadline) : ValueTask<Stream?>
 Respire.Networking.RespireConnection | method SendPrefixedCheckedAsync`2(in TPrefix, in TCommand, CancellationToken, string?, CommandDeadline, bool, string?, RespireTelemetry.ErrorObservation) : ValueTask<RespValue>
 Respire.Networking.RespireConnection | method SendPrefixedWithoutResponseTimeoutAsync`2(TPrefix, TCommand, bool, CancellationToken, int, bool) : ValueTask<RespValue>
-Respire.Networking.RespireConnection | method SendStringAsync`1(in TCommand, CancellationToken, string?, CommandDeadline, int, RespireTelemetry.ErrorObservation, RespireTelemetry.OperationStart, bool) : ValueTask<string?>
+Respire.Networking.RespireConnection | method SendStringAsync`1(in TCommand, CancellationToken, string?, CommandDeadline, int, RespireTelemetry.ErrorObservation, RespireTelemetry.OperationStart, bool, bool) : ValueTask<string?>
 Respire.Networking.RespireConnection | method SendTransactionAsync(ReadOnlyMemory<byte>, int, CancellationToken, TimeSpan?, CancellationToken, bool, CommandDeadline, RespireTransactionBase?, RespireTelemetry.ErrorObservation, ClientSideCacheCoordinator.MutationFence, bool, CommandWriteObservation?) : ValueTask<RespValue>
 Respire.Networking.RespireConnection | method SendTransactionAttemptAsync(ReadOnlyMemory<byte>, int, CancellationToken, CommandDeadline, RespireTransactionBase, RespireTelemetry.ErrorObservation, ClientSideCacheCoordinator.MutationFence, bool, Action?) : ValueTask<CommandAttemptResult>
 Respire.Networking.RespireConnection | method SendValidatedPrefixedAsync`2(in TPrefix, in TCommand, CancellationToken, string, string?, bool, CommandDeadline, RespireTelemetry.ErrorObservation) : ValueTask<RespValue>
@@ -464,7 +467,7 @@ Respire.Networking.StringPendingResponseSource | method IValueTaskSource<string?
 Respire.Networking.StringPendingResponseSource | method IValueTaskSource<string?>.OnCompleted(Action<object?>, object?, short, ValueTaskSourceOnCompletedFlags) : void
 Respire.Networking.StringPendingResponseSource | method InvokeContinuation(bool) : void
 Respire.Networking.StringPendingResponseSource | method PublishResultCore(in RespValue) : bool
-Respire.Networking.StringPendingResponseSource | method Rent(string?, int, bool, RespireTelemetry.DurationObservation, ErrorObservation.FinalOwner, bool) : StringPendingResponseSource
+Respire.Networking.StringPendingResponseSource | method Rent(string?, int, bool, RespireTelemetry.DurationObservation, ErrorObservation.FinalOwner, bool, bool) : StringPendingResponseSource
 Respire.Networking.StringPendingResponseSource | method ResetAndReturn() : void
 Respire.Networking.StringPendingResponseSource | method SetDirectResult(string?) : void
 Respire.Networking.StringPendingResponseSource | method SetExceptionCore(Exception) : void

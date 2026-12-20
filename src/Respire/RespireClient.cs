@@ -2373,6 +2373,9 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     internal ValueTask<T?> CachedDeserializeAsync<T>(RespireKey resolvedKey, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation = default)
         => typeof(T) == typeof(byte[])
             ? CastBytesAsync<T>(CachedGetBytesAsync(resolvedKey, cancellationToken, observation: observation))
+            // bool, int, long and double replies decode straight from the receive buffer.
+            : PrimitiveCodec.SupportsCanonicalDecode<T>()
+            ? CachedGetAsync(resolvedKey, cancellationToken, PrimitiveBulkConverter<T>.Instance, observation: observation)
             : CachedGetAsync(resolvedKey, cancellationToken,
                 static (RespireClient client, in RespValue value) => client.DeserializeBorrowed<T>(in value), observation: observation);
 
@@ -7976,14 +7979,18 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             static (RespireClient _, in RespValue value) => ResponseReader.Ok(in value)).ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Reads a string reply that is never null: a nil reply reads as an empty string. Small
+    /// buffered bulk replies decode straight from the receive buffer, as
+    /// <see cref="StringOrNullAsync{TCommand}"/> replies do.
+    /// </summary>
     internal ValueTask<string> StringAsync<TCommand>(string operation, in TCommand command, CancellationToken ct, RespireTelemetry.ErrorObservation observation = default)
         where TCommand : struct, IRespCommand
-        => ConvertAsync(
-            operation, command, ct,
-            static (RespireClient _, in RespValue value) => ResponseReader.String(in value), observation: observation);
+        // nullAsEmpty makes every route return a non-null string.
+        => StringOrNullAsync(operation, in command, ct, observation, nullAsEmpty: true)!;
 
     private ValueTask<string?> StringOrNullCoreAsync<TCommand>(string operation, in TCommand command, CancellationToken ct,
-        RespireTelemetry.ErrorObservation observation)
+        RespireTelemetry.ErrorObservation observation, bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
     {
         var core = _core;
@@ -7993,8 +8000,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             ThrowIfDisposedForCommand(observeErrors: false);
         }
 
+        var sender = new StringReadySend(nullAsEmpty);
+
         if (TryDispatchReplica<TCommand, string?, StringReadySend>(
-            operation, in command, ct, default, out var replicaResponse, observation))
+            operation, in command, ct, sender, out var replicaResponse, observation))
         {
             return replicaResponse;
         }
@@ -8009,19 +8018,24 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 var cache = core.ClientCache;
                 var mutationFence = cache is null ? default : cache.BeforeCommand(operation, in command);
                 return SendOnReadyPrimaryAsync<TCommand, string?, StringReadySend>(
-                    operation, readyMultiplexer, command, ct, default, cache, mutationFence,
+                    operation, readyMultiplexer, command, ct, sender, cache, mutationFence,
                     observeSelectionErrors: false, observation: observation);
             }
             else if (TryGetDirectReplyCluster(in command, out var cluster))
             {
-                return SendOnReadyClusterAsync<TCommand, string?, StringReadySend>(operation, cluster, command, ct, default, observation);
+                return SendOnReadyClusterAsync<TCommand, string?, StringReadySend>(operation, cluster, command, ct, sender, observation);
             }
         }
 
-        return ConvertResponseCoreAsync(
-            operation, command, ct, this,
-            static (RespireClient _, in RespValue value) => ResponseReader.StringOrNull(in value),
-            transferOwnership: false, observation: observation);
+        return nullAsEmpty
+            ? ConvertResponseCoreAsync(
+                operation, command, ct, this,
+                static (RespireClient _, in RespValue value) => (string?)ResponseReader.String(in value),
+                transferOwnership: false, observation: observation)
+            : ConvertResponseCoreAsync(
+                operation, command, ct, this,
+                static (RespireClient _, in RespValue value) => ResponseReader.StringOrNull(in value),
+                transferOwnership: false, observation: observation);
     }
 
     private ValueTask<byte[]?> BytesOrNullCoreAsync<TCommand>(string operation, in TCommand command, CancellationToken ct,

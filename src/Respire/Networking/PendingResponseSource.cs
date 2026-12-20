@@ -4,6 +4,7 @@ using System.Threading.Tasks.Sources;
 using Reservoir;
 using Respire.Internal;
 using Respire.Protocol;
+using Respire.Serialization;
 
 namespace Respire.Networking;
 
@@ -67,6 +68,23 @@ internal abstract partial class PendingResponse
 
     /// <summary>Command label used in timeout errors; null when the source carries none.</summary>
     internal virtual string? CommandName => null;
+
+    /// <summary>
+    /// True when this source decodes a fully buffered bulk reply itself through
+    /// <see cref="TrySetDirectBulk"/>. Set at rent, before the source is published.
+    /// </summary>
+    internal bool DecodesBulkDirectly
+    {
+        get; private protected set;
+    }
+
+    /// <summary>
+    /// Receive loop only, before this source's completion is scheduled: stores the result for a
+    /// nil bulk reply (<paramref name="isNull"/>) or for a fully buffered bulk payload. Returns
+    /// false to leave the frame to the general parser, which then completes the source with a
+    /// <see cref="RespValue"/>.
+    /// </summary>
+    internal virtual bool TrySetDirectBulk(ReadOnlySpan<byte> payload, bool isNull) => false;
 
     // Copy before admission; retain until the FIFO reply drains, independently of
     // the caller's final observation, which may already have returned to its pool.
@@ -749,7 +767,9 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
     private RespValue _response;
     private ResponseConverter<TState, TResult>? _converter;
     private TState _state = default!;
+    private TResult _directResult = default!;
     private bool _hasResponse;
+    private bool _hasDirectResult;
     private bool _transferOwnership;
     private string? _commandName;
     private bool _observeErrors;
@@ -777,6 +797,12 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
 
         source._state = state;
         source._converter = converter;
+        // Only the primitive read converter has a receive-buffer decoder with its exact results.
+        // The value-type test folds to false in shared code, so reference results pay nothing.
+        source.DecodesBulkDirectly = typeof(TResult).IsValueType
+            && PrimitiveCodec.SupportsCanonicalDecode<TResult>()
+            && typeof(TState) == typeof(RespireClient)
+            && ReferenceEquals(converter, PrimitiveBulkConverter<TResult>.Instance);
         source._transferOwnership = transferOwnership;
         source._commandName = commandName;
         source._observeErrors = observeErrors;
@@ -789,11 +815,36 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
 
     internal override void InvokeContinuation(bool runAsynchronously) => _core.InvokeContinuation(runAsynchronously);
 
+    /// <summary>
+    /// Decodes a nil or plain primitive bulk reply as <see cref="PrimitiveBulkConverter{T}"/>
+    /// would. Anything else returns false and arrives through <see cref="PublishResultCore"/>. If a
+    /// racing cancellation wins the completion CAS, the stored value is simply dropped.
+    /// </summary>
+    internal override bool TrySetDirectBulk(ReadOnlySpan<byte> payload, bool isNull)
+    {
+        TResult? result = default;
+
+        if (!isNull && !PrimitiveCodec.TryDecodeCanonical(payload, out result))
+        {
+            return false;
+        }
+
+        _directResult = result!;
+        _hasDirectResult = true;
+        return true;
+    }
+
     protected override bool PublishResultCore(in RespValue result)
     {
-        _response = result;
-        _hasResponse = true;
         _duration.MarkCompleted();
+
+        // Direct completions carry a default RespValue; nothing to retain.
+        if (!_hasDirectResult)
+        {
+            _response = result;
+            _hasResponse = true;
+        }
+
         return _core.PublishResult(true);
     }
 
@@ -823,6 +874,11 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
             catch (Exception error) { _duration.Complete(_commandName, error); throw; }
             // Telemetry ends at the response, before user conversion and its failures.
             _duration.Complete(_commandName);
+
+            if (_hasDirectResult)
+            {
+                return _directResult;
+            }
 
             var result = _converter!(_state, in _response);
 
@@ -875,6 +931,12 @@ internal sealed class ConvertedPendingResponseSource<TState, TResult> : PendingR
         {
             _state = default!;
             _converter = null;
+        }
+
+        if (_hasDirectResult)
+        {
+            _directResult = default!;
+            _hasDirectResult = false;
         }
 
         if (!_observation.IsEmpty)
@@ -935,6 +997,7 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
     private string? _directResult;
     private bool _hasResponse;
     private bool _hasDirectResult;
+    private bool _nullAsEmpty;
     private string? _commandName;
     private bool _observeErrors;
     private ErrorObservation.FinalOwner _observation;
@@ -950,10 +1013,11 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
 
     public static StringPendingResponseSource Rent(string? commandName, int errorAttempts = 0, bool observeErrors = true,
         RespireTelemetry.DurationObservation duration = default, ErrorObservation.FinalOwner observation = default,
-        bool runContinuationsAsynchronously = false)
+        bool runContinuationsAsynchronously = false, bool nullAsEmpty = false)
     {
         var source = Pool.Rent();
         source._core.RunContinuationsAsynchronously = runContinuationsAsynchronously;
+        source._nullAsEmpty = nullAsEmpty;
 
         source._commandName = commandName;
         source._observeErrors = observeErrors;
@@ -1018,12 +1082,14 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
 
             _duration.Complete(_commandName);
 
+            // A non-null read (GETRANGE, LCS, INFO, ...) reads a nil reply as an empty string,
+            // as ResponseReader.String does.
             if (_hasDirectResult)
             {
-                return _directResult;
+                return _directResult ?? (_nullAsEmpty ? string.Empty : null);
             }
 
-            return ResponseReader.StringOrNull(in _response);
+            return _nullAsEmpty ? ResponseReader.String(in _response) : ResponseReader.StringOrNull(in _response);
         }
         catch (Exception error) { failure = error; throw; }
         finally
@@ -1078,6 +1144,7 @@ internal sealed class StringPendingResponseSource : PendingResponse, IValueTaskS
         }
 
         _observeErrors = false;
+        _nullAsEmpty = false;
         // DisposeResponse drops ownership before disposal can throw, so it runs last.
         DisposeResponse(ref _response, ref _hasResponse);
         // Keep the operation until the receive reference releases a canceled reply.
