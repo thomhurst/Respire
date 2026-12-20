@@ -1,4 +1,4 @@
-# Reviewed source-declared member signatures: 502 total; per-type counts include owner, derived and accessible nested declarations.
+# Reviewed source-declared member signatures: 508 total; per-type counts include owner, derived and accessible nested declarations.
 # Count: Respire.ClientSideCacheCoordinator | 78
 Respire.ClientSideCacheCoordinator | class CacheEntry(byte[]?, long, long, string?)
 Respire.ClientSideCacheCoordinator | class CacheStore()
@@ -297,7 +297,7 @@ Respire.Networking.PendingResponseSource | readonly struct PoolPolicy(PendingRes
 # Count: Respire.Networking.PendingResponseSource.PoolPolicy | 2
 Respire.Networking.PendingResponseSource.PoolPolicy | method Create() : PendingResponseSource
 Respire.Networking.PendingResponseSource.PoolPolicy | method TryReset(PendingResponseSource) : bool
-# Count: Respire.Networking.RespireConnection | 124
+# Count: Respire.Networking.RespireConnection | 126
 # Production shutdown operation: releases an inline completion before owner workers are joined.
 Respire.Networking.RespireConnection | method ReleaseCompletionRunner() : void
 Respire.Networking.RespireConnection | method RecordConnectionRecycle() : void
@@ -385,6 +385,8 @@ Respire.Networking.RespireConnection | method SetLeaseRented(bool) : void
 Respire.Networking.RespireConnection | method StopAcceptingCommands() : void
 Respire.Networking.RespireConnection | method ThrowIfRetired(bool) : void
 Respire.Networking.RespireConnection | method TryAcquireCredentialSequence(CancellationToken, out CredentialSequenceLease) : bool
+Respire.Networking.RespireConnection | method TryAdmitBytesUnderWriteGate`1(in TCommand, string, CancellationToken, RespireTelemetry.ErrorObservation, CommandDeadline) : BytesPendingResponseSource?
+Respire.Networking.RespireConnection | method TryAdmitStringUnderWriteGate`1(in TCommand, string, CancellationToken, RespireTelemetry.ErrorObservation, CommandDeadline) : StringPendingResponseSource?
 Respire.Networking.RespireConnection | method TryEnqueueMany`1(IReadOnlyList<TCommand>, ValueTask<RespValue>[], RespireTelemetry.ErrorObservation[], CancellationToken, CommandDeadline) : bool
 Respire.Networking.RespireConnection | method TryReroute(bool, CommandDeadline, out RespireConnection, out CommandDeadline, string?) : bool
 Respire.Networking.RespireConnection | method ValidateBulkResponseSize(long, long) : void

@@ -136,7 +136,7 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
     public RespirePending<string?> GetString(RespireKey key)
         => sink.Add<Cmd1, string?>(
             "GET", new Cmd1(Verbs.Get, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
@@ -155,7 +155,7 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
     public RespirePending<byte[]?> GetBytes(RespireKey key)
         => sink.Add<Cmd1, byte[]?>(
             "GET", new Cmd1(Verbs.Get, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.BytesOrNull(in v));
+            BatchReplyConverters.BytesOrNull);
 
     public RespirePending<bool> Set(
         RespireKey key, RespireValue value, RespireExpiry expiry = default, RespireSetWhen when = RespireSetWhen.Always)
@@ -191,7 +191,7 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
         return sink.Add<SetCommand, string?>(
             "SET",
             new SetCommand(sink.Client.Key(in key), value, expiry, when, returnOld: true),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
     }
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
@@ -210,7 +210,7 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
     public RespirePending<string?> GetAndDelete(RespireKey key)
         => sink.Add<Cmd1, string?>(
             "GETDEL", new Cmd1(Verbs.GetDel, sink.Client.Key(in key)),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
@@ -224,7 +224,7 @@ internal sealed partial class BatchStringCommands(IPendingSink sink) : IRespireB
         GetExCommand.ValidateExpiry(expiry);
         return sink.Add<GetExCommand, string?>(
             "GETEX", new GetExCommand(sink.Client.Key(in key), expiry),
-            static (c, v) => ResponseReader.StringOrNull(in v));
+            BatchReplyConverters.StringOrNull);
     }
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]

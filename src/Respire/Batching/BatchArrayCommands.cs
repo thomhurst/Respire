@@ -158,7 +158,7 @@ internal sealed partial class BatchArrayCommands(IPendingSink sink) : IRespireBa
         => Read(RespireCommands.Array.ARLEN, key, [], static (c, v) => ArrayResponseReader.Unsigned(in v));
 
     public RespirePending<string?> GetString(RespireKey key, ulong index)
-        => ReadIndex(RespireCommands.Array.ARGET, key, index, static (c, v) => ResponseReader.StringOrNull(in v));
+        => ReadIndex(RespireCommands.Array.ARGET, key, index, BatchReplyConverters.StringOrNull);
 
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
