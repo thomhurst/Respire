@@ -130,9 +130,9 @@ class CatalogTests(unittest.TestCase):
 
     def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_zero(self):
         catalog = json.loads(json.dumps(SAMPLE))
-        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset(), frozenset(), frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 0, frozenset(), frozenset(), frozenset(), frozenset()))
         catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
-        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset(), frozenset()))
         self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
 
     def test_allocation_tolerance_parameters_scope_the_tolerance(self):
@@ -141,7 +141,8 @@ class CatalogTests(unittest.TestCase):
                                       "allocation-tolerance-parameters": "Scenario=CoalescedSingle,Scenario=CoalescedBurst"})
         self.assertEqual([error for error in validate(catalog) if "allocation-tolerance" in error], [])
         self.assertEqual(limits(catalog, "parser"),
-                         (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"}), frozenset(), frozenset()))
+                         (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"}), frozenset(), frozenset(),
+                          frozenset()))
         self.assertNotIn("allocation_tolerance_parameters", matrix(catalog, ["parser"])["include"][0])
 
     def test_method_scopes_limit_the_threshold_and_the_tolerance(self):
@@ -149,7 +150,8 @@ class CatalogTests(unittest.TestCase):
         catalog["classes"][1].update({"regression-threshold": 20, "regression-threshold-methods": "Hit",
                                       "allocation-tolerance": 64, "allocation-tolerance-methods": "Hit,Miss"})
         self.assertEqual(validate(catalog), [])
-        self.assertEqual(limits(catalog, "cache"), (20.0, 64, frozenset(), frozenset({"Hit"}), frozenset({"Hit", "Miss"})))
+        self.assertEqual(limits(catalog, "cache"),
+                         (20.0, 64, frozenset(), frozenset({"Hit"}), frozenset({"Hit", "Miss"}), frozenset()))
         entry = matrix(catalog, ["cache"])["include"][0]
         self.assertNotIn("regression_threshold_methods", entry)
         self.assertNotIn("allocation_tolerance_methods", entry)
@@ -170,6 +172,25 @@ class CatalogTests(unittest.TestCase):
                     catalog = json.loads(json.dumps(SAMPLE))
                     catalog["classes"][1].update(options)
                     self.assertEqual([error for error in validate(catalog) if key in error], expected)
+
+    def test_fastest_launch_methods_must_name_expected_methods_of_a_medium_class(self):
+        shape = "parser: fastest-launch-methods must be comma-separated expected methods"
+        job = "parser: fastest-launch-methods needs the Medium job, the only one that measures two launches"
+        for options, expected in (({"fastest-launch-methods": "Parse"}, []),
+                                  ({"fastest-launch-methods": "Parse", "job": "Medium"}, []),
+                                  ({"fastest-launch-methods": "Parse,"}, [shape]),
+                                  ({"fastest-launch-methods": "Other"}, [shape]),
+                                  ({"fastest-launch-methods": ["Parse"]}, [shape]),
+                                  ({"fastest-launch-methods": "Parse", "job": "Short"}, [job])):
+            with self.subTest(options=options):
+                catalog = json.loads(json.dumps(SAMPLE))
+                catalog["classes"][0].update(options)
+                self.assertEqual([error for error in validate(catalog) if "fastest-launch-methods" in error], expected)
+
+        catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0]["fastest-launch-methods"] = "Parse"
+        self.assertEqual(limits(catalog, "parser")[5], frozenset({"Parse"}))
+        self.assertNotIn("fastest_launch_methods", matrix(catalog, ["parser"])["include"][0])
 
     def test_allocation_tolerance_parameters_must_be_assignments_beside_a_tolerance(self):
         shape = "parser: allocation-tolerance-parameters must be comma-separated Name=Value parameters"
@@ -320,6 +341,15 @@ def case(mean, lower, upper, allocated=0, method="Parse", parameters="Size=1"):
     return {"FullName": f"Bench.{method}({parameters})", "Method": method, "Parameters": parameters,
             "Statistics": {"Mean": mean, "ConfidenceInterval": {"Lower": lower, "Upper": upper}},
             "Memory": {"BytesAllocatedPerOperation": allocated}}
+
+
+def launched(value, *launch_means, iterations=15):
+    """Return `value` with Result workload measurements of `iterations` per launch at the given means."""
+    measurements = [{"LaunchIndex": launch, "IterationMode": "Workload", "IterationStage": stage,
+                     "Operations": 4, "Nanoseconds": 4 * mean}
+                    for launch, mean in enumerate(launch_means, 1) for stage in ("Actual", "Result")
+                    for _ in range(iterations)]
+    return dict(value, Measurements=measurements)
 
 
 def phases(a, candidate, b):
@@ -487,6 +517,46 @@ class DetectionTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 cases = [case(100, 98, 102, allocated, method="Get64", parameters="") for allocated in (a, candidate, b)]
                 self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *gate)], ["allocation"])
+
+    def test_one_slow_candidate_launch_does_not_raise_a_suspicion_for_a_fastest_launch_method(self):
+        launches = frozenset({"Parse"})
+        a, b = launched(case(500, 490, 510), 495, 505), launched(case(510, 500, 520), 505, 515)
+        one_slow = launched(case(860, 760, 960), 1220, 500)
+        self.assertEqual(self.kinds(a, one_slow, b), ["latency"])
+        self.assertEqual(detect(phases(a, one_slow, b), 5.0, 0, frozenset(), frozenset(), frozenset(), launches), [])
+
+        all_slow = launched(case(600, 590, 610), 595, 605)
+        findings = detect(phases(a, all_slow, b), 5.0, 0, frozenset(), frozenset(), frozenset(), launches)
+        self.assertEqual([finding["kind"] for finding in findings], ["latency"])
+        self.assertIn("fastest launch +17.82% against the slower baseline's fastest launch", findings[0]["detail"])
+
+    def test_fastest_launch_methods_leave_other_methods_on_the_interval_test(self):
+        a, b = launched(case(500, 490, 510), 495, 505), launched(case(510, 500, 520), 505, 515)
+        one_slow = launched(case(860, 760, 960), 1220, 500)
+        findings = detect(phases(a, one_slow, b), 5.0, 0, frozenset(), frozenset(), frozenset(), frozenset({"Other"}))
+        self.assertEqual([finding["kind"] for finding in findings], ["latency"])
+        self.assertNotIn("fastest launch", findings[0]["detail"])
+
+    def test_a_fastest_launch_method_without_launch_results_fails(self):
+        with self.assertRaisesRegex(ValueError, "no per-launch workload results"):
+            detect(phases(BASE, SLOWER, BASE), 5.0, 0, frozenset(), frozenset(), frozenset(), frozenset({"Parse"}))
+
+    def test_large_get_slow_processes_on_unchanged_code_are_not_suspected(self):
+        # Per-launch means in us from gate run 50464802284: one candidate process ran every iteration at about twice the time.
+        catalog = load_catalog()
+        cases = [launched(case(mean * 1000, lower * 1000, upper * 1000, method="GetLargeBytes", parameters="WatchdogEnabled=False"),
+                          *(launch * 1000 for launch in launch_means))
+                 for (mean, lower, upper), launch_means in (((500, 490, 510), (487, 512)), ((862, 770, 954), (1227, 497)),
+                                                            ((508, 498, 518), (518, 498)))]
+        self.assertEqual(self.kinds(*cases), ["latency"])
+        self.assertEqual(detect(phases(*cases), *limits(catalog, "idle-read-watchdog-values")), [])
+
+        # A change that slows every process by about 20% is still suspected.
+        regressed = list(cases)
+        regressed[1] = launched(case(600000, 590000, 610000, method="GetLargeBytes", parameters="WatchdogEnabled=False"),
+                                597000, 603000)
+        self.assertEqual([finding["kind"] for finding in detect(phases(*regressed), *limits(catalog, "idle-read-watchdog-values"))],
+                         ["latency"])
 
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
