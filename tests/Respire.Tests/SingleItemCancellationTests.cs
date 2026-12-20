@@ -214,8 +214,10 @@ public class SingleItemCancellationTests
 
         foreach (var name in new[] { "PublishAsync", "PublishShardedAsync" })
         {
-            var method = type.GetMethods().Single(method => method.Name == name);
-            await Assert.That(method.GetParameters()[0].ParameterType).IsEqualTo(typeof(RespireChannel));
+            // The string overload exists so publishing to text does not allocate the channel bytes first.
+            var methods = type.GetMethods().Where(method => method.Name == name).ToArray();
+            await Assert.That(methods.Select(method => method.GetParameters()[0].ParameterType))
+                .IsEquivalentTo([typeof(RespireChannel), typeof(string)]);
         }
     }
 

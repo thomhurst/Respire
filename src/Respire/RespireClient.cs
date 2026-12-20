@@ -1641,6 +1641,28 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         return IntegerAsync("SPUBLISH", new Cmd2(Verbs.SPublish, ResolveChannel(channel).AsValue(), message), cancellationToken);
     }
 
+    /// <summary>Publishes with PUBLISH to a literal channel named by UTF-16 text, using this view's explicit pub/sub prefix.</summary>
+    /// <remarks>The text is encoded straight into the command buffer; no channel byte array is allocated.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="channel"/> contains an unpaired surrogate.</exception>
+    public ValueTask<long> PublishAsync(string channel, RespireValue message, CancellationToken cancellationToken = default)
+        => IntegerAsync("PUBLISH", new Cmd2(Verbs.Publish, ChannelArgument(_pubSubPrefix, channel), message), cancellationToken);
+
+    /// <summary>Publishes with SPUBLISH to a channel named by UTF-16 text, using this view's explicit pub/sub prefix.</summary>
+    /// <remarks>The text is encoded straight into the command buffer; no channel byte array is allocated.</remarks>
+    /// <exception cref="ArgumentNullException"><paramref name="channel"/> is null.</exception>
+    /// <exception cref="ArgumentException"><paramref name="channel"/> contains an unpaired surrogate.</exception>
+    public ValueTask<long> PublishShardedAsync(string channel, RespireValue message, CancellationToken cancellationToken = default)
+        => IntegerAsync("SPUBLISH", new Cmd2(Verbs.SPublish, ChannelArgument(_pubSubPrefix, channel), message), cancellationToken);
+
+    // Matches ResolveChannel(new RespireChannel(channel)).AsValue() on the wire without allocating the channel bytes.
+    internal static RespireValue ChannelArgument(KeyPrefix? prefix, string channel)
+    {
+        Utf8RouteName.Validate(channel);
+
+        return prefix is null ? new RespireValue(channel) : RespireValue.Prefixed(prefix, channel, default);
+    }
+
     /// <summary>Subscribes using explicit channel metadata and per-subscription buffer settings.</summary>
     public ValueTask<RespireSubscription> SubscribeAsync(
         RespireChannel channel, RespireSubscriptionOptions options = default, CancellationToken cancellationToken = default)
