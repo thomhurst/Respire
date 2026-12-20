@@ -27,6 +27,19 @@ internal sealed partial class ClusterRouter
             return GetConnectionAsync(slot, cancellationToken, discovery, observation);
         }
 
+        if (discovery is null && excluded is null && preferredZone is null
+            && !cancellationToken.IsCancellationRequested && Volatile.Read(ref _disposed) == 0
+            && TryGetReadyReadConnection(slot.Value, readFrom) is { } ready)
+        {
+            if (!observation.IsEmpty && readFrom != RespireReadFrom.PrimaryPreferred)
+            {
+                // The replica selector names its candidate for error telemetry; keep that here.
+                observation.UseEndpoint(ready.Multiplexer?.ActiveConnectionEndpoint, cancellationToken);
+            }
+
+            return new(ready);
+        }
+
         // Role fallback narrows eligibility to replicas, but redirects and pool replacement
         // must still rank those replicas by the original client's configured zone.
         if (readFrom == RespireReadFrom.Replica && preferredZone is not null)
@@ -35,6 +48,86 @@ internal sealed partial class ClusterRouter
         }
 
         return GetReadConnectionWithPolicyAsync(slot.Value, readFrom, cancellationToken, discovery, excluded, observation);
+    }
+
+    /// <summary>
+    /// Returns a connected read connection for <paramref name="slot"/> without awaiting, or null
+    /// when the read needs the asynchronous selector.
+    /// </summary>
+    /// <remarks>
+    /// Throws only for cancellation or disposal, before any selection, so a throwing call takes no
+    /// round-robin ticket. Every other miss returns null and leaves the cursor where it was.
+    /// </remarks>
+    internal RespireConnection? TryAcquireReadyReadConnection(int? slot, RespireReadFrom readFrom, CancellationToken cancellationToken)
+    {
+        if (readFrom == RespireReadFrom.Primary || slot is null)
+        {
+            return TryAcquireReadyConnection(slot, cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        return TryGetReadyReadConnection(slot.Value, readFrom);
+    }
+
+    // Serves the warm Replica, ReplicaPreferred and PrimaryPreferred reads that the asynchronous
+    // selector would answer on its first candidate without awaiting: the slot's replica routes are
+    // known and the round-robin candidate (or, for PrimaryPreferred, the owner) is connected and
+    // not retired. Latency bands, availability-zone ranking and Nearest keep their selectors, and
+    // any miss falls back to the full selector, which then connects, fails over or refreshes.
+    private RespireConnection? TryGetReadyReadConnection(int slot, RespireReadFrom readFrom)
+    {
+        if (readFrom == RespireReadFrom.PrimaryPreferred)
+        {
+            return TryGetReadyConnection(slot);
+        }
+
+        if (readFrom is not (RespireReadFrom.Replica or RespireReadFrom.ReplicaPreferred)
+            || _options.ReplicaLatencyTolerance is not null
+            || GetKnownReplicas(slot) is not { } routes)
+        {
+            return null;
+        }
+
+        var nodes = routes.Nodes;
+
+        if (nodes.Length == 0)
+        {
+            // Also the unknown-coverage marker: discovery belongs to the selector.
+            return null;
+        }
+
+        var index = routes.NextStart(out var ticket);
+        var node = nodes[index];
+        RespireConnection? connection = null;
+
+        if (node is { IsConnected: true, IsRetired: false })
+        {
+            try
+            {
+                connection = node.GetConnection(slot);
+            }
+            catch (Exception error) when (error is RespireConnectionException or RespireConnectionRetiredException)
+            {
+                // The node changed after the check above. The selector owns its failover.
+            }
+        }
+
+        if (connection is null)
+        {
+            // Return the ticket so the selector starts at this same candidate, then visits the
+            // rest in its usual order, exactly as if the ready path had not run.
+            routes.ReturnStart(ticket);
+            return null;
+        }
+        // Healthy reads do not redirect; background revalidation discovers promotions.
+        // RefreshReplicaRoutesAsync catches and logs every refresh failure.
+        if (routes.IsDueForRevalidation)
+        {
+            _ = JoinReplicaRefresh(routes, slot);
+        }
+
+        return connection;
     }
 
     /// <summary>Selects a replacement after retirement, keeping the primary path's retry loop.</summary>
@@ -541,7 +634,10 @@ internal sealed partial class ClusterRouter
                 // Do not put CLUSTER SLOTS ahead of its reads in the data connection's FIFO.
                 var endpoint = node.ActiveConnectionEndpoint;
                 await using var connection = await RespireConnection.ConnectAsync(endpoint.Host, endpoint.Port,
-                    CreateConnectionOptions() with { CredentialRole = node.Options.CredentialRole }, _logger,
+                    CreateConnectionOptions() with
+                    {
+                        CredentialRole = node.Options.CredentialRole
+                    }, _logger,
                     cancellationToken).ConfigureAwait(false);
                 var load = await TryLoadSlotsAsync(node, cancellationToken,
                     expectedTopologyVersion: expectedTopologyVersion, snapshotBatch: refreshRound.SnapshotBatch,

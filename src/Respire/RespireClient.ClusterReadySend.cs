@@ -36,14 +36,16 @@ public sealed partial class RespireClient
             return SendOnReadyClusterSlowAsync<TCommand, TResult, TSend>(operation, cluster, command, cancellationToken, sender, observation);
         }
 
+        // Primary unless CanUseReadyClusterRead admitted a replica-capable read policy.
+        var readFrom = GetReadFromForCommand(in command);
         RespireConnection? connection;
         // Acquisition throws only for cancellation or disposal, and both persist. The async
         // path acquires again, then observes and publishes that failure exactly as before.
-        // Both checks run before TryGetReadyConnection, so a throwing call selected no
-        // connection and advanced no round-robin; repeating it has no side effects.
+        // Both checks run before any selection, so a throwing call selected no connection
+        // and advanced no round-robin; repeating it has no side effects.
         try
         {
-            connection = cluster.TryAcquireReadyConnection(slot, cancellationToken);
+            connection = cluster.TryAcquireReadyReadConnection(slot, readFrom, cancellationToken);
         }
         catch (Exception) { connection = null; }
 
@@ -52,6 +54,9 @@ public sealed partial class RespireClient
             return SendOnReadyClusterSlowAsync<TCommand, TResult, TSend>(operation, cluster, command, cancellationToken, sender, observation);
         }
 
+        // SendClusterAsync starts the queue-mode deadline before its first attempt. Start it here
+        // too, so a redirect or fallback replay spends what is left of the same CommandTimeout.
+        var deadline = CreateReadyClusterRecoveryDeadline();
         ValueTask<TResult> response;
 
         try
@@ -67,8 +72,13 @@ public sealed partial class RespireClient
         // MOVED, ASK, READONLY and retirement arrive with the reply, so this method cannot hand the
         // sender's ValueTask straight back. A pooled source observes it without an async state machine box.
         return ClusterReadyResponse<TCommand, TResult, TSend>.Create(
-            this, operation, cluster, in command, cancellationToken, sender, observation, slot, connection, response);
+            this, operation, cluster, in command, cancellationToken, sender, observation, slot, connection, response, readFrom,
+            deadline);
     }
+
+    // Matches SendClusterAsync: only queue-mode sends bound their redirect and retry attempts.
+    private CommandDeadline CreateReadyClusterRecoveryDeadline()
+        => _backlogPolicy == RespireBacklogPolicy.Queue ? CreateCircuitDeadline() : default;
 
     /// <summary>How a ready cluster send handles a failed reply.</summary>
     internal enum ClusterReplyFailure
@@ -82,25 +92,30 @@ public sealed partial class RespireClient
     // The async slow path and ClusterReadyResponse share this decision and the resume below, so
     // their filter order cannot drift.
     private static ClusterReplyFailure ClassifyReadyClusterFailure(ClusterRouter cluster, Exception error, int? slot,
-        CancellationToken cancellationToken) => error switch
+        RespireReadFrom readFrom, RespireConnection connection, CancellationToken cancellationToken) => error switch
         {
             // A caller converter can throw a Redis-shaped exception after success.
             // It must never be mistaken for a rejected command and replayed.
             ClusterConverterException => ClusterReplyFailure.Unwrap,
             RespireConnectionRetiredException when cluster.CanRetryRetirement(0, cancellationToken) => ClusterReplyFailure.ResumeRetired,
             RespireServerException rejection when ClusterRouter.CanRecover(rejection, slot) => ClusterReplyFailure.ResumeRejected,
+            // SendClusterAsync switches a loading or master-down read to the other role, as its
+            // first attempt would have.
+            RespireServerException rejection when readFrom != RespireReadFrom.Primary
+                && ReadFallbackPolicy.CanFallBackToOtherRole(rejection, readFrom, slot, ReadFallbackPolicy.IsReplicaConnection(connection))
+                => ClusterReplyFailure.ResumeRejected,
             _ => ClusterReplyFailure.Publish,
         };
 
     private ValueTask<RespValue> ResumeReadyClusterSendAsync<TCommand>(ClusterReplyFailure failure, Exception error,
-        string operation, TCommand command, RespireConnection connection, CancellationToken cancellationToken,
-        RespireTelemetry.ErrorObservation observation)
+        string operation, TCommand command, RespireConnection connection, RespireReadFrom readFrom,
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
         where TCommand : struct, IRespCommand
         => failure == ClusterReplyFailure.ResumeRetired
             ? ResumeRetiredClusterSendAsync(operation, command, connection, (RespireConnectionRetiredException)error,
-                RespireReadFrom.Primary, cancellationToken, observation: observation)
+                readFrom, cancellationToken, observation: observation, deadline: deadline)
             : ResumeRejectedClusterSendAsync(operation, command, connection, (RespireServerException)error,
-                RespireReadFrom.Primary, cancellationToken, observation: observation);
+                readFrom, cancellationToken, observation: observation, deadline: deadline);
 
     // Cold routing and acquisition failures. Ready sends use ClusterReadyResponse; both share
     // ClassifyReadyClusterFailure and ResumeReadyClusterSendAsync.
@@ -117,7 +132,9 @@ public sealed partial class RespireClient
         try
         {
             var slot = command.TryGetClusterSlot(out var commandSlot) ? commandSlot : (int?)null;
-            var connection = cluster.ShouldBacklog(_backlogPolicy, slot) ? null : cluster.TryAcquireReadyConnection(slot, cancellationToken);
+            var readFrom = GetReadFromForCommand(in command);
+            var connection = cluster.ShouldBacklog(_backlogPolicy, slot, readFrom)
+                ? null : cluster.TryAcquireReadyReadConnection(slot, readFrom, cancellationToken);
             RespValue response;
 
             if (connection is null)
@@ -129,13 +146,14 @@ public sealed partial class RespireClient
             else
             {
                 var failure = ClusterReplyFailure.Publish;
+                var deadline = CreateReadyClusterRecoveryDeadline();
 
                 try
                 {
                     return await sender.Send(connection, operation, in command, cancellationToken, observation,
                         RespireTelemetry.CaptureCommandDurationStart(operation)).ConfigureAwait(false);
                 }
-                catch (Exception error) when ((failure = ClassifyReadyClusterFailure(cluster, error, slot, cancellationToken))
+                catch (Exception error) when ((failure = ClassifyReadyClusterFailure(cluster, error, slot, readFrom, connection, cancellationToken))
                     != ClusterReplyFailure.Publish)
                 {
                     if (failure == ClusterReplyFailure.Unwrap)
@@ -144,8 +162,8 @@ public sealed partial class RespireClient
                         throw;
                     }
 
-                    response = await ResumeReadyClusterSendAsync(failure, error, operation, command, connection,
-                        cancellationToken, observation).ConfigureAwait(false);
+                    response = await ResumeReadyClusterSendAsync(failure, error, operation, command, connection, readFrom,
+                        cancellationToken, observation, deadline).ConfigureAwait(false);
                 }
             }
 
@@ -192,6 +210,8 @@ public sealed partial class RespireClient
         private CancellationToken _cancellationToken;
         private RespireTelemetry.ErrorObservation _observation;
         private int? _slot;
+        private RespireReadFrom _readFrom;
+        private CommandDeadline _deadline;
         private RespireConnection? _connection;
         private ExecutionContext? _context;
         private ValueTask<TResult> _response;
@@ -202,7 +222,8 @@ public sealed partial class RespireClient
 
         internal static ValueTask<TResult> Create(RespireClient client, string operation, ClusterRouter cluster,
             in TCommand command, CancellationToken cancellationToken, TSend sender,
-            RespireTelemetry.ErrorObservation observation, int? slot, RespireConnection connection, ValueTask<TResult> response)
+            RespireTelemetry.ErrorObservation observation, int? slot, RespireConnection connection, ValueTask<TResult> response,
+            RespireReadFrom readFrom = RespireReadFrom.Primary, CommandDeadline deadline = default)
         {
             var source = Pool.Rent();
             source._client = client;
@@ -213,6 +234,8 @@ public sealed partial class RespireClient
             source._cancellationToken = cancellationToken;
             source._observation = observation;
             source._slot = slot;
+            source._readFrom = readFrom;
+            source._deadline = deadline;
             source._connection = connection;
             // Recovery starts from a reply continuation. Run it in the caller's flow, as an awaiting
             // async method would. Capture returns the current context without allocating.
@@ -288,7 +311,7 @@ public sealed partial class RespireClient
                     }
                     catch (Exception error)
                     {
-                        switch (ClassifyReadyClusterFailure(_cluster!, error, _slot, _cancellationToken))
+                        switch (ClassifyReadyClusterFailure(_cluster!, error, _slot, _readFrom, _connection!, _cancellationToken))
                         {
                             case ClusterReplyFailure.Publish:
                                 failure = error;
@@ -298,7 +321,7 @@ public sealed partial class RespireClient
                                 break;
                             case var resume:
                                 recovery = _client!.ResumeReadyClusterSendAsync(resume, error, _operation!, _command,
-                                    _connection!, _cancellationToken, _observation);
+                                    _connection!, _readFrom, _cancellationToken, _observation, _deadline);
                                 recover = true;
                                 break;
                         }
@@ -356,6 +379,8 @@ public sealed partial class RespireClient
             _cancellationToken = default;
             _observation = default;
             _slot = null;
+            _readFrom = default;
+            _deadline = default;
             _connection = null;
             _context = null;
             // Failures can originate in a caller's cancellation callback, so dispatch them as
