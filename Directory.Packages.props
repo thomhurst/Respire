@@ -23,7 +23,7 @@
     <PackageVersion Include="BenchmarkDotNet" Version="0.16.0-preview.2" />
     <PackageVersion Include="Microsoft.Diagnostics.NETCore.Client" Version="0.2.750501" />
     <PackageVersion Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="4.0.2" />
-    <PackageVersion Include="FluentAssertions" Version="8.12.0" />
+    <PackageVersion Include="FluentAssertions" Version="8.12.1" />
     <PackageVersion Include="K4os.Compression.LZ4" Version="1.3.10" />
     <PackageVersion Include="MessagePack" Version="4.1.1" />
     <PackageVersion Include="MemoryPack" Version="1.22.0" />
