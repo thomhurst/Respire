@@ -10,6 +10,46 @@ namespace Respire.Tests.Serialization;
 
 public class PrimitiveCodecTests
 {
+    private static readonly string[] CanonicalDecodeInputs =
+    [
+        "0", "-0", "1", "42", "-7", "2147483647", "-2147483648", "2147483648", "9223372036854775807",
+        "-9223372036854775808", "9223372036854775808", "1.5", "-1.5", "1e3", "1E-3", "1e400", "01", "+1",
+        " 42", "42 ", "null", "true", "false", "True", "abc", "", "-", "1.", ".5",
+    ];
+
+    [Test]
+    public async Task CanonicalDecodeMatchesFullDeserialization()
+    {
+        foreach (var input in CanonicalDecodeInputs)
+        {
+            await AssertCanonicalDecodeMatches<bool>(input);
+            await AssertCanonicalDecodeMatches<int>(input);
+            await AssertCanonicalDecodeMatches<long>(input);
+            await AssertCanonicalDecodeMatches<double>(input);
+            await AssertCanonicalDecodeMatches<long?>(input);
+        }
+
+        await Assert.That(PrimitiveCodec.SupportsCanonicalDecode<short>()).IsFalse();
+        await Assert.That(PrimitiveCodec.TryDecodeCanonical<short>("1"u8, out _)).IsFalse();
+        await Assert.That(PrimitiveCodec.TryDecodeCanonical<long>("42"u8, out var value)).IsTrue();
+        await Assert.That(value).IsEqualTo(42L);
+    }
+
+    // Every input the canonical decoder accepts must give the full path's result.
+    private static async Task AssertCanonicalDecodeMatches<T>(string input)
+    {
+        await Assert.That(PrimitiveCodec.SupportsCanonicalDecode<T>()).IsTrue();
+        var payload = Encoding.ASCII.GetBytes(input);
+
+        if (!PrimitiveCodec.TryDecodeCanonical<T>(payload, out var decoded))
+        {
+            return;
+        }
+
+        await Assert.That(PrimitiveCodec.TryDeserialize<T>(payload, out var expected)).IsTrue();
+        await Assert.That(decoded).IsEqualTo(expected);
+    }
+
     [Test]
     public async Task DoubleRepliesReadAsDecimalKeepTheirDecimalText()
     {

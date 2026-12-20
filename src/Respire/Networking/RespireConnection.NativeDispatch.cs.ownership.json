@@ -11,7 +11,7 @@
     {
       "Name": "native-string-admission",
       "Role": "helper",
-      "Member": "Respire.Networking.RespireConnection.SendNativeStringAsync`1(in TCommand,CancellationToken,string):ValueTask<string?>",
+      "Member": "Respire.Networking.RespireConnection.SendNativeStringAsync`1(in TCommand,CancellationToken,string,bool):ValueTask<string?>",
       "Owner": "Respire.Networking.StringPendingResponseSource.IValueTaskSource<string?>.GetResult(short):string?",
       "Contract": "Immediate admission returns the original string source and its native cancellation, status and continuation behavior. Uninstrumented admission failures reclaim both unpublished references and rethrow synchronously. Captured instrumented admission failures complete the source exceptionally and release its unpublished receive reference, preserving asynchronous caller inspection. The source owns final inspection through response cleanup and caller release, independently of metric selection at admission."
     },

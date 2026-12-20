@@ -185,6 +185,68 @@ internal static class PrimitiveCodec
         }
     }
 
+    /// <summary>
+    /// True when <typeparamref name="T"/> is a <see cref="bool"/>, <see cref="int"/>,
+    /// <see cref="long"/> or <see cref="double"/> (or a nullable of one), the types
+    /// <see cref="TryDecodeCanonical{T}"/> reads.
+    /// </summary>
+    internal static bool SupportsCanonicalDecode<T>() => TypeCache<T>.SupportsCanonicalDecode;
+
+    /// <summary>
+    /// Reads the plain wire form of a supported primitive without throwing: <c>true</c>,
+    /// <c>false</c>, <c>1</c> or <c>0</c> for a <see cref="bool"/>, a canonical in-range integer
+    /// for an <see cref="int"/> or <see cref="long"/>, and a canonical finite number for a
+    /// <see cref="double"/>. Each accepted input gives the result
+    /// <see cref="TryDeserialize{T}(ReadOnlySpan{byte}, out T)"/> gives. Returns false for
+    /// anything else, including JSON whitespace, <c>null</c> and malformed text; the caller then
+    /// takes the full path, which owns those results and the <see cref="FormatException"/>.
+    /// </summary>
+    internal static bool TryDecodeCanonical<T>(ReadOnlySpan<byte> payload, out T? result)
+    {
+        switch (TypeCache<T>.Kind)
+        {
+            case PrimitiveKind.Boolean:
+                if (TryParseBooleanToken(payload, out var flag))
+                {
+                    result = Return<T, bool>(flag);
+                    return true;
+                }
+
+                break;
+            case PrimitiveKind.Int32:
+                if (TryParseCanonicalInteger(payload, out var negative32, out var magnitude32)
+                    && TryNarrowInteger<int>(negative32, magnitude32, out var int32))
+                {
+                    result = Return<T, int>(int32);
+                    return true;
+                }
+
+                break;
+            case PrimitiveKind.Int64:
+                if (TryParseCanonicalInteger(payload, out var negative64, out var magnitude64)
+                    && TryNarrowInteger<long>(negative64, magnitude64, out var int64))
+                {
+                    result = Return<T, long>(int64);
+                    return true;
+                }
+
+                break;
+            case PrimitiveKind.Double:
+                if (IsCanonicalNumber(payload)
+                    && double.TryParse(payload, NumberStyles.Float, CultureInfo.InvariantCulture, out var number)
+                    && double.IsFinite(number))
+                {
+                    result = Return<T, double>(number);
+                    return true;
+                }
+
+                break;
+        }
+
+        result = default;
+        return false;
+    }
+
     internal static bool TryDeserialize<T>(in RespValue value, out T? result)
     {
         switch (value.Type)
@@ -750,6 +812,8 @@ internal static class PrimitiveCodec
 
         internal static readonly bool IsNullable = UnderlyingType is not null;
         internal static readonly PrimitiveKind Kind = GetKind(UnderlyingType ?? Type);
+        internal static readonly bool SupportsCanonicalDecode = Kind is PrimitiveKind.Boolean
+            or PrimitiveKind.Int32 or PrimitiveKind.Int64 or PrimitiveKind.Double;
     }
 
     private static PrimitiveKind GetKind(Type type)

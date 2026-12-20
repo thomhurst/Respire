@@ -55,13 +55,13 @@ public sealed partial class RespireClient
             : ConvertResponseUnhookedAsync(operation, command, ct, state, converter, transferOwnership, observation);
 
     internal ValueTask<string?> StringOrNullAsync<TCommand>(string operation, in TCommand command,
-        CancellationToken ct, RespireTelemetry.ErrorObservation observation = default)
+        CancellationToken ct, RespireTelemetry.ErrorObservation observation = default, bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
         => _core.Options.CommandHook is { } hook
             ? CommandHookScope.RunAsync(hook, operation, ct,
-                (Client: this, Operation: operation, Command: command, Token: ct, Observation: observation),
-                static s => s.Client.StringOrNullUnhookedAsync(s.Operation, s.Command, s.Token, s.Observation))
-            : StringOrNullUnhookedAsync(operation, command, ct, observation);
+                (Client: this, Operation: operation, Command: command, Token: ct, Observation: observation, NullAsEmpty: nullAsEmpty),
+                static s => s.Client.StringOrNullUnhookedAsync(s.Operation, s.Command, s.Token, s.Observation, s.NullAsEmpty))
+            : StringOrNullUnhookedAsync(operation, command, ct, observation, nullAsEmpty);
 
     internal ValueTask<byte[]?> BytesOrNullAsync<TCommand>(string operation, in TCommand command,
         CancellationToken ct, RespireTelemetry.ErrorObservation observation = default)

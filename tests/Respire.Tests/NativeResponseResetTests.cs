@@ -56,7 +56,7 @@ public class NativeResponseResetTests
             }
 
             foreach (var name in new[] { "_response", "_hasResponse", "_state", "_converter", "_transferOwnership",
-                         "_directResult", "_hasDirectResult", "_observation", "_observeErrors", "_duration" })
+                         "_directResult", "_hasDirectResult", "_nullAsEmpty", "_observation", "_observeErrors", "_duration" })
             {
                 var field = source.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic);
 

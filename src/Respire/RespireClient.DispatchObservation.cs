@@ -45,18 +45,19 @@ public sealed partial class RespireClient
                 state.Command, state.Token, state.State, state.Converter, state.Transfer, observation));
     }
 
-    internal ValueTask<string?> StringOrNullUnhookedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct, RespireTelemetry.ErrorObservation observation = default)
+    internal ValueTask<string?> StringOrNullUnhookedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct,
+        RespireTelemetry.ErrorObservation observation = default, bool nullAsEmpty = false)
         where TCommand : struct, IRespCommand
     {
         if (!observation.IsEmpty)
         {
-            return StringOrNullCoreAsync(operation, command, ct, observation);
+            return StringOrNullCoreAsync(operation, command, ct, observation, nullAsEmpty);
         }
 
         if (TryGetCachedQuery(operation, in command, out var cache, out var query)
             && cache.TryGetStringHit(in query, out var hit))
         {
-            return new ValueTask<string?>(hit);
+            return new ValueTask<string?>(hit ?? (nullAsEmpty ? string.Empty : null));
         }
 
         return StringOrNullProbedAsync(operation, in command, ct);
@@ -68,11 +69,12 @@ public sealed partial class RespireClient
     {
         if (TryGetNativeDispatchConnection(operation, in command, out var connection))
         {
-            return connection.SendNativeStringAsync(in command, ct, operation);
+            return connection.SendNativeStringAsync(in command, ct, operation, nullAsEmpty);
         }
 
-        return DispatchResponseSource<string?>.Run((Client: this, Operation: operation, Command: command, Token: ct),
-            static (state, observation) => state.Client.StringOrNullCoreAsync(state.Operation, state.Command, state.Token, observation));
+        return DispatchResponseSource<string?>.Run((Client: this, Operation: operation, Command: command, Token: ct, NullAsEmpty: nullAsEmpty),
+            static (state, observation) => state.Client.StringOrNullCoreAsync(state.Operation, state.Command, state.Token, observation,
+                state.NullAsEmpty));
     }
 
     private ValueTask<byte[]?> BytesOrNullUnhookedAsync<TCommand>(string operation, in TCommand command, CancellationToken ct, RespireTelemetry.ErrorObservation observation = default)
