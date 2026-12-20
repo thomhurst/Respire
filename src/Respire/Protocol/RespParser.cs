@@ -584,6 +584,7 @@ internal static class RespParser
         // The pool rounds up; a span of exactly count slots lets the loop drop bounds checks.
         var elementSpan = elements.AsSpan(0, count);
         var childContext = context.ForChildren();
+        var childFlags = RespValue.ValueFlags.None;
 
         for (var i = 0; i < elementSpan.Length; i++)
         {
@@ -616,9 +617,11 @@ internal static class RespParser
                 value = default;
                 return status;
             }
+
+            childFlags |= elementSpan[i].Flags;
         }
 
-        value = RespValue.PooledAggregate(type, elements, count);
+        value = RespValue.PooledAggregate(type, elements, count, childFlags);
         cursor = pos;
         return RespParseStatus.Done;
     }

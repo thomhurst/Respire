@@ -140,6 +140,95 @@ public class RespValueOwnershipTests
         await Assert.That(owned.AsArray()[1].AsString()).IsEqualTo(payload);
     }
 
+    [Test]
+    [Arguments("*7\r\n:1\r\n#t\r\n,1.5\r\n_\r\n$-1\r\n+OK\r\n+QUEUED\r\n")]
+    [Arguments("%2\r\n+OK\r\n:1\r\n+PONG\r\n#f\r\n")]
+    [Arguments("~3\r\n$0\r\n\r\n*0\r\n*-1\r\n")]
+    public async Task ScalarOnlyAggregatesNeitherDisposeNorClearTheirChildren(string reply)
+    {
+        var value = Parse(reply);
+
+        await Assert.That(Flags(value)).IsEqualTo(ScalarOnlyAggregateFlags);
+        value.Dispose();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task ScalarOnlyAggregatesReturnTheirSlotsWithoutClearingThem()
+    {
+        var value = Parse("*2\r\n:7\r\n+OK\r\n");
+        var elements = (RespValue[])ElementsField.GetValue(value)!;
+
+        value.Dispose();
+
+        // No other test rents from the shared pool meanwhile. The slots hold no collectable reference, so the array returns to the pool as it was.
+        await Assert.That(elements[0].AsInteger()).IsEqualTo(7);
+        await Assert.That(elements[1].AsString()).IsEqualTo("OK");
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task AggregatesWithPooledChildrenStillClearTheirSlots()
+    {
+        var value = Parse("*2\r\n:7\r\n*1\r\n:8\r\n");
+        var elements = (RespValue[])ElementsField.GetValue(value)!;
+        var inner = value.AsArray()[1];
+
+        await Assert.That(Flags(value)).IsEqualTo(RespValue.ValueFlags.PooledElements);
+        await Assert.That(Flags(inner)).IsEqualTo(ScalarOnlyAggregateFlags);
+
+        value.Dispose();
+
+        await Assert.That(elements[1].Type).IsEqualTo(default(RespireDataType));
+    }
+
+    [Test]
+    public async Task AggregatesBuiltWithoutChildFlagsStillDisposeAndClearTheirChildren()
+    {
+        // Callers that cannot report child flags, such as hand-built test replies, keep the conservative path.
+        var elements = new RespValue[] { RespValue.Integer(7) };
+        var value = RespValue.PooledAggregate(RespireDataType.Array, elements, 1);
+
+        await Assert.That(Flags(value)).IsEqualTo(RespValue.ValueFlags.PooledElements);
+    }
+
+    [Test]
+    public async Task SharedFrameChildrenAreClearedEvenWhenTheyNeedNoDisposal()
+    {
+        // The interned +OK owns nothing, but +HELLO borrows the root's pooled frame.
+        var value = Parse("*2\r\n+OK\r\n+HELLO\r\n");
+
+        await Assert.That(Flags(value)).IsEqualTo(RespValue.ValueFlags.PooledPayload | RespValue.ValueFlags.PooledElements
+            | RespValue.ValueFlags.NoChildDispose);
+        await Assert.That(value.AsArray()[1].AsString()).IsEqualTo("HELLO");
+        value.Dispose();
+    }
+
+    [Test]
+    [Arguments("*3\r\n:1\r\n:2\r\n", ":3\r\n", true)]
+    [Arguments("*3\r\n:1\r\n:2\r\n", "$3\r\nfoo\r\n", false)]
+    [Arguments("*3\r\n$3\r\nfoo\r\n:2\r\n", ":3\r\n", false)]
+    public async Task FragmentedAggregatesSkipChildDisposalOnlyWhenEveryChildOwnsNothing(
+        string head, string tail, bool scalarOnly)
+    {
+        using var state = new RespParseState(int.MaxValue);
+        var headBytes = Encoding.ASCII.GetBytes(head);
+        var tailBytes = Encoding.ASCII.GetBytes(tail);
+        var position = 0;
+
+        await Assert.That(state.TryParse(headBytes, ref position, out _, out _)).IsEqualTo(RespParseStatus.NeedMoreData);
+
+        position = 0;
+        await Assert.That(state.TryParse(tailBytes, ref position, out var value, out _)).IsEqualTo(RespParseStatus.Done);
+        await Assert.That(Flags(value))
+            .IsEqualTo(scalarOnly ? ScalarOnlyAggregateFlags : RespValue.ValueFlags.PooledElements);
+        await Assert.That(value.AsArray().Length).IsEqualTo(3);
+        value.Dispose();
+    }
+
+    private const RespValue.ValueFlags ScalarOnlyAggregateFlags = RespValue.ValueFlags.PooledElements
+        | RespValue.ValueFlags.NoChildDispose | RespValue.ValueFlags.NoChildReferences;
+
     private static RespValue Parse(string reply) => Parse(Encoding.ASCII.GetBytes(reply));
 
     private static RespValue Parse(byte[] input)

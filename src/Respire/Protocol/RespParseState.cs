@@ -443,6 +443,7 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
         for (var i = 0; i < completed.Length; i++)
         {
             elements[i] = completed[i].CopyDeferredPayloadsIndividually(buffer);
+            frame.ChildFlags |= elements[i].Flags;
             frame.Index++;
             completed[i] = default;
         }
@@ -462,6 +463,7 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
             }
 
             frame.Elements[frame.Index++] = current;
+            frame.ChildFlags |= current.Flags;
 
             if (frame.Index < frame.Count)
             {
@@ -469,7 +471,7 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
                 return false;
             }
 
-            current = RespValue.PooledAggregate(frame.Type, frame.Elements, frame.Count);
+            current = RespValue.PooledAggregate(frame.Type, frame.Elements, frame.Count, frame.ChildFlags);
             var discard = frame.Discard;
             frame = default;
             _depth--;
@@ -517,5 +519,8 @@ internal sealed class RespParseState(int directFillThreshold, bool stopAfterAttr
         public int Count = count;
         public int Index;
         public bool Discard = discard;
+
+        // The union of the completed children's flags, so a scalar-only aggregate skips child disposal.
+        public RespValue.ValueFlags ChildFlags;
     }
 }
