@@ -418,6 +418,18 @@
       ]
     },
     {
+      "name": "dispatch-response-source",
+      "fixture": "benchmarks/Respire.Benchmarks/DispatchResponseSourceBenchmarks.cs",
+      "filter": "*DispatchResponseSourceBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "CompletedDispatch,CompletedDispatchWithOpenChecks",
+      "zero-allocation-methods": "CompletedDispatch,CompletedDispatchWithOpenChecks",
+      "paths": [
+        "src/Respire/Internal/DispatchResponseSource.cs",
+        "src/Respire/Internal/RespireTelemetry.Errors.cs"
+      ]
+    },
+    {
       "name": "fair-locks",
       "fixture": "benchmarks/Respire.Benchmarks/FairLockBenchmarks.cs",
       "filter": "*FairLockBenchmarks*",

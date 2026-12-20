@@ -482,11 +482,11 @@ class DetectionTests(unittest.TestCase):
 
     def test_single_reply_socket_tolerance_still_flags_one_new_object_per_operation(self):
         # The tolerance stays below the smallest 64-bit object (24 B), so one new allocation per call is still caught.
-        _, tolerance, scoped = limits(load_catalog(), "single-reply-socket")
+        gate = limits(load_catalog(), "single-reply-socket")
         for a, candidate, b in ((0, 24, 0), (280, 304, 280)):
             with self.subTest(candidate=candidate):
                 cases = [case(100, 98, 102, allocated, method="Get64", parameters="") for allocated in (a, candidate, b)]
-                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped)], ["allocation"])
+                self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *gate)], ["allocation"])
 
     def test_allocation_finding_reports_the_limit(self):
         findings = detect(phases(case(100, 98, 102, 346720), case(100, 98, 102, 346962), case(100, 98, 102, 346706)), 5.0, 128)
