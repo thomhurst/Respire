@@ -132,6 +132,21 @@ class BenchmarkRetentionTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
 
+    def test_launches_beyond_a_raised_budget_or_at_one_object_per_operation_fail_the_case(self):
+        # Baseline-b raises the budget to 30968 bytes. Both candidate launches above it still
+        # fail, and a launch at 24 B/op fails even when its total bytes fit the raised budget.
+        baselines = {'baseline-a': ((13856, 32768), (4496, 32768)),
+                     'baseline-b': ((7096, 32768), (30968, 32768))}
+        for allocation, launches in (((1, 32768), ((35000, 32768), (32000, 32768))),
+                                     ((1, 32768), ((24 * 1024, 1024), (24 * 1024, 1024))),
+                                     ((24, 1024), ((20000, 32768), (18000, 32768)))):
+            with self.subTest(allocation=allocation, launches=launches):
+                result, summary = self.run_summary(allocation=allocation, launches=launches,
+                                                   baseline_launches=baselines)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
+                self.assertIn('budget 30968', summary)
+
     def test_incomplete_baseline_samples_do_not_raise_the_budget(self):
         baselines = {'baseline-a': ((30968, 32768),),
                      'baseline-b': ((30968, 32768), (30968, 0))}
