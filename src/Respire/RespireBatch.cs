@@ -603,7 +603,9 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                             deadline: originalDeadline).ConfigureAwait(false);
                     }
 
-                    return await RunStandaloneBatchAsync(connection, cancellationToken, originalDeadline).ConfigureAwait(false);
+                    // Backlog recovery may already have recorded attempts on the first pending.
+                    return await RunStandaloneBatchAsync(connection, cancellationToken, originalDeadline,
+                        observeAdmission: true).ConfigureAwait(false);
                 }, _ops[0].Observation).ConfigureAwait(false);
         }
         finally { foreach (var op in _ops) { op.ReleaseSnapshot(); } }
@@ -891,7 +893,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
     [RuntimeAsyncMethodGeneration(false)]
 #endif
     private async ValueTask<RespireConnection> RunStandaloneBatchAsync(RespireConnection connection, CancellationToken cancellationToken,
-        CommandDeadline deadline = default)
+        CommandDeadline deadline = default, bool observeAdmission = false)
     {
         // Both admission paths include write-gate contention in the original timeout budget.
         if (!deadline.IsSet)
@@ -905,15 +907,29 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         try
         {
-            for (var i = 0; i < _ops.Count; i++)
-            {
-                observations[i] = _ops[i].Observation;
-            }
-
             var circuits = _client.Core.Circuits;
             // Circuit-enabled queues acquire and observe each permit independently.
-            if (circuits is not null || _client.HasOptOutBypass || !connection.TryEnqueueMany(_ops, sends, observations, cancellationToken, deadline))
+            var tryBulk = circuits is null && !_client.HasOptOutBypass;
+
+            if (tryBulk && !observeAdmission)
             {
+                // Every member goes to this connection with no prior attempts, so bulk admission
+                // skips the pending observation gate: each op records its endpoint directly, and
+                // the transport sees an empty observation with zero attempts.
+                observations.AsSpan(0, _ops.Count).Clear();
+            }
+            else
+            {
+                FillObservations(observations);
+            }
+
+            if (!tryBulk || !connection.TryEnqueueMany(_ops, sends, observations, cancellationToken, deadline))
+            {
+                if (tryBulk && !observeAdmission)
+                {
+                    FillObservations(observations);
+                }
+
                 // Await admission, not replies, so a full ring or credential fence cannot
                 // reverse this batch's queue order. The response thread frees ring slots
                 // without awaiting these reply tasks. Capacity waits share the same budget.
@@ -949,6 +965,14 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             ArrayPool<ValueTask<RespValue>>.Shared.Return(sends, clearArray: true);
             ArrayPool<RespireTelemetry.ErrorObservation>.Shared.Return(observations, clearArray: true);
+        }
+    }
+
+    private void FillObservations(RespireTelemetry.ErrorObservation[] observations)
+    {
+        for (var i = 0; i < _ops.Count; i++)
+        {
+            observations[i] = _ops[i].Observation;
         }
     }
 
@@ -2086,7 +2110,17 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (TryUseScriptDigest(connection, out var digest))
             {
-                return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, admittedUnderWriteGate);
+                // A digest send can fall back to EVAL later, so it keeps the pending's observation.
+                return StartScriptDigestSend(connection, digest, cancellationToken,
+                    observation.IsEmpty ? Observation : observation, deadline, admittedUnderWriteGate);
+            }
+
+            // Standalone batch admission passes an empty observation (see RunStandaloneBatchAsync).
+            // Record the endpoint the transport would have stamped, without the pending's gate.
+            if (observation.IsEmpty)
+            {
+                _pending.RecordAdmissionEndpoint(cancellationToken.IsCancellationRequested
+                    ? (RespireEndpoint?)null : new RespireEndpoint(connection.Host, connection.Port));
             }
 
             // TryCompleteSent or CompleteSendAsync reads the direct reply in place of this placeholder.

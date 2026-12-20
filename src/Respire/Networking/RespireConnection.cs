@@ -1583,8 +1583,10 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         lock (_writeGate)
         {
-            // Capacity and maintenance fences need ordered asynchronous admission instead.
-            if (Volatile.Read(ref _admissionState) != 0 || _streamingActive || _credentialRenewalPending
+            // Capacity and maintenance fences need ordered asynchronous admission instead. A retired
+            // generation reroutes there too, so each member's reroute reaches its pending's observation.
+            if (Volatile.Read(ref _admissionState) != 0 || _generation?.IsRetired == true
+                || _streamingActive || _credentialRenewalPending
                 || !_inflight.HasCapacity(commands.Count))
             {
                 return false;
