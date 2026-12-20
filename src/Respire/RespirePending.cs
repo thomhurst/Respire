@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using Respire.Internal;
@@ -240,10 +241,22 @@ public sealed class RespirePending<T> : IDispatchObservation
         }
     }
 
+    // True while nothing has recorded observation state on this pending: no attempts, no retry or
+    // failure, and not closed. Connection acquisition can record attempts through the observation
+    // (durable batches, backlog recovery), and the transport must then read them at admission.
+    // Only the owning batch calls this, after acquisition returns and before admission.
+    internal bool HasNoAdmissionObservationState
+        => (Volatile.Read(ref _state) & ObservationClosed) == 0 && _failure is null && _errorAttempts == 0;
+
     // Standalone batch admission calls this instead of stamping through the observation gate.
     // The batch has not handed this pending to the transport, and only the batch completes it,
     // so no other thread reads or writes its observation state yet.
-    internal void RecordAdmissionEndpoint(RespireEndpoint? endpoint) => ErrorEndpoint = endpoint;
+    internal void RecordAdmissionEndpoint(RespireEndpoint? endpoint)
+    {
+        Debug.Assert((Volatile.Read(ref _state) & ObservationClosed) == 0,
+            "Ungated admission stamping requires an open, unpublished pending.");
+        ErrorEndpoint = endpoint;
+    }
 
     internal void Succeed(T value)
     {

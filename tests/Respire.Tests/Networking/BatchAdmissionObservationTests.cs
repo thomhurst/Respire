@@ -28,7 +28,7 @@ public class BatchAdmissionObservationTests
             },
         };
         await using var client = await ConnectAsync(server);
-        var batch = client.CreateBatch();
+        using var batch = client.CreateBatch();
         var first = batch.GetString("first");
         var second = batch.GetBytes("second");
         var third = batch.Increment("third");
@@ -74,7 +74,7 @@ public class BatchAdmissionObservationTests
             },
         };
         await using var client = await ConnectAsync(server);
-        var batch = client.CreateBatch();
+        using var batch = client.CreateBatch();
         var good = batch.GetString("good");
         var badString = batch.GetString("bad");
         var badNumber = batch.Increment("bad");
@@ -100,6 +100,25 @@ public class BatchAdmissionObservationTests
         await Assert.That(entered.TryGetValue(badString, out _)).IsTrue();
         await Assert.That(((RespireException)badString.Error!).Endpoint).IsEqualTo(endpoint);
         await Assert.That(((RespireException)badNumber.Error!).Endpoint).IsEqualTo(endpoint);
+    }
+
+    [Test]
+    public async Task RecordedObservationStateKeepsAPendingOnObservedAdmission()
+    {
+        var fresh = new RespirePending<int>();
+        // Connection acquisition records attempts through the first pending's observation.
+        var attempted = new RespirePending<int>();
+        attempted.Observation.SetAttempts(2);
+        var handled = new RespirePending<int>();
+        handled.Observation.Handled(new IOException("acquisition"));
+        var failed = new RespirePending<int>();
+        failed.Fail(new IOException("terminal"));
+        failed.ReportError();
+
+        await Assert.That(fresh.HasNoAdmissionObservationState).IsTrue();
+        await Assert.That(attempted.HasNoAdmissionObservationState).IsFalse();
+        await Assert.That(handled.HasNoAdmissionObservationState).IsFalse();
+        await Assert.That(failed.HasNoAdmissionObservationState).IsFalse();
     }
 
     private static async Task<RespireClient> ConnectAsync(FakeRespServer server)
