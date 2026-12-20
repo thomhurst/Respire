@@ -449,6 +449,31 @@ public class PrefixedKeyTests
     }
 
     [Test]
+    [Arguments(1)]
+    [Arguments(4096)]
+    public async Task PrefixedKeyTextDecodesUtf8SequencesSplitAcrossThePrefix(int padding)
+    {
+        // The euro sign's first two bytes end the binary prefix and its last byte starts the key.
+        var euro = Encoding.UTF8.GetBytes("\u20AC");
+        var prefixBytes = Encoding.UTF8.GetBytes(new string('p', padding)).Concat(euro[..2]).ToArray();
+        var keyBytes = new[] { euro[2] }.Concat("key"u8.ToArray()).ToArray();
+        var prefix = new Internal.KeyPrefix(prefixBytes);
+        var expected = new string('p', padding) + "\u20ACkey";
+
+        await Assert.That(prefix.GetString(null, keyBytes)).IsEqualTo(expected);
+        await Assert.That(new RespireKey(prefix, null, keyBytes).ToString()).IsEqualTo(expected);
+    }
+
+    [Test]
+    public async Task TextPrefixWithBinaryKeyDecodesTheJoinedBytes()
+    {
+        var prefix = new Internal.KeyPrefix("tenant:\u20AC:");
+
+        await Assert.That(prefix.GetString(null, Encoding.UTF8.GetBytes("caf\u00E9"))).IsEqualTo("tenant:\u20AC:caf\u00E9");
+        await Assert.That(prefix.GetString("plain", default)).IsEqualTo("tenant:\u20AC:plain");
+    }
+
+    [Test]
     public async Task CompletePrefixTagDoesNotReadBinarySuffix()
     {
 #pragma warning disable RESP010 // Each scenario owns and disposes its client to isolate configuration and connection state.

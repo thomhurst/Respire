@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Text;
 using Respire.Protocol;
 using Respire.Serialization;
 using TUnit.Assertions;
@@ -191,6 +192,62 @@ public class RespireResultTests
         using var result = new RespireResult(RespValue.BulkString(reply));
 
         await Assert.That(result.AsDouble()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("2.5", 2.5)]
+    [Arguments("inf", double.PositiveInfinity)]
+    [Arguments("+inf", double.PositiveInfinity)]
+    [Arguments("-inf", double.NegativeInfinity)]
+    public async Task AsDouble_ParsesSimpleAndVerbatimText(string reply, double expected)
+    {
+        using var simple = new RespireResult(RespValue.SimpleString(reply));
+        var verbatimValue = RespParser.CopyToPooled(RespireDataType.VerbatimString, Encoding.UTF8.GetBytes("txt:" + reply));
+        using var verbatim = new RespireResult(in verbatimValue);
+
+        await Assert.That(simple.AsDouble()).IsEqualTo(expected);
+        await Assert.That(verbatim.AsDouble()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("Infinity", double.PositiveInfinity)]
+    [Arguments(" 1.5 ", 1.5)]
+    [Arguments("NaN", double.NaN)]
+    public async Task AsDouble_KeepsInvariantFloatParsingRules(string reply, double expected)
+    {
+        using var result = new RespireResult(RespValue.BulkString(reply));
+
+        await Assert.That(result.AsDouble()).IsEqualTo(expected);
+    }
+
+    [Test]
+    [Arguments("INF")]
+    [Arguments("inf ")]
+    [Arguments("txt")]
+    public async Task AsDouble_ThrowsWithTheReplyTextForInvalidText(string reply)
+    {
+        using var simple = new RespireResult(RespValue.SimpleString(reply));
+        var verbatimValue = RespParser.CopyToPooled(RespireDataType.VerbatimString, Encoding.UTF8.GetBytes("txt:" + reply));
+        using var verbatim = new RespireResult(in verbatimValue);
+
+        var simpleFailure = await Assert.That(() => simple.AsDouble()).ThrowsExactly<FormatException>();
+        var verbatimFailure = await Assert.That(() => verbatim.AsDouble()).ThrowsExactly<FormatException>();
+
+        await Assert.That(simpleFailure!.Message).IsEqualTo($"The SimpleString reply '{reply}' is not a valid double.");
+        await Assert.That(verbatimFailure!.Message).IsEqualTo($"The VerbatimString reply '{reply}' is not a valid double.");
+    }
+
+    [Test]
+    public async Task AsDouble_DescribesNullAndBooleanRepliesByTypeOnly()
+    {
+        using var nullReply = new RespireResult(RespValue.Null);
+        using var flag = new RespireResult(RespValue.Boolean(true));
+
+        var nullFailure = await Assert.That(() => nullReply.AsDouble()).ThrowsExactly<FormatException>();
+        var flagFailure = await Assert.That(() => flag.AsDouble()).ThrowsExactly<FormatException>();
+
+        await Assert.That(nullFailure!.Message).IsEqualTo($"A {RespValue.Null.Type} reply cannot be read as a double.");
+        await Assert.That(flagFailure!.Message).IsEqualTo("A Boolean reply cannot be read as a double.");
     }
 
     [Test]
