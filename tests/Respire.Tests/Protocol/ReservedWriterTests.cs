@@ -236,19 +236,19 @@ public class ReservedWriterTests
     [Test]
     [Arguments(false)]
     [Arguments(true)]
-    public async Task UnknownTextBoundsGrowWithoutPublishingOrLosingAdjacentBytes(bool prefixed)
+    public async Task GrowingTextWritesKeepPublishedAndAdjacentBytes(bool prefixed)
     {
         var text = new string('a', 2047) + "é😀";
         RespireValue value = prefixed ? RespireValue.Prefixed(new KeyPrefix("tenant:"), text, default) : text;
         var command = new Cmd2(Verbs.Set, "key", value);
-        await Assert.That(command.GetWriteSizeHint()).IsEqualTo(0);
         var buffer = new WriteBuffer(16);
 
         try
         {
             var capacity = buffer.Capacity;
             buffer.Append(Enumerable.Repeat((byte)0xA5, capacity - 1).ToArray());
-            var writer = new RespWriter(buffer, command.GetWriteSizeHint());
+            // A zero hint selects the growing writer that commands without a bound use.
+            var writer = new RespWriter(buffer, 0);
             command.Write(ref writer);
             var unpublishedCount = buffer.Count;
             writer.Complete();

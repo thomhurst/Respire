@@ -1117,7 +1117,7 @@ internal readonly struct SetCommand(
     public RespireCacheMutation GetCacheMutation(string operation) => Verbs.Set.CacheMetadata.Policy;
 
     public int GetWriteSizeHint() => CommandWriteSizeHint.For(Verbs.Set,
-        key.GetWriteSizeHint(), value.GetWriteSizeHint(), CommandWriteSizeHint.SetOptions);
+        key.GetWriteSizeHint(), value.GetWriteSizeHint(), CommandWriteSizeHint.ForSetOptions(expiry, when, returnOld));
 
     public ReadCommandKind ReadKind => ReadCommandKind.None;
 

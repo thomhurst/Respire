@@ -906,23 +906,22 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         return WriteWirePayload(buffer);
     }
 
-    /// <summary>A full bulk-frame upper bound, or -1 when sizing would need an extra text scan.</summary>
+    private const int MaxUnscannedTextLength = Commands.CommandWriteSizeHint.DirectSerializationThreshold / 3;
+
+    /// <summary>A full bulk-frame upper bound, or -1 for a value kind without one.</summary>
     internal int GetWriteSizeHint()
     {
         if (_kind == Kind.PreEncoded)
         {
             return _bytes.Length;
         }
-        // Avoid over-reserving large ASCII values or scanning their text twice. Such
-        // commands use the cached writer's growth fallback instead of a guessed bound.
-        if (_string is { Length: > 1024 } text)
+
+        // Three UTF-8 bytes per UTF-16 char bound text without scanning it. Past a third of the scratch
+        // retention limit that bound would send text that may fit scratch to gate-held direct serialization,
+        // so count the bytes exactly instead. The count is cheap next to that copy or a growth fallback.
+        if (_string is { Length: > MaxUnscannedTextLength })
         {
-            // Text longer than the scratch retention limit encodes to more bytes than that limit even as ASCII.
-            // An exact bound lets the connection serialize it once into its send buffer instead of growing,
-            // copying and then discarding its scratch buffer. The UTF-8 count is cheap next to that copy.
-            return text.Length > Commands.CommandWriteSizeHint.DirectSerializationThreshold
-                ? Commands.CommandWriteSizeHint.Bulk(GetWireLength())
-                : -1;
+            return Commands.CommandWriteSizeHint.Bulk(GetWireLength());
         }
 
         var payloadLength = _kind switch
@@ -938,6 +937,15 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         };
         return payloadLength < 0 ? -1 : Commands.CommandWriteSizeHint.Bulk(payloadLength);
     }
+
+    /// <summary>
+    /// Like <see cref="GetWriteSizeHint"/>, but counts text exactly instead of bounding it at three bytes
+    /// per char. Callers use it only when the cheap bound of a whole frame is too loose.
+    /// </summary>
+    internal int GetCountedWriteSizeHint()
+        => _kind is Kind.String or Kind.Prefixed && _string is not null
+            ? Commands.CommandWriteSizeHint.Bulk(GetWireLength())
+            : GetWriteSizeHint();
 
     internal RespireKey AsKey()
     {
