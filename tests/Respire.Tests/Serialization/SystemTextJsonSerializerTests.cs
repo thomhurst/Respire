@@ -162,6 +162,66 @@ public class SystemTextJsonSerializerTests
     }
 
     [Test]
+    public async Task SerializersThatAlternateOnOneTypeUseTheirOwnMetadata()
+    {
+        var camelOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var upperOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseUpper };
+        var context = new TestJsonContext(new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.KebabCaseLower });
+        (RespireSystemTextJsonSerializer Serializer, string Expected)[] cases =
+        [
+            (new RespireSystemTextJsonSerializer(), """{"Name":"Ada","Age":36}"""),
+            (new RespireSystemTextJsonSerializer(camelOptions), """{"name":"Ada","age":36}"""),
+            (new RespireSystemTextJsonSerializer(upperOptions), """{"NAME":"Ada","AGE":36}"""),
+            (RespireSystemTextJsonSerializer.FromContext(context), """{"name":"Ada","age":36}"""),
+        ];
+        var payload = new Payload("Ada", 36);
+        var destination = new ArrayBufferWriter<byte>();
+
+        // Interleave so each call follows a serializer with different metadata for the same type.
+        for (int round = 0; round < 3; round++)
+        {
+            foreach (var (serializer, expected) in cases)
+            {
+                destination.Clear();
+                serializer.Serialize(destination, payload);
+
+                await Assert.That(Encoding.UTF8.GetString(destination.WrittenSpan)).IsEqualTo(expected);
+                await Assert.That(serializer.Deserialize<Payload>(Encoding.UTF8.GetBytes(expected))).IsEqualTo(payload);
+            }
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task CustomOptionsWritersAreReusedSafelyAcrossThreads(bool useContext)
+    {
+        var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping, WriteIndented = true };
+        var context = useContext ? new TestJsonContext(options) : null;
+        var serializer = context is null
+            ? new RespireSystemTextJsonSerializer(options)
+            : RespireSystemTextJsonSerializer.FromContext(context);
+        var payloads = Enumerable.Range(0, 64).Select(index => new Payload("Café <" + index + ">", index)).ToArray();
+        var failures = 0;
+
+        // More concurrent callers than pooled writers, so rentals both reuse and overflow the pool.
+        Parallel.For(0, 4096, new ParallelOptions { MaxDegreeOfParallelism = 16 }, iteration =>
+        {
+            var payload = payloads[iteration % payloads.Length];
+            var destination = new ArrayBufferWriter<byte>();
+            serializer.Serialize(destination, payload);
+            string expected = context is null ? JsonSerializer.Serialize(payload, options) : JsonSerializer.Serialize(payload, context.Payload);
+
+            if (Encoding.UTF8.GetString(destination.WrittenSpan) != expected)
+            {
+                Interlocked.Increment(ref failures);
+            }
+        });
+
+        await Assert.That(failures).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task SerializerContract_RequiresGenericAndTypeBasedMembers()
     {
         var methods = typeof(IRespireSerializer).GetMethods();

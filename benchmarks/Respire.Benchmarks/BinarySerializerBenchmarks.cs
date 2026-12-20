@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using BenchmarkDotNet.Attributes;
 using BenchmarkDotNet.Configs;
 using MemoryPack;
@@ -16,6 +18,9 @@ namespace Respire.Benchmarks;
 public class BinarySerializerBenchmarks
 {
     private readonly IRespireSerializer _json = new RespireSystemTextJsonSerializer();
+    // Any non-default writer option, here a custom encoder, takes the custom-writer path.
+    private readonly IRespireSerializer _jsonCustomOptions = new RespireSystemTextJsonSerializer(
+        new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
     private readonly IRespireSerializer _messagePack = new RespireMessagePackSerializer();
     private readonly IRespireSerializer _memoryPack = new RespireMemoryPackSerializer();
     private readonly IRespireSerializer _protobuf = new RespireProtobufSerializer();
@@ -34,6 +39,7 @@ public class BinarySerializerBenchmarks
     {
         _value = new() { Name = new string('x', Length), Age = 42 };
         _jsonBytes = Seed(_json);
+        Seed(_jsonCustomOptions);
         _messagePackBytes = Seed(_messagePack);
         _memoryPackBytes = Seed(_memoryPack);
         _protobufBytes = Seed(_protobuf);
@@ -63,6 +69,9 @@ public class BinarySerializerBenchmarks
 
     [Benchmark(Baseline = true), BenchmarkCategory("Write")]
     public int JsonWrite() => Write(_json);
+
+    [Benchmark, BenchmarkCategory("Write")]
+    public int JsonWriteCustomOptions() => Write(_jsonCustomOptions);
 
     [Benchmark, BenchmarkCategory("Write")]
     public int MessagePackWrite() => Write(_messagePack);

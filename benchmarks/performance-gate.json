@@ -91,8 +91,8 @@
       "name": "binary-serializers",
       "fixture": "benchmarks/Respire.Benchmarks/BinarySerializerBenchmarks.cs",
       "filter": "*BinarySerializerBenchmarks*",
-      "expected-case-count": 16,
-      "expected-methods": "JsonWrite,MessagePackWrite,MemoryPackWrite,ProtobufWrite,JsonRead,MessagePackRead,MemoryPackRead,ProtobufRead",
+      "expected-case-count": 18,
+      "expected-methods": "JsonWrite,JsonWriteCustomOptions,MessagePackWrite,MemoryPackWrite,ProtobufWrite,JsonRead,MessagePackRead,MemoryPackRead,ProtobufRead",
       "paths": [
         "src/Respire.Serialization.*/*.cs",
         "src/Respire/Serialization/IRespireSerializer.cs",
