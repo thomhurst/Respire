@@ -486,6 +486,7 @@
       "expected-case-count": 4,
       "expected-methods": "GetPipeline,ConcurrentGetPipelines",
       "allocation-tolerance": 8,
+      "allocation-tolerance-methods": "ConcurrentGetPipelines",
       "paths": [
         "src/Respire/Networking/RespireConnection.cs",
         "src/Respire/Networking/RespireConnection.ReceiveDeadline.cs",

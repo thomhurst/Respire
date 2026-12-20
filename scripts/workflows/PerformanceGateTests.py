@@ -502,8 +502,7 @@ class DetectionTests(unittest.TestCase):
         noise = {"cache-query-hash": ("CachedFields=0&ReuseHashFields=False", [(3936, 4037, 3965), (3998, 4051, 4005)]),
                  "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)]),
                  "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)]),
-                 "cache-publication": ("Coalesce=True", [(3751, 3767, 3742)]),
-                 "idle-read-watchdog-pipelines": ("WatchdogEnabled=True", [(209, 211, 209), (212, 214, 211)])}
+                 "cache-publication": ("Coalesce=True", [(3751, 3767, 3742)])}
         catalog = load_catalog()
         for name, (parameters, measurements) in noise.items():
             for a, candidate, b in measurements:
@@ -516,6 +515,17 @@ class DetectionTests(unittest.TestCase):
         _, tolerance, scoped, _, tolerance_methods = limits(load_catalog(), "cache-publication")
         cases = [case(100, 98, 102, allocated, parameters="Coalesce=False") for allocated in (3751, 3767, 3742)]
         self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, tolerance, scoped, frozenset(), tolerance_methods)], ["allocation"])
+
+    def test_idle_read_watchdog_tolerance_covers_only_concurrent_get_pipelines(self):
+        # Suspected at zero tolerance on changes that cannot reach the fixture (A / candidate / B bytes per operation).
+        gate = limits(load_catalog(), "idle-read-watchdog-pipelines")
+        for parameters, (a, candidate, b) in (("WatchdogEnabled=True", (209, 211, 209)), ("WatchdogEnabled=False", (212, 214, 211))):
+            with self.subTest(parameters=parameters):
+                noisy = [case(100, 98, 102, allocated, method="ConcurrentGetPipelines", parameters=parameters) for allocated in (a, candidate, b)]
+                self.assertEqual([finding["kind"] for finding in detect(phases(*noisy), 5.0)], ["allocation"])
+                self.assertEqual(detect(phases(*noisy), *gate), [])
+                single = [case(100, 98, 102, allocated, method="GetPipeline", parameters=parameters) for allocated in (a, candidate, b)]
+                self.assertEqual([finding["kind"] for finding in detect(phases(*single), *gate)], ["allocation"])
 
     def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
         cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 120, 96)]
