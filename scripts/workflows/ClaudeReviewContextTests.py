@@ -8,8 +8,12 @@ from tempfile import TemporaryDirectory
 
 import yaml
 
+from PosixBash import posix_bash
+
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github/workflows/claude-code-review.yml"
+
+BASH = posix_bash()
 
 STUBS = r'''
 git() { :; }
@@ -38,7 +42,7 @@ gh() {
 '''
 
 
-@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "bash and jq are required")
+@unittest.skipUnless(BASH and shutil.which("jq"), "a POSIX bash and jq are required")
 class ClaudeReviewContextTests(unittest.TestCase):
     def test_context_includes_all_review_surfaces_and_paginated_replies(self):
         workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
@@ -47,7 +51,7 @@ class ClaudeReviewContextTests(unittest.TestCase):
 
         with TemporaryDirectory() as directory:
             result = subprocess.run(
-                ["bash", "-e", "-o", "pipefail", "-c", STUBS + step["run"]],
+                [BASH, "-e", "-o", "pipefail", "-c", STUBS + step["run"]],
                 cwd=directory, env=dict(os.environ, GH_REPO="example/repo", PR_NUMBER="42", REVIEW_HEAD_SHA="head"),
                 capture_output=True, text=True, timeout=10,
             )
@@ -83,7 +87,7 @@ gh() {
 '''
 
 
-@unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "bash and jq are required")
+@unittest.skipUnless(BASH and shutil.which("jq"), "a POSIX bash and jq are required")
 class ClaudeReviewResolveTests(unittest.TestCase):
     def resolve(self, **env):
         workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
@@ -94,7 +98,7 @@ class ClaudeReviewResolveTests(unittest.TestCase):
             variables = dict(os.environ, GH_REPO="example/repo", GITHUB_OUTPUT=str(output), EVENT_NAME="workflow_run",
                              HEAD_SHA=SHA, HEAD_OWNER="fork-owner", HEAD_BRANCH="feature/x $(id)", INPUT_PR_NUMBER="")
             variables.update(env)
-            result = subprocess.run(["bash", "-c", RESOLVE_STUB + step["run"]], cwd=directory, env=variables,
+            result = subprocess.run([BASH, "-c", RESOLVE_STUB + step["run"]], cwd=directory, env=variables,
                                     capture_output=True, text=True, timeout=10)
             return result, output.read_text(encoding="utf-8")
 
@@ -120,3 +124,22 @@ class ClaudeReviewResolveTests(unittest.TestCase):
         result, output = self.resolve(HEAD_SHA="not-a-sha")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
+
+
+class PosixBashTests(unittest.TestCase):
+    def test_wsl_launcher_on_the_path_is_skipped(self):
+        # On Windows, shutil.which only matches names with a PATHEXT extension, so the fake bash needs one.
+        name = "bash.EXE" if os.name == "nt" else "bash"
+        with TemporaryDirectory() as root:
+            launcher = Path(root) / "System32"
+            git = Path(root) / "Git" / "bin"
+            for directory in (launcher, git):
+                directory.mkdir(parents=True)
+                script = directory / name
+                script.write_text("#!/bin/sh\n", encoding="utf-8")
+                script.chmod(0o755)
+            search_path = os.pathsep.join([str(launcher), str(git)])
+            expected = shutil.which("bash", path=str(git))
+            self.assertIsNotNone(expected)
+            self.assertEqual(posix_bash(search_path), expected)
+            self.assertIsNone(posix_bash(str(launcher)))
