@@ -469,6 +469,18 @@
       ]
     },
     {
+      "name": "guarded-transaction",
+      "fixture": "benchmarks/Respire.Benchmarks/GuardedTransactionBenchmarks.cs",
+      "filter": "*GuardedTransactionBenchmarks*",
+      "expected-case-count": 2,
+      "expected-methods": "CommitGuarded",
+      "redis-server": true,
+      "paths": [
+        "src/Respire/RespireTransaction*.cs",
+        "src/Respire/RespireCondition.cs"
+      ]
+    },
+    {
       "name": "hedge-ownership",
       "fixture": "benchmarks/Respire.Benchmarks/HedgeOwnershipBenchmarks.cs",
       "filter": "*HedgeOwnershipBenchmarks*",
