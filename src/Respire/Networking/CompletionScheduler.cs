@@ -261,19 +261,13 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             _pending[(_pendingHead + _pendingCount) % _pending.Length] = batch;
             _pendingCount++;
 
-            if (_spareCount > 0)
-            {
-                replacement = _spares[--_spareCount];
-                _spares[_spareCount] = null;
-                _spareEntryCount -= replacement!.Length;
-            }
+            replacement = TakeSpareLocked();
 
             schedule = !_running;
             _running = true;
         }
 
-        _hot.Filling = replacement ?? new PendingResponse[InitialBatchSize];
-        _hot.FillingCount = 0;
+        StartFilling(replacement);
 
         if (!schedule)
         {
@@ -313,13 +307,15 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
             if (owned)
             {
+                // The batch is active but neither claimed nor executing until Execute starts
+                // delivering it, exactly like a queued batch: the stall rescue only hands off an
+                // executing runner, so it cannot move replies past a first reply that this
+                // thread has not invoked yet, and the waiting-reply counts include that reply.
                 _running = true;
-                _executing = true;
                 var generation = ++_generation;
                 _activeItems = batch.Items;
                 _activeCount = batch.Count;
-                // Claimed here, as ExecuteCore does when it dequeues a batch.
-                Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
+                Volatile.Write(ref _hot.Claim, (long)generation << 32);
                 activated = new ActivatedBatch(batch, generation);
             }
             else
@@ -333,16 +329,10 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
                 _pendingCount++;
             }
 
-            if (_spareCount > 0)
-            {
-                replacement = _spares[--_spareCount];
-                _spares[_spareCount] = null;
-                _spareEntryCount -= replacement!.Length;
-            }
+            replacement = TakeSpareLocked();
         }
 
-        _hot.Filling = replacement ?? new PendingResponse[InitialBatchSize];
-        _hot.FillingCount = 0;
+        StartFilling(replacement);
 
         if (!owned)
         {
@@ -460,7 +450,12 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
             if (delivered is null && batch.Items is not null)
             {
                 // TryFlushForDelivery already made this batch the active one under the gate.
+                // Claim the first reply, then publish that this runner executes, so a rescue
+                // that sees it executing also sees the claim. Neither write needs the gate:
+                // until _executing is set nothing else can hand off or claim from this batch.
                 generation = activated.Generation;
+                Volatile.Write(ref _hot.Claim, ((long)generation << 32) | 1);
+                Volatile.Write(ref _executing, true);
                 armStallWatch = batch.Count > 1;
             }
             else
@@ -579,6 +574,27 @@ internal sealed class CompletionScheduler : IThreadPoolWorkItem
 
             delivered = items;
         }
+    }
+
+    // Takes a retained buffer for the next batch, or null when none is spare. Caller holds the gate.
+    private PendingResponse?[]? TakeSpareLocked()
+    {
+        if (_spareCount == 0)
+        {
+            return null;
+        }
+
+        var spare = _spares[--_spareCount];
+        _spares[_spareCount] = null;
+        _spareEntryCount -= spare!.Length;
+        return spare;
+    }
+
+    // Starts filling the next batch after a flush handed the current one to the runner.
+    private void StartFilling(PendingResponse?[]? replacement)
+    {
+        _hot.Filling = replacement ?? new PendingResponse[InitialBatchSize];
+        _hot.FillingCount = 0;
     }
 
     private void RetainSpareLocked(PendingResponse?[] delivered)

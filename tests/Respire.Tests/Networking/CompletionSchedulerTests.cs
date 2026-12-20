@@ -281,9 +281,10 @@ public class CompletionSchedulerTests
         }
 
         await Assert.That(scheduler.TryFlushForDelivery(out var drained)).IsTrue();
-        // The first reply is already claimed by the activated runner; nothing sits in the queue.
-        await Assert.That(scheduler.IsDeliveryExecuting).IsTrue();
-        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(2);
+        // Activated but not yet executing: every reply still counts as waiting, as it would
+        // in the queue, until Execute claims the first one.
+        await Assert.That(scheduler.IsDeliveryExecuting).IsFalse();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(3);
         await Assert.That(scheduler.HasWaitingReplies).IsTrue();
         await Assert.That(scheduler.WaitForIdleAsync().IsCompleted).IsFalse();
 
@@ -378,6 +379,42 @@ public class CompletionSchedulerTests
         {
             using var value = await pending;
             order.Enqueue(value.AsInteger());
+        }
+    }
+
+    [Test]
+    public async Task ActivatedDrainCannotBeRescuedBeforeItsRunnerStartsDelivering()
+    {
+        var sources = Enumerable.Range(0, 3).Select(_ => new PendingResponsePool(1).Rent()).ToArray();
+        var order = new List<long>();
+        var tasks = sources.Select(source => ConsumeAsync(source.Task)).ToArray();
+        var scheduler = new CompletionScheduler();
+
+        for (var index = 0; index < sources.Length; index++)
+        {
+            scheduler.Add(sources[index], RespValue.Integer(index));
+        }
+
+        await Assert.That(scheduler.TryFlushForDelivery(out var drained)).IsTrue();
+        // The owning thread has not invoked the first reply yet, so a stall watcher that sees
+        // no progress for longer than the threshold must leave every reply with this runner.
+        await Assert.That(scheduler.RescueStalledRunner(0, 500)).IsFalse();
+        await Assert.That(scheduler.RescueStalledRunner(500, 500)).IsFalse();
+        await Assert.That(scheduler.RescueStalledRunner(1000, 500)).IsFalse();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(3);
+
+        scheduler.Execute(in drained);
+
+        await Assert.That(tasks.All(task => task.IsCompleted)).IsTrue();
+        await Assert.That(order).IsEquivalentTo(new long[] { 0, 1, 2 }, TUnit.Assertions.Enums.CollectionOrdering.Matching);
+        await Assert.That(scheduler.IsDeliveryExecuting).IsFalse();
+        await Assert.That(scheduler.WaitingReplyCount).IsEqualTo(0);
+        await Assert.That(scheduler.WaitForIdleAsync().IsCompleted).IsTrue();
+
+        async Task ConsumeAsync(ValueTask<RespValue> pending)
+        {
+            using var value = await pending.ConfigureAwait(false);
+            order.Add(value.AsInteger());
         }
     }
 
