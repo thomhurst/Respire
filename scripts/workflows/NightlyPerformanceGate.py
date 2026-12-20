@@ -20,7 +20,8 @@ no successful run exists yet: the first run only records its head for the next n
 
 `plan` selects benchmark classes from the files changed between the two heads with the same
 catalog and rules as the pull request gate (`PerformanceGate.py`), and writes the control, the
-candidate and the matrix as step outputs.
+candidate and the matrix as step outputs. Like the pull request gate, it reads the catalog at the
+control, so a catalog edit selects only the classes whose entries it adds or changes.
 """
 
 import argparse
@@ -96,6 +97,21 @@ def ensure_commit(sha, remote="origin"):
     return git("cat-file", "-e", sha + "^{commit}", check=False).returncode == 0
 
 
+def base_catalog(control):
+    """Return the catalog at `control`, or None when that commit has no readable catalog.
+
+    With it, a catalog edit between the two heads selects only the classes whose entries it adds or
+    changes, as in the pull request gate; without it, the edit selects every class.
+    """
+    shown = git("show", f"{control}:{PerformanceGate.CATALOG_PATH}", check=False)
+    if shown.returncode != 0:
+        return None
+    try:
+        return json.loads(shown.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
 def write_outputs(values):
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
@@ -152,7 +168,7 @@ def plan(arguments):
         return 0
     changed = [line for line in git("diff", "--no-renames", "--name-only", control, arguments.head).stdout.splitlines()
                if line.strip()]
-    names, reasons = PerformanceGate.select(catalog, changed)
+    names, reasons = PerformanceGate.select(catalog, changed, base_catalog(control))
     text = PerformanceGate.summary(names, reasons, changed, PerformanceGate.fallback_files(catalog, changed))
     # Replace the pull request gate's heading, whatever its text, with this run's heading.
     write_summary(heading + "\n" + text.partition("\n\n")[2])

@@ -3,7 +3,8 @@ name: Performance gate
 # One label measures every benchmark class that the pull request's changed paths select.
 # benchmarks/performance-gate.json maps paths to classes; scripts/workflows/PerformanceGate.py
 # plans the matrix, finds suspected regressions in the class results, and combines everything
-# into the final verdict job. Classes with a suspected regression are measured once more, and
+# into the final verdict job. Classes with a suspected regression are measured once more with
+# the JIT's loop alignment turned off, which moves the measured code to different addresses, and
 # the verdict fails only on a regression that the repeat shows again.
 on:
   pull_request:
@@ -174,6 +175,10 @@ jobs:
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true
+      # Turning off the JIT's loop alignment padding moves loop starts and the code addresses of
+      # methods compiled after them, so a slowdown caused only by one build's code placement is
+      # unlikely to repeat, while a slowdown in the code itself still does.
+      runtime-environment: DOTNET_JitAlignLoops=0
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
   verdict:

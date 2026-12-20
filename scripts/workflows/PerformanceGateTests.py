@@ -10,7 +10,8 @@ from unittest import mock
 
 import yaml
 
-from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX, ROOT,
+from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX,
+                             REPEAT_RUNTIME_ENVIRONMENT, ROOT,
                              changed_classes, confirm, detect, fallback_files, identity, judge, limits, load_catalog, main,
                              matrix, select, summary, validate)
 
@@ -805,9 +806,13 @@ class WorkflowTests(unittest.TestCase):
         for name in ("plan", "verdict"):
             self.assertIn(f"github.event.label.name == '{label}'", self.workflow["jobs"][name]["if"])
 
-    def test_repeat_runs_suspected_classes_with_the_same_inputs(self):
+    def test_repeat_runs_suspected_classes_with_the_same_inputs_and_a_different_code_layout(self):
         jobs = self.workflow["jobs"]
-        self.assertEqual(jobs["repeat"]["with"], jobs["compare"]["with"])
+        repeat = dict(jobs["repeat"]["with"])
+        self.assertEqual(repeat.pop("runtime-environment"), REPEAT_RUNTIME_ENVIRONMENT)
+        self.assertEqual(repeat, jobs["compare"]["with"])
+        self.assertNotIn("runtime-environment", jobs["compare"]["with"])
+        self.assertIn("runtime-environment", self.compare["on"]["workflow_call"]["inputs"])
         self.assertEqual(jobs["repeat"]["uses"], jobs["compare"]["uses"])
         self.assertIn("needs.assess.outputs.matrix", jobs["repeat"]["strategy"]["matrix"])
         self.assertEqual(set(jobs["verdict"]["needs"]), {"plan", "compare", "assess", "repeat"})

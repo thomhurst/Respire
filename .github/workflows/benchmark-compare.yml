@@ -51,6 +51,10 @@ on:
         description: Keep two Medium launches because the caller gates on confidence intervals
         default: false
         type: boolean
+      runtime-environment:
+        description: Space-separated NAME=value runtime settings for every measured benchmark process, such as DOTNET_JitAlignLoops=0
+        default: ''
+        type: string
       artifact-prefix:
         description: Unique artifact prefix when calling this workflow more than once
         default: benchmark-comparison
@@ -144,6 +148,7 @@ jobs:
       ZERO_ALLOCATION_METHODS: ${{ inputs.zero-allocation-methods }}
       IMPROVEMENT_METHODS: ${{ inputs.improvement-methods }}
       INTERVAL_GATE: ${{ inputs.interval-gate }}
+      RUNTIME_ENVIRONMENT: ${{ inputs.runtime-environment }}
       FRAMEWORK: ${{ matrix.framework }}
       RETAINED_MEMORY: ${{ inputs.retained-memory }}
       RETAINED_MEMORY_STAGES: ${{ inputs.retained-memory-stages }}
@@ -382,9 +387,17 @@ jobs:
       - name: Validate and measure against bracketing controls
         shell: python
         run: |
-          import os, subprocess
+          import os, re, subprocess
           from pathlib import Path
           workspace = Path(os.environ['GITHUB_WORKSPACE'])
+          # BenchmarkDotNet sets these in each benchmark process, so both sources and every
+          # phase run with the same settings and the comparison stays like for like.
+          settings = os.environ.get('RUNTIME_ENVIRONMENT', '').split()
+          for setting in settings:
+              assert re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*=[^\s:]*', setting), f'Invalid runtime setting: {setting}'
+          environment = ['--envVars', *(setting.replace('=', ':', 1) for setting in settings)] if settings else []
+          if settings:
+              print('Benchmark processes run with: ' + ' '.join(settings))
           # Medium normally starts two processes per case. One gives the same 15 measured
           # iterations at half the cost; an improvement or interval gate keeps two, because it
           # needs the narrower confidence interval that the extra samples give.
@@ -398,7 +411,7 @@ jobs:
                   subprocess.run(['dotnet', 'run', '--project', 'benchmarks/Respire.Benchmarks',
                                   '-c', 'Release', '-f', os.environ['FRAMEWORK'], '--no-build', '--',
                                   '--filter', os.environ['BENCH_FILTER'], '--job', job,
-                                  *(launches if job == 'Medium' else []),
+                                  *(launches if job == 'Medium' else []), *environment,
                                   '--exporters', 'json', 'markdown',
                                   '--artifacts', str(workspace / 'results' / phase)],
                                  cwd=source, stdout=log, stderr=subprocess.STDOUT, check=True)
