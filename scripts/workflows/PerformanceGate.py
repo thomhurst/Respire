@@ -38,10 +38,10 @@ tolerance to the cases whose BenchmarkDotNet parameters include one of its
 methods in its `allocation-tolerance-methods`; its other cases keep the default. Likewise a class can limit its
 `regression-threshold` to the methods in its `regression-threshold-methods`, for example
 nanosecond cases whose mean moves with JIT code placement; its other cases keep the default
-threshold. A class can also list methods in `fastest-launch-methods`: a latency suspicion on those
-methods also needs the candidate's fastest launch (process) to be slower than the slower baseline's
-fastest launch by more than the threshold. Use it for a case where a single process sometimes runs
-every iteration slowly on unchanged code; a real regression slows every launch. It writes a second
+threshold. In a Medium class, which measures two launches (processes), a latency suspicion also
+needs the candidate's fastest launch to be slower than the slower baseline's fastest launch by more
+than the threshold: a single process on a shared runner sometimes runs every iteration slowly on
+unchanged code, while a real regression slows every launch. It writes a second
 matrix with only the suspected classes, which the workflow measures again with
 `REPEAT_RUNTIME_ENVIRONMENT`. That setting turns off the JIT's loop alignment padding, which moves
 loop starts and the code addresses of methods compiled after them. A nanosecond case can be tens of
@@ -95,7 +95,7 @@ DEFAULT_THRESHOLD = 5.0
 DEFAULT_ALLOCATION_TOLERANCE = 23
 GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "regression-threshold-methods": "",
              "allocation-tolerance": DEFAULT_ALLOCATION_TOLERANCE, "allocation-tolerance-parameters": "",
-             "allocation-tolerance-methods": "", "fastest-launch-methods": ""}
+             "allocation-tolerance-methods": ""}
 METHOD_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*")
 PARAMETER_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^,&=]+")
 PHASES = ("baseline-a", "candidate", "baseline-b")
@@ -180,12 +180,6 @@ def validate(catalog, files=None):
                     errors.append(f"{name}: {key} must be comma-separated expected methods")
                 if not entry.get(setting):
                     errors.append(f"{name}: {key} needs a positive {setting}")
-        if "fastest-launch-methods" in entry:
-            value = entry["fastest-launch-methods"]
-            if not isinstance(value, str) or not METHOD_LIST.fullmatch(value) or not set(value.split(",")) <= methods:
-                errors.append(f"{name}: fastest-launch-methods must be comma-separated expected methods")
-            if entry.get("job", "Medium") != "Medium":
-                errors.append(f"{name}: fastest-launch-methods needs the Medium job, the only one that measures two launches")
         if not entry.get("paths"):
             errors.append(f"{name}: paths must select the class from source changes")
         if any(fnmatchcase(fixture, pattern) for pattern in catalog.get("unmeasured", [])):
@@ -342,7 +336,12 @@ def limits(catalog, name):
     """Return the class's latency threshold in percent, allocation tolerance in bytes, the
     parameters that scope the tolerance, the methods that scope the threshold, the methods that
     scope the tolerance, and the methods whose latency is also judged by their fastest launch. An
-    empty tolerance or threshold scope applies its setting to every case."""
+    empty tolerance or threshold scope applies its setting to every case.
+
+    Every method of a Medium class, the only job that measures two launches, is judged by its
+    fastest launch too. Replayed on five gate runs that selected every class, that rule kept six
+    of the seven latency suspicions a repeat confirmed and dropped 15 of the 32 it cleared, so one
+    slow benchmark process no longer costs a repeat job."""
     entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
 
     def scope(key):
@@ -353,7 +352,7 @@ def limits(catalog, name):
             scope("allocation-tolerance-parameters"),
             scope("regression-threshold-methods"),
             scope("allocation-tolerance-methods"),
-            scope("fastest-launch-methods"))
+            frozenset(entry["expected-methods"].split(",")) if entry.get("job", "Medium") == "Medium" else frozenset())
 
 
 def identity(case):

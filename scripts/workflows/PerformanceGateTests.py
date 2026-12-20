@@ -135,9 +135,9 @@ class CatalogTests(unittest.TestCase):
     def test_allocation_tolerance_is_a_gate_setting_that_defaults_to_one_byte_under_the_smallest_object(self):
         self.assertEqual(DEFAULT_ALLOCATION_TOLERANCE, 23)
         catalog = json.loads(json.dumps(SAMPLE))
-        self.assertEqual(limits(catalog, "parser"), (5.0, 23, frozenset(), frozenset(), frozenset(), frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (5.0, 23, frozenset(), frozenset(), frozenset(), frozenset({"Parse"})))
         catalog["classes"][0].update({"regression-threshold": 10, "allocation-tolerance": 64})
-        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset(), frozenset()))
+        self.assertEqual(limits(catalog, "parser"), (10.0, 64, frozenset(), frozenset(), frozenset(), frozenset({"Parse"})))
         self.assertNotIn("allocation_tolerance", matrix(catalog, ["parser"])["include"][0])
 
     def test_allocation_tolerance_parameters_scope_the_tolerance(self):
@@ -147,7 +147,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([error for error in validate(catalog) if "allocation-tolerance" in error], [])
         self.assertEqual(limits(catalog, "parser"),
                          (5.0, 128, frozenset({"Scenario=CoalescedSingle", "Scenario=CoalescedBurst"}), frozenset(), frozenset(),
-                          frozenset()))
+                          frozenset({"Parse"})))
         self.assertNotIn("allocation_tolerance_parameters", matrix(catalog, ["parser"])["include"][0])
 
     def test_method_scopes_limit_the_threshold_and_the_tolerance(self):
@@ -178,24 +178,14 @@ class CatalogTests(unittest.TestCase):
                     catalog["classes"][1].update(options)
                     self.assertEqual([error for error in validate(catalog) if key in error], expected)
 
-    def test_fastest_launch_methods_must_name_expected_methods_of_a_medium_class(self):
-        shape = "parser: fastest-launch-methods must be comma-separated expected methods"
-        job = "parser: fastest-launch-methods needs the Medium job, the only one that measures two launches"
-        for options, expected in (({"fastest-launch-methods": "Parse"}, []),
-                                  ({"fastest-launch-methods": "Parse", "job": "Medium"}, []),
-                                  ({"fastest-launch-methods": "Parse,"}, [shape]),
-                                  ({"fastest-launch-methods": "Other"}, [shape]),
-                                  ({"fastest-launch-methods": ["Parse"]}, [shape]),
-                                  ({"fastest-launch-methods": "Parse", "job": "Short"}, [job])):
-            with self.subTest(options=options):
-                catalog = json.loads(json.dumps(SAMPLE))
-                catalog["classes"][0].update(options)
-                self.assertEqual([error for error in validate(catalog) if "fastest-launch-methods" in error], expected)
-
+    def test_every_method_of_a_medium_class_is_judged_by_its_fastest_launch(self):
+        # Only Medium measures two launches, so a Short or Default class keeps the interval test alone.
         catalog = json.loads(json.dumps(SAMPLE))
+        catalog["classes"][0]["expected-methods"] = "Parse,Format"
+        self.assertEqual(limits(catalog, "parser")[5], frozenset({"Parse", "Format"}))
+        self.assertEqual(limits(catalog, "cache")[5], frozenset())
         catalog["classes"][0]["fastest-launch-methods"] = "Parse"
-        self.assertEqual(limits(catalog, "parser")[5], frozenset({"Parse"}))
-        self.assertNotIn("fastest_launch_methods", matrix(catalog, ["parser"])["include"][0])
+        self.assertIn("parser: unknown key fastest-launch-methods", validate(catalog))
 
     def test_allocation_tolerance_parameters_must_be_assignments_beside_a_tolerance(self):
         shape = "parser: allocation-tolerance-parameters must be comma-separated Name=Value parameters"
@@ -459,8 +449,8 @@ def write_artifact(root, name, a, candidate, b, flat=False):
         (directory / "Bench-report-full-compressed.json").write_text(json.dumps({"Benchmarks": [value]}), encoding="utf-8")
 
 
-BASE = case(100, 98, 102)
-SLOWER = case(110, 108, 112)
+BASE = launched(case(100, 98, 102), 99, 101)
+SLOWER = launched(case(110, 108, 112), 109, 111)
 
 
 class DetectionTests(unittest.TestCase):
@@ -598,7 +588,7 @@ class DetectionTests(unittest.TestCase):
 
     def test_catalog_scopes_keep_the_default_limits_for_other_methods(self):
         catalog = load_catalog()
-        slower = [case(*interval, method="TypedSetConcurrent50Cache", parameters="")
+        slower = [launched(case(*interval, method="TypedSetConcurrent50Cache", parameters=""), interval[0], interval[0])
                   for interval in ((100, 98, 102), (110, 108, 112), (100, 98, 102))]
         self.assertEqual([finding["kind"] for finding in detect(phases(*slower), *limits(catalog, "cache-classification"))],
                          ["latency"])
@@ -656,7 +646,8 @@ class DetectionTests(unittest.TestCase):
 
     def test_a_fastest_launch_method_without_launch_results_fails(self):
         with self.assertRaisesRegex(ValueError, "no per-launch workload results"):
-            detect(phases(BASE, SLOWER, BASE), 5.0, 0, frozenset(), frozenset(), frozenset(), frozenset({"Parse"}))
+            detect(phases(case(100, 98, 102), case(110, 108, 112), case(100, 98, 102)), 5.0, 0, frozenset(), frozenset(),
+                   frozenset(), frozenset({"Parse"}))
 
     def test_large_get_slow_processes_on_unchanged_code_are_not_suspected(self):
         # Per-launch means in us from gate run 50464802284: one candidate process ran every iteration at about twice the time.

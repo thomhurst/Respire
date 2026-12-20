@@ -504,7 +504,6 @@
       "filter": "*IdleReadWatchdogBenchmarks*Bytes*",
       "expected-case-count": 4,
       "expected-methods": "GetSmallBytes,GetLargeBytes",
-      "fastest-launch-methods": "GetLargeBytes",
       "paths": [
         "src/Respire/Networking/RespireConnection.cs",
         "src/Respire/Networking/RespireConnection.ReceiveDeadline.cs",
