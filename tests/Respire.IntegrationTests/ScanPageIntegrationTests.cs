@@ -33,10 +33,13 @@ public class ScanPageIntegrationTests(RedisTestContainer fixture)
         // Store the cursor as text between pages, as a checkpointed job would.
         var keyCursor = "0";
         var pages = 0;
+        // Garnet 2.2.12 ignores COUNT when SCAN has a TYPE filter and returns every match in one page,
+        // so filter by type only where the server still pages with it.
+        RespireKeyType? keyType = RedisTestContainer.GarnetSelected ? null : RespireKeyType.String;
 
         do
         {
-            var page = await keyPages.ScanPageAsync(keyCursor, "key:*", RespireKeyType.String, 20);
+            var page = await keyPages.ScanPageAsync(keyCursor, "key:*", keyType, 20);
             keyCursor = page.Cursor;
             seenKeys.UnionWith(page.Keys);
             (++pages).Should().BeLessThan(10_000);
