@@ -2324,7 +2324,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         // An empty observation lets StringOrNullAsync pick native dispatch or its own owner.
         if (cache is null)
         {
-            return StringOrNullUnhookedAsync("GET", new Cmd1(Verbs.Get, resolvedKey.AsValue()), cancellationToken, observation: observation);
+            return UncachedGetStringAsync(resolvedKey, cancellationToken, observation);
         }
 
         if (observation.IsEmpty)
@@ -2355,6 +2355,12 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 static (int _, in ClientSideCacheCoordinator.GetReadResult result) => result.GetString(),
                 decodeString: true, observation: observation);
     }
+
+    // Out of line so the uncached dispatch does not grow the cache-hit method's frame.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private ValueTask<string?> UncachedGetStringAsync(RespireKey resolvedKey, CancellationToken cancellationToken,
+        RespireTelemetry.ErrorObservation observation)
+        => StringOrNullUnhookedAsync("GET", new Cmd1(Verbs.Get, resolvedKey.AsValue()), cancellationToken, observation: observation);
 
     internal ValueTask<byte[]?> CachedGetBytesAsync(RespireKey resolvedKey, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation = default)
         => GetReadCache is null
