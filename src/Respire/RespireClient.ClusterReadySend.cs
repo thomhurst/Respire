@@ -54,6 +54,9 @@ public sealed partial class RespireClient
             return SendOnReadyClusterSlowAsync<TCommand, TResult, TSend>(operation, cluster, command, cancellationToken, sender, observation);
         }
 
+        // SendClusterAsync starts the queue-mode deadline before its first attempt. Start it here
+        // too, so a redirect or fallback replay spends what is left of the same CommandTimeout.
+        var deadline = CreateReadyClusterRecoveryDeadline();
         ValueTask<TResult> response;
 
         try
@@ -69,8 +72,13 @@ public sealed partial class RespireClient
         // MOVED, ASK, READONLY and retirement arrive with the reply, so this method cannot hand the
         // sender's ValueTask straight back. A pooled source observes it without an async state machine box.
         return ClusterReadyResponse<TCommand, TResult, TSend>.Create(
-            this, operation, cluster, in command, cancellationToken, sender, observation, slot, connection, response, readFrom);
+            this, operation, cluster, in command, cancellationToken, sender, observation, slot, connection, response, readFrom,
+            deadline);
     }
+
+    // Matches SendClusterAsync: only queue-mode sends bound their redirect and retry attempts.
+    private CommandDeadline CreateReadyClusterRecoveryDeadline()
+        => _backlogPolicy == RespireBacklogPolicy.Queue ? CreateCircuitDeadline() : default;
 
     /// <summary>How a ready cluster send handles a failed reply.</summary>
     internal enum ClusterReplyFailure
@@ -101,13 +109,13 @@ public sealed partial class RespireClient
 
     private ValueTask<RespValue> ResumeReadyClusterSendAsync<TCommand>(ClusterReplyFailure failure, Exception error,
         string operation, TCommand command, RespireConnection connection, RespireReadFrom readFrom,
-        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
+        CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation, CommandDeadline deadline)
         where TCommand : struct, IRespCommand
         => failure == ClusterReplyFailure.ResumeRetired
             ? ResumeRetiredClusterSendAsync(operation, command, connection, (RespireConnectionRetiredException)error,
-                readFrom, cancellationToken, observation: observation)
+                readFrom, cancellationToken, observation: observation, deadline: deadline)
             : ResumeRejectedClusterSendAsync(operation, command, connection, (RespireServerException)error,
-                readFrom, cancellationToken, observation: observation);
+                readFrom, cancellationToken, observation: observation, deadline: deadline);
 
     // Cold routing and acquisition failures. Ready sends use ClusterReadyResponse; both share
     // ClassifyReadyClusterFailure and ResumeReadyClusterSendAsync.
@@ -138,6 +146,7 @@ public sealed partial class RespireClient
             else
             {
                 var failure = ClusterReplyFailure.Publish;
+                var deadline = CreateReadyClusterRecoveryDeadline();
 
                 try
                 {
@@ -154,7 +163,7 @@ public sealed partial class RespireClient
                     }
 
                     response = await ResumeReadyClusterSendAsync(failure, error, operation, command, connection, readFrom,
-                        cancellationToken, observation).ConfigureAwait(false);
+                        cancellationToken, observation, deadline).ConfigureAwait(false);
                 }
             }
 
@@ -202,6 +211,7 @@ public sealed partial class RespireClient
         private RespireTelemetry.ErrorObservation _observation;
         private int? _slot;
         private RespireReadFrom _readFrom;
+        private CommandDeadline _deadline;
         private RespireConnection? _connection;
         private ExecutionContext? _context;
         private ValueTask<TResult> _response;
@@ -213,7 +223,7 @@ public sealed partial class RespireClient
         internal static ValueTask<TResult> Create(RespireClient client, string operation, ClusterRouter cluster,
             in TCommand command, CancellationToken cancellationToken, TSend sender,
             RespireTelemetry.ErrorObservation observation, int? slot, RespireConnection connection, ValueTask<TResult> response,
-            RespireReadFrom readFrom = RespireReadFrom.Primary)
+            RespireReadFrom readFrom = RespireReadFrom.Primary, CommandDeadline deadline = default)
         {
             var source = Pool.Rent();
             source._client = client;
@@ -225,6 +235,7 @@ public sealed partial class RespireClient
             source._observation = observation;
             source._slot = slot;
             source._readFrom = readFrom;
+            source._deadline = deadline;
             source._connection = connection;
             // Recovery starts from a reply continuation. Run it in the caller's flow, as an awaiting
             // async method would. Capture returns the current context without allocating.
@@ -310,7 +321,7 @@ public sealed partial class RespireClient
                                 break;
                             case var resume:
                                 recovery = _client!.ResumeReadyClusterSendAsync(resume, error, _operation!, _command,
-                                    _connection!, _readFrom, _cancellationToken, _observation);
+                                    _connection!, _readFrom, _cancellationToken, _observation, _deadline);
                                 recover = true;
                                 break;
                         }
@@ -369,6 +380,7 @@ public sealed partial class RespireClient
             _observation = default;
             _slot = null;
             _readFrom = default;
+            _deadline = default;
             _connection = null;
             _context = null;
             // Failures can originate in a caller's cancellation callback, so dispatch them as

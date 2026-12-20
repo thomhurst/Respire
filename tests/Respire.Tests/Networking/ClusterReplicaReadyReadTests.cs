@@ -221,6 +221,23 @@ public class ClusterReplicaReadyReadTests
     }
 
     [Test]
+    public async Task RoleFallbackSpendsTheRemainingCommandTimeout()
+    {
+        // Each role answers after 1.3 s. Against a 2 s CommandTimeout, the primary reply lands
+        // after the shared deadline but inside a fresh one, so success means the replay restarted it.
+        await using var cluster = await ReplicatedCluster.StartAsync(replicas: 1, commandTimeout: TimeSpan.FromSeconds(2));
+        await cluster.WarmReplicasAsync();
+        cluster.ReplicaGetOverride = static () => "-LOADING Redis is loading the dataset in memory\r\n"u8.ToArray();
+        cluster.Replicas[0].DelayCommand("GET ready", 1300);
+        cluster.Primary.DelayCommand("GET ready", 1300);
+
+        await Assert.That(async () =>
+            await cluster.Client.WithReadFrom(RespireReadFrom.ReplicaPreferred).GetStringAsync(Key, cluster.Timeout))
+            .Throws<RespireTimeoutException>();
+        await Assert.That(cluster.Replicas[0].ReceivedCommands.Count(command => command == "GET ready")).IsEqualTo(1);
+    }
+
+    [Test]
     public async Task StrictReplicaReadDoesNotFollowAskToThePrimary()
     {
         await using var cluster = await ReplicatedCluster.StartAsync(replicas: 1);
@@ -287,7 +304,8 @@ public class ClusterReplicaReadyReadTests
             get;
         }
 
-        public static async Task<ReplicatedCluster> StartAsync(int replicas, TimeSpan? latencyTolerance = null)
+        public static async Task<ReplicatedCluster> StartAsync(int replicas, TimeSpan? latencyTolerance = null,
+            TimeSpan? commandTimeout = null)
         {
             var cluster = new ReplicatedCluster(replicas);
             cluster.Client = await RespireClient.ConnectAsync(new RespireOptions
@@ -299,6 +317,7 @@ public class ClusterReplicaReadyReadTests
                 ThreadPoolMonitoring = false,
                 ClusterTopologyRefreshInterval = null,
                 ReplicaLatencyTolerance = latencyTolerance,
+                CommandTimeout = commandTimeout ?? TimeSpan.FromSeconds(10),
             });
             return cluster;
         }
