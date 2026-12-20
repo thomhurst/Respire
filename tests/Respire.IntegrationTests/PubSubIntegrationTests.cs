@@ -313,8 +313,10 @@ public class PubSubIntegrationTests
     [Arguments(RespireProtocol.Resp3, RespireSubscriptionKind.Pattern)]
     public async Task SubscriptionPings_KeepHealthyConnection(RespireProtocol protocol, RespireSubscriptionKind kind)
     {
-        // The interval also bounds each PONG. Allow for scheduling delays on busy runners.
-        var pingInterval = TimeSpan.FromMilliseconds(500);
+        // The interval also bounds each PONG, so a reply delayed past it reconnects by design.
+        // A 500 ms interval reconnected on saturated CI runners; two seconds still sends two
+        // PINGs during the wait below and tolerates a much longer scheduling stall.
+        var pingInterval = TimeSpan.FromSeconds(2);
         var changes = 0;
         await using var client = await RespireClient.ConnectAsync(Options(null, protocol) with
         {
@@ -325,10 +327,11 @@ public class PubSubIntegrationTests
         RespireChannel target = kind == RespireSubscriptionKind.Pattern ? RespireChannel.Pattern(channel.Bytes.ToArray()) : channel;
         await using var subscription = await client.SubscribeAsync(target);
 
-        await Task.Delay(pingInterval * 6);
+        await Task.Delay(pingInterval * 3);
 
         (await client.PublishAsync(channel, "after-pings")).Should().Be(1);
         var message = await ReadFirstAsync(subscription).WaitAsync(TimeSpan.FromSeconds(5));
+        message.Kind.Should().Be(RespireMessageKind.Message, "a gap means an unanswered PING reconnected the subscription");
         message.Text.Should().Be("after-pings");
         Volatile.Read(ref changes).Should().Be(0);
     }

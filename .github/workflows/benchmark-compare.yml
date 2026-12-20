@@ -351,10 +351,13 @@ jobs:
               paths.append(path)
           paths[1].parent.mkdir(parents=True, exist_ok=True)
           shutil.copyfile(*paths)
-          # Fixtures start their fallback server through this helper, which older baselines lack.
-          helper = Path('benchmarks', 'Respire.Benchmarks', 'BenchmarkRedisServer.cs')
-          if Path('candidate', helper).exists():
-              shutil.copyfile(Path('candidate', helper), Path('baseline', helper))
+          # Fixtures start their fallback server through BenchmarkRedisServer, and a runtime-environment
+          # setting can ask CodeLayoutPadding to move the compiled code. Older baselines lack these
+          # helpers, and both sources need the same copy for a like-for-like comparison.
+          for name in ('BenchmarkRedisServer.cs', 'CodeLayoutPadding.cs'):
+              helper = Path('benchmarks', 'Respire.Benchmarks', name)
+              if Path('candidate', helper).exists():
+                  shutil.copyfile(Path('candidate', helper), Path('baseline', helper))
       - name: Build both pinned sources once
         shell: python
         run: |

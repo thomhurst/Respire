@@ -890,6 +890,21 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.assess.outputs.matrix", jobs["repeat"]["strategy"]["matrix"])
         self.assertEqual(set(jobs["verdict"]["needs"]), {"plan", "compare", "assess", "repeat"})
 
+    def test_repeat_padding_setting_matches_the_benchmark_helper_and_reaches_both_sources(self):
+        helper = "benchmarks/Respire.Benchmarks/CodeLayoutPadding.cs"
+        source = (ROOT / helper).read_text(encoding="utf-8")
+        name = re.search(r'VariableName = "([A-Z_]+)"', source).group(1)
+        methods = len(re.findall(r"nameof\(Pad\d\)", source))
+        settings = dict(setting.split("=", 1) for setting in REPEAT_RUNTIME_ENVIRONMENT.split())
+        self.assertIn(name, settings)
+        self.assertTrue(1 <= int(settings[name]) <= methods)
+        # The helper's table shows counts 2 and 3 move later code by half a cache line on Windows and
+        # Linux; other counts keep the original offset within a cache line on at least one system.
+        self.assertIn(settings[name], {"2", "3"})
+        copy_step = next(step["run"] for step in self.compare["jobs"]["compare"]["steps"]
+                         if step.get("name") == "Verify pinned sources and use an identical fixture")
+        self.assertIn("'CodeLayoutPadding.cs'", copy_step)
+
     def test_both_passes_keep_two_launches_for_the_interval_gate(self):
         for name in ("compare", "repeat"):
             with self.subTest(job=name):

@@ -43,12 +43,16 @@ needs the candidate's fastest launch to be slower than the slower baseline's fas
 than the threshold: a single process on a shared runner sometimes runs every iteration slowly on
 unchanged code, while a real regression slows every launch. It writes a second
 matrix with only the suspected classes, which the workflow measures again with
-`REPEAT_RUNTIME_ENVIRONMENT`. That setting turns off the JIT's loop alignment padding, which moves
-loop starts and the code addresses of methods compiled after them. A nanosecond case can be tens of
-percent slower only because of where one build's code lands, and a repeat with the same layout
-reproduces that exactly; with a different layout, a slowdown in the code itself still repeats while
-a placement effect is unlikely to. `verdict` turns the job results into one pass or fail, and fails
-on a suspected regression only when the repeat measurement shows it again.
+`REPEAT_RUNTIME_ENVIRONMENT`. A nanosecond case can be tens of percent slower only because of where
+one build's code lands, and a repeat with the same layout reproduces that exactly. The setting turns
+off the JIT's loop alignment padding, and it makes the benchmark assembly's `CodeLayoutPadding`
+compile unused methods before any benchmark code, which moves every later method to another code
+address in both sources. Two padding methods move later code by half a 64-byte cache line on x64
+Windows and Linux; `CodeLayoutPadding.cs` records the measured shift of each count. Loop
+alignment alone left loop-free cases where they were. At the new layout a slowdown in the code
+itself still repeats, while a placement effect is an independent draw. `verdict` turns the job
+results into one pass or fail, and fails on a suspected regression only when the repeat
+measurement shows it again.
 """
 
 import argparse
@@ -102,7 +106,7 @@ PHASES = ("baseline-a", "candidate", "baseline-b")
 MEASURE_PREFIX = "performance-measure-"
 REPEAT_PREFIX = "performance-repeat-"
 # The repeat jobs pass this to benchmark-compare.yml as their runtime-environment input.
-REPEAT_RUNTIME_ENVIRONMENT = "DOTNET_JitAlignLoops=0"
+REPEAT_RUNTIME_ENVIRONMENT = "DOTNET_JitAlignLoops=0 RESPIRE_BENCHMARK_CODE_PADDING=2"
 
 
 def load_catalog(path=CATALOG):
