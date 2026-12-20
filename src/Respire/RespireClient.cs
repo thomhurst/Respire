@@ -8214,6 +8214,12 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     internal T[] DeserializeArray<T>(in RespValue value)
     {
         var elements = value.AsArray();
+
+        if (elements.Length == 0)
+        {
+            return [];
+        }
+
         var result = new T[elements.Length];
 
         for (var i = 0; i < elements.Length; i++)
@@ -8229,6 +8235,12 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     internal T?[] DeserializeNullableArray<T>(in RespValue value)
     {
         var elements = value.AsArray();
+
+        if (elements.Length == 0)
+        {
+            return [];
+        }
+
         var result = new T?[elements.Length];
 
         for (var i = 0; i < elements.Length; i++)
