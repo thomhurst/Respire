@@ -859,18 +859,28 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
         // did. On x64 this is faster than streaming the same key through HashUtf8Remainder's carried HashCode.
         if (text.Length <= TextHashChunkLength)
         {
-            // stackalloc-audit[e51e6bd4b436c612]: init: Ascii.FromUtf16 writes `written` bytes; read: HashPayload reads
-            // only payload[..written], and only when the whole key was narrowed; failure: no read follows a throw.
+            // stackalloc-audit[7e755a569b8cbe48]: init: Ascii.FromUtf16 writes `written` bytes, and Utf8.FromUtf16 writes
+            // `suffixWritten` bytes after them; read: HashPayload reads only payload[..written] when the whole key was
+            // narrowed, or payload[..(written + suffixWritten)] when the whole suffix was encoded; failure: no read
+            // follows a throw.
             Span<byte> payload = stackalloc byte[TextHashChunkLength];
 
             if (Ascii.FromUtf16(text, payload, out var written) == OperationStatus.Done)
             {
                 return HashPayload(payload[..written]);
             }
+
+            // A non-ASCII key whose UTF-8 form fits the chunk is encoded after its ASCII prefix and hashed in one
+            // pass. replaceInvalidSequences matches Encoding.UTF8, which writes U+FFFD for an unpaired surrogate.
+            if (Utf8.FromUtf16(text.AsSpan(written), payload[written..], out _, out var suffixWritten,
+                    replaceInvalidSequences: true, isFinalBlock: true) == OperationStatus.Done)
+            {
+                return HashPayload(payload[..(written + suffixWritten)]);
+            }
         }
 
-        // Longer or non-ASCII keys. A non-ASCII key of up to one chunk narrows its ASCII prefix again here; such keys
-        // are rare, and restarting keeps the parity argument to one path.
+        // Longer keys, and keys of up to one chunk whose UTF-8 form does not fit it. Such a key narrows its ASCII
+        // prefix again here; this is rare, and restarting keeps the parity argument to one path.
         var hash = new HashCode();
         HashUtf8Remainder(ref hash, text);
         return hash.ToHashCode();

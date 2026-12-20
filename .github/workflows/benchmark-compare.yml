@@ -470,23 +470,19 @@ jobs:
           # BenchmarkDotNet reports rounded process-wide B/op. A worker start in one launch
           # can push that estimate over budget. Match raw GC samples by the full display
           # name (including parameters), since the report and log can order cases differently.
-          # The same stray allocation also reaches the baselines' launches, sometimes past
-          # 16 KiB in both of a case's launches. A launch that stays within the largest raw
-          # sample either baseline recorded for the same case is that noise, not the candidate.
           stray_allocation_budget = 16 * 1024
-
-          def raw_samples(phase):
-              found = {}
+          samples = {}
+          if zero_allocation:
               display = None
               launch = None
-              for line in Path(f'{phase}.log').read_text().splitlines():
+              for line in Path('candidate.log').read_text().splitlines():
                   if line.startswith('// Benchmark: '):
                       display = line.removeprefix('// Benchmark: ')
                       launch = None
                   elif line.startswith('// Launch: '):
                       launch = line.removeprefix('// Launch: ')
                   elif display and line.startswith('// GC:'):
-                      entries = found.setdefault(display, [])
+                      entries = samples.setdefault(display, [])
                       fields = line.split()
                       if (launch == f'{len(entries) + 1} / 2' and len(fields) == 7
                               and all(value.isdecimal() for value in fields[2:])):
@@ -494,17 +490,6 @@ jobs:
                       else:
                           entries.clear()
                           display = None
-              return found
-
-          samples = {}
-          baseline_ceilings = {}
-          if zero_allocation:
-              samples = raw_samples('candidate')
-              for phase in ('baseline-a', 'baseline-b'):
-                  for display, pair in raw_samples(phase).items():
-                      if len(pair) == 2 and all(count > 0 for _, count in pair):
-                          ceiling = max(size for size, _ in pair)
-                          baseline_ceilings[display] = max(baseline_ceilings.get(display, 0), ceiling)
           failures = []
           allocation_details = []
           for identity, case in sorted(phases['candidate'].items()):
@@ -519,9 +504,8 @@ jobs:
                   over_budget = per_operation * operations > stray_allocation_budget
                   if (over_budget or unsafe) and len(pair) == 2:
                       raw = ', '.join(f'{size}/{count}' for size, count in pair)
-                      budget = max(stray_allocation_budget, baseline_ceilings.get(case.get('DisplayInfo'), 0))
-                      allocation_details.append(f'- {label} (bytes/operations by launch): {raw}; budget {budget}')
-                      over_budget = all(size > budget for size, _ in pair)
+                      allocation_details.append(f'- {label} (bytes/operations by launch): {raw}')
+                      over_budget = all(size > stray_allocation_budget for size, _ in pair)
                   if unsafe or over_budget:
                       failures.append(f'Allocation: {label} allocated {per_operation} B/op over {operations} operations')
           lines = ['## Pinned benchmark comparison', '',
@@ -533,7 +517,7 @@ jobs:
                    '| Case | A ns [interval] | Candidate ns [interval] | B ns [interval] | Candidate/A | Candidate/B | B/A drift | Allocated B (A/candidate/B) |',
                    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
           if zero_allocation:
-              lines[4] += f' Zero-allocation cases must stay below 24 B/op. If rounded B/op implies more than {stray_allocation_budget} bytes per iteration, at least one of two launches must fit that budget, or the largest raw launch sample of the same case in either baseline.'
+              lines[4] += f' Zero-allocation cases must stay below 24 B/op. If rounded B/op implies more than {stray_allocation_budget} bytes per iteration, at least one of two launches must fit that budget.'
           if improvement:
               lines[4] += ' Required improvement: candidate upper latency bound must be below both baseline lower bounds for ' + ', '.join(sorted(improvement)) + '.'
           for identity in sorted(phases['candidate']):

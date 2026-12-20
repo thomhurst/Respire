@@ -91,6 +91,22 @@ public class RespireValueTests
             texts.Add(new string('a', leading) + string.Concat(Enumerable.Repeat("x\uD800yz😀", 30)));
         }
 
+        // Keys of 16-64 chars with a non-ASCII char: their UTF-8 form fits the 64-byte chunk, fills it exactly, or
+        // overflows it, with the first non-ASCII char at offsets around the chunk end.
+        texts.Add("cache:read:tenant-é😀:product:0123456789");
+        texts.Add(string.Concat(Enumerable.Repeat("あ", 21)) + "a");
+        texts.Add(string.Concat(Enumerable.Repeat("あ", 22)));
+        texts.Add(string.Concat(Enumerable.Repeat("😀", 16)));
+        texts.Add(string.Concat(Enumerable.Repeat("😀", 17)));
+
+        for (var leading = 14; leading < 64; leading++)
+        {
+            foreach (var fragment in fragments)
+            {
+                texts.Add(new string('k', leading) + fragment);
+            }
+        }
+
         foreach (var text in texts)
         {
             RespireValue value = text;

@@ -16,8 +16,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
     def run_summary(self, missing=None, invalid=None, stages=STAGES, stress=False,
                     missing_stress=None, invalid_stress=None, dimensions=(),
                     missing_dimension=None, scope_drift=None, collapse_scopes=False,
-                    group_field='', group_values=(), collapse_methods=False, allocation=None, launches=(),
-                    baseline_launches=()):
+                    group_field='', group_values=(), collapse_methods=False, allocation=None, launches=()):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         section = workflow.read_text().split('      - name: Require complete results and summarize both controls\n')[1]
         script = section.split('        run: |\n')[1].split('\n      - ')[0]
@@ -45,12 +44,6 @@ class BenchmarkRetentionTests(unittest.TestCase):
                                                        TotalOperations=operations)
                             snapshots.append('// Benchmark: ' + cases[-1]['DisplayInfo'])
                             for index, (allocated, count) in enumerate(launches, 1):
-                                snapshots.append(f'// Launch: {index} / 2')
-                                snapshots.append(f'// GC:  0 0 0 {allocated} {count}')
-                        if (baseline_launches and phase in ('baseline-a', 'baseline-b')
-                                and method == 'WarmStringHit' and coalesce):
-                            snapshots.append('// Benchmark: ' + cases[-1]['DisplayInfo'])
-                            for index, (allocated, count) in enumerate(baseline_launches[phase], 1):
                                 snapshots.append(f'// Launch: {index} / 2')
                                 snapshots.append(f'// GC:  0 0 0 {allocated} {count}')
                         for index, stage in enumerate(STAGES):
@@ -112,33 +105,6 @@ class BenchmarkRetentionTests(unittest.TestCase):
                 result, _ = self.run_summary(allocation=(1, 32768), launches=launches)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
-
-    def test_both_launches_within_the_baseline_noise_do_not_fail_the_case(self):
-        # Command-duration run 50551554615: both candidate launches passed 16 KiB, and
-        # baseline-b recorded 30968 bytes in one launch of the same case.
-        baselines = {'baseline-a': ((13856, 32768), (4496, 32768)),
-                     'baseline-b': ((7096, 32768), (30968, 32768))}
-        result, summary = self.run_summary(allocation=(1, 32768), launches=((19080, 32768), (17720, 32768)),
-                                           baseline_launches=baselines)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('19080/32768, 17720/32768; budget 30968', summary)
-
-    def test_both_launches_above_the_baseline_noise_fail_the_case(self):
-        baselines = {'baseline-a': ((13856, 32768), (4496, 32768)),
-                     'baseline-b': ((7096, 32768), (9536, 32768))}
-        for launches in (((19080, 32768), (17720, 32768)), ((24 * 256, 256), (9000, 32768))):
-            with self.subTest(launches=launches):
-                result, _ = self.run_summary(allocation=(1, 32768), launches=launches, baseline_launches=baselines)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
-
-    def test_incomplete_baseline_samples_do_not_raise_the_budget(self):
-        baselines = {'baseline-a': ((30968, 32768),),
-                     'baseline-b': ((30968, 32768), (30968, 0))}
-        result, _ = self.run_summary(allocation=(1, 32768), launches=((19080, 32768), (17720, 32768)),
-                                     baseline_launches=baselines)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn('Allocation: WarmStringHit Coalesce=True', result.stderr)
 
     def test_stray_background_allocation_in_a_slow_case_is_tolerated(self):
         result, summary = self.run_summary(allocation=(2, 8192))
