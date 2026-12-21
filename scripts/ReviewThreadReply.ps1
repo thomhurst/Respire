@@ -40,7 +40,11 @@ function Invoke-GhApiJson {
         $arguments += @($(if ($value -is [int] -or $value -is [long]) { '-F' } else { '-f' }), "$key=$value")
     }
     $inputFile = $null
+    # gh writes UTF-8. Decoding it with another console encoding would garble a stored
+    # non-ASCII body, and the caller would delete the reply as a mismatch.
+    $consoleEncoding = [Console]::OutputEncoding
     try {
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
         if (-not [string]::IsNullOrEmpty($InputJson)) {
             $inputFile = [IO.Path]::GetTempFileName()
             [IO.File]::WriteAllText($inputFile, $InputJson, [Text.UTF8Encoding]::new($false))
@@ -51,6 +55,7 @@ function Invoke-GhApiJson {
         return ($output -join "`n") | ConvertFrom-Json
     }
     finally {
+        [Console]::OutputEncoding = $consoleEncoding
         if ($inputFile) { Remove-Item -LiteralPath $inputFile -ErrorAction SilentlyContinue }
     }
 }

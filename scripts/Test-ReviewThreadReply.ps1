@@ -197,6 +197,22 @@ Assert ($script:ghArgs -contains 'query=query($pr:Int!){x}') 'The query must pas
 Assert ($script:ghArgs[[Array]::IndexOf($script:ghArgs, 'pr=7') - 1] -ceq '-F') 'Numbers must use -F.'
 $null = Invoke-GhApiJson -Endpoint 'repos/o/r/pulls/7/comments/5/replies' -Method POST -InputJson (New-ReplyPayload $tricky)
 Assert ((ConvertFrom-Json $script:ghInput).body -ceq $tricky) 'The --input file must carry the exact JSON body.'
+
+# A non-ASCII body must survive the read-back under any console encoding; otherwise the
+# script deletes a correct reply as a mismatch.
+$unicode = "Fixed $([char]::ConvertFromUtf32(0x1F680)) caf$([char]0xE9)"
+$encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((New-ReplyPayload $unicode)))
+function gh {
+    & pwsh -NoProfile -Command "`$bytes = [Convert]::FromBase64String('$encoded'); [Console]::OpenStandardOutput().Write(`$bytes, 0, `$bytes.Length)"
+}
+$startingEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.Encoding]::Latin1
+    $stored = (Invoke-GhApiJson -Endpoint 'repos/o/r/pulls/comments/99').body
+    Assert ($stored -ceq $unicode) 'A non-ASCII body must decode as UTF-8.'
+    Assert ([Console]::OutputEncoding.CodePage -eq [Text.Encoding]::Latin1.CodePage) 'The console encoding must be restored.'
+}
+finally { [Console]::OutputEncoding = $startingEncoding }
 Remove-Item Function:gh
 
 Write-Host 'ReviewThreadReply tests passed.'
