@@ -1,0 +1,43 @@
+name: Resolve pull request merge
+
+# Label-triggered benchmark workflows call this first and measure its `candidate` output.
+# github.sha can merge the head into an old main, because GitHub refreshes the pull request merge
+# ref lazily. This resolves the current merge once, so every job of the run measures one commit.
+# The calling job must grant `pull-requests: read`.
+
+on:
+  workflow_call:
+    outputs:
+      candidate:
+        description: The merge commit that joins the current base tip and the event's pull request head.
+        value: ${{ jobs.resolve.outputs.candidate }}
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  resolve:
+    name: Resolve the current pull request merge
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.candidate.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/workflows/PullRequestMerge.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Resolve the current pull request merge
+        id: candidate
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          EVENT_MERGE_SHA: ${{ github.sha }}
+        run: >-
+          python3 scripts/workflows/PullRequestMerge.py resolve --repository "$REPOSITORY"
+          --pr "$PR_NUMBER" --head "$HEAD_SHA" --event-merge "$EVENT_MERGE_SHA"
