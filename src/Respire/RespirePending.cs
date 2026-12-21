@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
 using Respire.Internal;
@@ -37,7 +38,12 @@ public sealed class RespirePending<T> : IDispatchObservation
     // A retry uses failure-only state; terminal publication restores the original exception.
     private object? _failure;
     private int _errorAttempts;
-    private RespireEndpoint? _errorEndpoint;
+    // The failure endpoint as its parts: a nullable RespireEndpoint would add a flag and padding
+    // to every pending. A null host means no endpoint.
+    private string? _errorHost;
+    private int _errorPort;
+
+    internal static Action<object>? ObservationGateObserverForTests;
 
     internal RespireTelemetry.ErrorObservation Observation => new(this, 0);
 
@@ -46,6 +52,16 @@ public sealed class RespirePending<T> : IDispatchObservation
     private int ErrorAttempts => _failure is RetryObservation retry ? retry.Owner.RetryAttempts : _errorAttempts;
 
     private Exception? Failure => _failure is RetryObservation retry ? retry.Error : (Exception?)_failure;
+
+    private RespireEndpoint? ErrorEndpoint
+    {
+        get => _errorHost is null ? (RespireEndpoint?)null : new RespireEndpoint(_errorHost, _errorPort);
+        set
+        {
+            _errorHost = value?.Host;
+            _errorPort = value?.Port ?? 0;
+        }
+    }
 
     private sealed class RetryObservation(ErrorObservation.FinalOwner owner, Exception? error)
     {
@@ -73,7 +89,7 @@ public sealed class RespirePending<T> : IDispatchObservation
 
         try
         {
-            return _errorEndpoint;
+            return ErrorEndpoint;
         }
         finally { ExitObservationGate(); }
     }
@@ -86,7 +102,7 @@ public sealed class RespirePending<T> : IDispatchObservation
         {
             if ((Volatile.Read(ref _state) & ObservationClosed) == 0)
             {
-                _errorEndpoint = endpoint;
+                ErrorEndpoint = endpoint;
             }
         }
         finally { ExitObservationGate(); }
@@ -157,7 +173,7 @@ public sealed class RespirePending<T> : IDispatchObservation
 
             if (!overrideEndpoint)
             {
-                endpoint = _errorEndpoint;
+                endpoint = ErrorEndpoint;
             }
         }
         finally { ExitObservationGate(); }
@@ -225,6 +241,23 @@ public sealed class RespirePending<T> : IDispatchObservation
         }
     }
 
+    // True while nothing has recorded observation state on this pending: no attempts, no retry or
+    // failure, and not closed. Connection acquisition can record attempts through the observation
+    // (durable batches, backlog recovery), and the transport must then read them at admission.
+    // Only the owning batch calls this, after acquisition returns and before admission.
+    internal bool HasNoAdmissionObservationState
+        => (Volatile.Read(ref _state) & ObservationClosed) == 0 && _failure is null && _errorAttempts == 0;
+
+    // Standalone batch admission calls this instead of stamping through the observation gate.
+    // The batch has not handed this pending to the transport, and only the batch completes it,
+    // so no other thread reads or writes its observation state yet.
+    internal void RecordAdmissionEndpoint(RespireEndpoint? endpoint)
+    {
+        Debug.Assert((Volatile.Read(ref _state) & ObservationClosed) == 0,
+            "Ungated admission stamping requires an open, unpublished pending.");
+        ErrorEndpoint = endpoint;
+    }
+
     internal void Succeed(T value)
     {
         _value = value;
@@ -237,7 +270,7 @@ public sealed class RespirePending<T> : IDispatchObservation
 
         try
         {
-            RespireException.PopulateEndpoint(error, _errorEndpoint);
+            RespireException.PopulateEndpoint(error, ErrorEndpoint);
 
             if (_failure is RetryObservation retry)
             {
@@ -280,7 +313,7 @@ public sealed class RespirePending<T> : IDispatchObservation
             return false;
         }
 
-        _errorEndpoint = null;
+        _errorHost = null;
         return true;
     }
 
@@ -307,8 +340,8 @@ public sealed class RespirePending<T> : IDispatchObservation
             var failure = Failure;
             owner = _failure is RetryObservation retry ? retry.Owner : default;
             _failure = failure;
-            endpoint = _errorEndpoint;
-            _errorEndpoint = null;
+            endpoint = ErrorEndpoint;
+            _errorHost = null;
             Interlocked.Or(ref _state, ObservationClosed);
             error = faulted && (Interlocked.Or(ref _state, ErrorRecorded) & ErrorRecorded) == 0 ? failure : null;
         }
@@ -357,6 +390,7 @@ public sealed class RespirePending<T> : IDispatchObservation
     // is needed. Never run telemetry callbacks while holding this non-reentrant gate.
     private void EnterObservationGate()
     {
+        Volatile.Read(ref ObservationGateObserverForTests)?.Invoke(this);
         var spinner = new SpinWait();
 
         while (true)

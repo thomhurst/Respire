@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using Respire.Commands;
@@ -603,6 +604,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                             deadline: originalDeadline).ConfigureAwait(false);
                     }
 
+                    // The snapshot taken above keeps each op on observed admission, so attempts that
+                    // backlog recovery recorded on the first pending reach the transport.
                     return await RunStandaloneBatchAsync(connection, cancellationToken, originalDeadline).ConfigureAwait(false);
                 }, _ops[0].Observation).ConfigureAwait(false);
         }
@@ -905,15 +908,33 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         try
         {
-            for (var i = 0; i < _ops.Count; i++)
-            {
-                observations[i] = _ops[i].Observation;
-            }
-
             var circuits = _client.Core.Circuits;
             // Circuit-enabled queues acquire and observe each permit independently.
-            if (circuits is not null || _client.HasOptOutBypass || !connection.TryEnqueueMany(_ops, sends, observations, cancellationToken, deadline))
+            var tryBulk = circuits is null && !_client.HasOptOutBypass;
+            // Connection acquisition can record attempts on the first pending (durable batches
+            // pass its observation to pool selection and rental), and backlog replay snapshots
+            // every op. Either keeps the batch on observed admission.
+            var skipObservation = tryBulk && _ops.TrueForAll(static op => op.CanAdmitWithoutObservation);
+
+            if (skipObservation)
             {
+                // Every member goes to this connection with no prior attempts, so bulk admission
+                // skips the pending observation gate: each op records its endpoint directly, and
+                // the transport sees an empty observation with zero attempts.
+                observations.AsSpan(0, _ops.Count).Clear();
+            }
+            else
+            {
+                FillObservations(observations);
+            }
+
+            if (!tryBulk || !connection.TryEnqueueMany(_ops, sends, observations, cancellationToken, deadline))
+            {
+                if (skipObservation)
+                {
+                    FillObservations(observations);
+                }
+
                 // Await admission, not replies, so a full ring or credential fence cannot
                 // reverse this batch's queue order. The response thread frees ring slots
                 // without awaiting these reply tasks. Capacity waits share the same budget.
@@ -949,6 +970,14 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         {
             ArrayPool<ValueTask<RespValue>>.Shared.Return(sends, clearArray: true);
             ArrayPool<RespireTelemetry.ErrorObservation>.Shared.Return(observations, clearArray: true);
+        }
+    }
+
+    private void FillObservations(RespireTelemetry.ErrorObservation[] observations)
+    {
+        for (var i = 0; i < _ops.Count; i++)
+        {
+            observations[i] = _ops[i].Observation;
         }
     }
 
@@ -1474,6 +1503,15 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         protected Exception? SnapshotError => _attempt?.SnapshotError;
 
+        // Bulk admission may skip this op's observation gate only when no snapshot replays it and
+        // its pending has no recorded attempts, retry or failure.
+        internal bool CanAdmitWithoutObservation => _attempt is not { IsActive: true } && PendingHasNoAdmissionObservationState;
+
+        private protected abstract bool PendingHasNoAdmissionObservationState
+        {
+            get;
+        }
+
         public abstract RespireCommandRetryCategory RetryCategory
         {
             get;
@@ -1853,6 +1891,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
         public override RespireTelemetry.ErrorObservation Observation => _pending.Observation;
 
+        private protected override bool PendingHasNoAdmissionObservationState => _pending.HasNoAdmissionObservationState;
+
         public override bool TryGetClusterSlot(out int slot) => _command.TryGetClusterSlot(out slot);
 
         public override ValueTask<RespValue> StartClusterSend(
@@ -2079,6 +2119,8 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (SnapshotState is { } snapshot)
             {
+                // CanAdmitWithoutObservation keeps snapshot ops on observed admission.
+                Debug.Assert(!observation.IsEmpty, "A snapshot replay needs its pending's observation.");
                 var replay = new SnapshotCommand<TCommand>(bound, snapshot);
                 return connection.SendAsync(in replay, cancellationToken,
                     commandName: Operation, observation: observation, commandDeadline: deadline, admittedUnderWriteGate: admittedUnderWriteGate);
@@ -2086,7 +2128,17 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (TryUseScriptDigest(connection, out var digest))
             {
-                return StartScriptDigestSend(connection, digest, cancellationToken, observation, deadline, admittedUnderWriteGate);
+                // A digest send can fall back to EVAL later, so it keeps the pending's observation.
+                return StartScriptDigestSend(connection, digest, cancellationToken,
+                    observation.IsEmpty ? Observation : observation, deadline, admittedUnderWriteGate);
+            }
+
+            // Standalone batch admission passes an empty observation (see RunStandaloneBatchAsync).
+            // Record the endpoint the transport would have stamped, without the pending's gate.
+            if (observation.IsEmpty)
+            {
+                _pending.RecordAdmissionEndpoint(cancellationToken.IsCancellationRequested
+                    ? (RespireEndpoint?)null : new RespireEndpoint(connection.Host, connection.Port));
             }
 
             // TryCompleteSent or CompleteSendAsync reads the direct reply in place of this placeholder.
