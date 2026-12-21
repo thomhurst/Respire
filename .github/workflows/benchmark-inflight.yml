@@ -19,8 +19,16 @@ env:
   RunAnalyzers: 'false'
 
 jobs:
+  candidate:
+    if: github.event.label.name == 'run-inflight-benchmarks'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/resolve-pull-request-merge.yml
+
   inflight-comparison:
     if: github.event.label.name == 'run-inflight-benchmarks'
+    needs: candidate
     name: Compare in-flight FIFO (${{ matrix.suite }}, ${{ matrix.error-metrics }}, informational)
     strategy:
       fail-fast: false
@@ -60,14 +68,14 @@ jobs:
             11.0.x
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.candidate.outputs.candidate }}
           fetch-depth: 2
           path: candidate
       - name: Verify the immutable merge and derive its baseline
         id: revisions
         shell: python
         env:
-          MERGE_SHA: ${{ github.sha }}
+          MERGE_SHA: ${{ needs.candidate.outputs.candidate }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |

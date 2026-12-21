@@ -139,5 +139,60 @@ class WorkflowTests(unittest.TestCase):
                 self.assertIn(path.name, self.CALLERS)
 
 
+class ResolverWorkflowTests(unittest.TestCase):
+    """Benchmark workflows with their own comparison measure the resolved merge, not github.sha."""
+
+    RESOLVER = "./.github/workflows/resolve-pull-request-merge.yml"
+    RESOLVED = "${{ needs.candidate.outputs.candidate }}"
+    CALLERS = {
+        "benchmark-cluster-replica.yml",
+        "benchmark-cluster-routing.yml",
+        "benchmark-inflight.yml",
+        "benchmark-sentinel-routing.yml",
+        "benchmark-standalone-replica.yml",
+        "benchmark-transport.yml",
+    }
+
+    @staticmethod
+    def load(name):
+        text = (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+        return text, yaml.load(text, Loader=yaml.BaseLoader)
+
+    def test_resolver_exposes_the_resolved_merge(self):
+        text, workflow = self.load("resolve-pull-request-merge.yml")
+        self.assertIn("PullRequestMerge.py resolve", text)
+        self.assertEqual(workflow["on"]["workflow_call"]["outputs"]["candidate"]["value"],
+                         "${{ jobs.resolve.outputs.candidate }}")
+        self.assertEqual(workflow["jobs"]["resolve"]["outputs"]["candidate"],
+                         "${{ steps.candidate.outputs.candidate }}")
+
+    def test_callers_measure_the_resolved_merge(self):
+        for name in sorted(self.CALLERS):
+            with self.subTest(workflow=name):
+                text, workflow = self.load(name)
+                jobs = workflow["jobs"]
+                resolver = jobs.pop("candidate")
+                self.assertEqual(resolver["uses"], self.RESOLVER)
+                self.assertEqual(resolver["permissions"], {"contents": "read", "pull-requests": "read"})
+                self.assertNotIn("github.sha", text)
+                for job in jobs.values():
+                    needs = job["needs"]
+                    self.assertIn("candidate", [needs] if isinstance(needs, str) else needs)
+                    self.assertIn(self.RESOLVED, [step.get("with", {}).get("ref") for step in job["steps"]])
+
+    def test_no_label_triggered_benchmark_measures_the_event_merge(self):
+        # A resolver checks out github.sha only to run the script, with a sparse checkout.
+        for path in sorted((ROOT / ".github/workflows").glob("benchmark-*.yml")):
+            _, workflow = self.load(path.name)
+            if "pull_request" not in workflow["on"]:
+                continue
+            for name, job in workflow["jobs"].items():
+                for step in job.get("steps", []):
+                    options = step.get("with", {})
+                    if options.get("ref") == "${{ github.sha }}":
+                        with self.subTest(workflow=path.name, job=name):
+                            self.assertIn("scripts/workflows/PullRequestMerge.py", options.get("sparse-checkout", ""))
+
+
 if __name__ == "__main__":
     unittest.main()

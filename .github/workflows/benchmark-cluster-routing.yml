@@ -17,8 +17,16 @@ env:
   RunAnalyzers: 'false'
 
 jobs:
+  candidate:
+    if: github.event.label.name == 'run-cluster-ready-benchmarks'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/resolve-pull-request-merge.yml
+
   compare:
     if: github.event.label.name == 'run-cluster-ready-benchmarks'
+    needs: candidate
     name: Cluster ready routing (${{ matrix.framework }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -30,7 +38,7 @@ jobs:
       FRAMEWORK: ${{ matrix.framework }}
       REDIS_HOST: 127.0.0.1
       REDIS_PORT: 6380
-      EXPECTED_MERGE_SHA: ${{ github.sha }}
+      EXPECTED_MERGE_SHA: ${{ needs.candidate.outputs.candidate }}
       EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
       EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
@@ -81,7 +89,7 @@ jobs:
             11.0.x
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.candidate.outputs.candidate }}
           path: candidate
           persist-credentials: false
           fetch-depth: 2

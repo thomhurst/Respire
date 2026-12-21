@@ -19,11 +19,19 @@ env:
   RunAnalyzers: 'false'
 
 jobs:
+  candidate:
+    if: github.event.label.name == 'run-transport-benchmarks'
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/resolve-pull-request-merge.yml
+
   # Each metric mode splits its twenty-four cases into timing groups that run in parallel.
   # A group brackets baseline, candidate and baseline on its own runner, so its controls
   # still share hardware; transport-report combines every group into one result.
   transport-comparison:
     if: github.event.label.name == 'run-transport-benchmarks'
+    needs: candidate
     name: Measure transport ${{ matrix.group }} (${{ matrix.error-metrics }})
     strategy:
       fail-fast: false
@@ -97,7 +105,7 @@ jobs:
             11.0.x
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.candidate.outputs.candidate }}
           fetch-depth: 2
           path: request
           persist-credentials: false
@@ -105,7 +113,7 @@ jobs:
         id: revisions
         shell: python
         env:
-          MERGE_SHA: ${{ github.sha }}
+          MERGE_SHA: ${{ needs.candidate.outputs.candidate }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVENT_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
@@ -396,15 +404,15 @@ jobs:
         run: docker rm -f redis || true
 
   transport-report:
-    needs: transport-comparison
-    if: ${{ !cancelled() && github.event.label.name == 'run-transport-benchmarks' }}
+    needs: [candidate, transport-comparison]
+    if: ${{ !cancelled() && needs.candidate.result == 'success' }}
     name: Report transport acceptance comparison
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ needs.candidate.outputs.candidate }}
           path: request
           sparse-checkout: scripts/benchmarks
           persist-credentials: false
