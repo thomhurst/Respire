@@ -303,13 +303,23 @@ public class CacheMutationDispatchIntegrationTests(RedisTestContainer fixture)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var prefix = "dispatch-protocol:" + suffix + ":";
-        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(fixture.IsolatedConnectionString) with
-        { Protocol = RespireProtocol.Resp3, ClientSideCache = new() { TrackingMode = mode, KeyPrefixes = [prefix] } });
+        var options = RespireOptions.Parse(fixture.IsolatedConnectionString) with { Protocol = RespireProtocol.Resp3 };
         RespireKey key = prefix + "key";
+
+        // Seed before enabling tracking. Redis sends a broadcast invalidation after the SET reply, so a
+        // client that seeds its own key can start the next read first and then correctly not cache it.
+        await using (var writer = await RespireClient.ConnectAsync(options))
+        {
+            await writer.SetAsync(key, "original");
+        }
+
+        await using var client = await RespireClient.ConnectAsync(options with
+        {
+            ClientSideCache = new() { TrackingMode = mode, KeyPrefixes = [prefix] },
+        });
 
         try
         {
-            await client.SetAsync(key, "original");
             (await client.GetStringAsync(key)).Should().Be("original");
 
             foreach (var readOnly in new[] { true, false })
