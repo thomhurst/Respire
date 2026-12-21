@@ -89,12 +89,12 @@ public class UserGroupTests(RedisTestContainer fixture)
         await first.Manager.AddToGroupAsync(opened.Id, Editors);
         await second.Manager.AddToGroupAsync(editor.Id, Editors);
         // The caller holds none of the connections that move.
-        var groups = second.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var moves = second.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
 
         // A completed move is harmless to repeat, and so is a move to the same group.
-        await groups.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
-        await groups.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
-        await groups.MoveUserBetweenGroupsAsync("alice", Readers, Readers);
+        await moves.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
+        await moves.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
+        await moves.MoveUserBetweenGroupsAsync("alice", Readers, Readers);
 
         // Each group has its own message handler, so a later message on another channel cannot prove that a
         // group message was not sent to a connection. Group sends go to exactly these members.
@@ -134,7 +134,7 @@ public class UserGroupTests(RedisTestContainer fixture)
         await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
         await using var alice = await owner.ConnectAsync("alice", false);
         await owner.Manager.AddToGroupAsync(alice.Id, "editors");
-        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var moves = caller.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
         var subscribers = caller.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
         var manager = (RespireHubLifetimeManager<BackplaneTestHub>)owner.Manager;
 
@@ -156,11 +156,11 @@ public class UserGroupTests(RedisTestContainer fixture)
             if (leaveFirst)
             {
                 leaving = LeaveAsync();
-                moving = groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+                moving = moves.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
             }
             else
             {
-                moving = groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+                moving = moves.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
                 await WaitForSubscriptionWaiterAsync();
                 leaving = LeaveAsync();
             }
@@ -206,16 +206,16 @@ public class UserGroupTests(RedisTestContainer fixture)
             commandHook: reject);
         await using var alice = await owner.ConnectAsync("alice", false);
         await owner.Manager.AddToGroupAsync(alice.Id, "editors");
-        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var moves = caller.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
 
         reject.Armed = true;
-        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers"))
+        await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("alice", "editors", "readers"))
             .ThrowsExactly<TimeoutException>();
         reject.Armed = false;
         await caller.Manager.SendGroupAsync("editors", "message", ["still-editor"]);
         await alice.ExpectAsync("still-editor");
 
-        await groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+        await moves.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
         await AssertMembersAsync(owner, "editors");
         await AssertMembersAsync(owner, "readers", alice.Id);
         await caller.Manager.SendGroupAsync("readers", "message", ["readers"]);
@@ -424,17 +424,18 @@ public class UserGroupTests(RedisTestContainer fixture)
             TimeSpan.FromSeconds(5));
         await using var bob = await second.ConnectAsync("bob", false);
         var groups = first.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var moves = first.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
         var subscribers = first.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
 
         await groups.AddUserToGroupAsync("nobody", "room");
         await groups.RemoveUserFromGroupAsync("nobody", "room");
         await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["room"])).IsEmpty();
         await Assert.That(async () => await groups.AddUserToGroupAsync("", "room")).ThrowsExactly<ArgumentException>();
-        await groups.MoveUserBetweenGroupsAsync("nobody", "room", "other");
+        await moves.MoveUserBetweenGroupsAsync("nobody", "room", "other");
         await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["room", "other"])).IsEmpty();
-        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("", "room", "other")).ThrowsExactly<ArgumentException>();
-        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("bob", null!, "other")).ThrowsExactly<ArgumentNullException>();
-        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("bob", "room", null!)).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("", "room", "other")).ThrowsExactly<ArgumentException>();
+        await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("bob", null!, "other")).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("bob", "room", null!)).ThrowsExactly<ArgumentNullException>();
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
         await Assert.That(async () => await groups.RemoveUserFromGroupAsync("bob", "room", canceled.Token))

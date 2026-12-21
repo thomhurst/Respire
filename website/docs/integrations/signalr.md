@@ -249,8 +249,9 @@ client key prefix applies to these keys.
 A common way to reach a large audience is one group per resource, such as a document or a room:
 each authorized connection joins when it opens the resource, and each change is sent once to the
 group. Revoking access then means removing a user's connections from the group, wherever they are
-connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, so you do
-not need to track connection IDs yourself.
+connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, and
+`IRespireHubUserGroupMoves<THub>` for moving a user between groups, so you do not need to track
+connection IDs yourself.
 
 ```csharp
 using Microsoft.AspNetCore.SignalR;
@@ -265,12 +266,12 @@ async Task RevokeAsync<THub>(IRespireHubUserGroups<THub> userGroups, IHubContext
     await hub.Clients.Group(group).SendAsync("memberRemoved", userId, cancellationToken);
 }
 
-async Task DemoteAsync<THub>(IRespireHubUserGroups<THub> userGroups, string userId, string document,
+async Task DemoteAsync<THub>(IRespireHubUserGroupMoves<THub> userGroupMoves, string userId, string document,
     CancellationToken cancellationToken)
     where THub : Hub
 {
     // Only connections that have this document open are in its editors group, so only they move.
-    await userGroups.MoveUserBetweenGroupsAsync(userId, $"{document}:editors", $"{document}:readers",
+    await userGroupMoves.MoveUserBetweenGroupsAsync(userId, $"{document}:editors", $"{document}:readers",
         cancellationToken);
 }
 
@@ -300,9 +301,9 @@ These calls change only connections that exist when each server processes them. 
 user opens afterwards does not inherit the change, so keep the access check in your hub's join
 path, where each new connection joins the group.
 
-Use `MoveUserBetweenGroupsAsync` when a user's role changes within a resource. Removing the user from
-one group and adding them to the other would also add connections that never opened the resource. A
-move changes only connections in the source group:
+Use `IRespireHubUserGroupMoves<THub>.MoveUserBetweenGroupsAsync` when a user's role changes within a
+resource. Removing the user from one group and adding them to the other would also add connections
+that never opened the resource. A move changes only connections in the source group:
 
 - Each connection joins the destination before it leaves the source. A send during the move can reach
   it through both groups, and a failed join leaves it in the source group, where a repeated call finds it.

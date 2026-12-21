@@ -53,7 +53,9 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
         var groups = host.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
         await Assert.That(async () => await groups.AddUserToGroupAsync("alice", "{room}")).ThrowsExactly<NotSupportedException>();
         await Assert.That(async () => await groups.RemoveUserFromGroupAsync("alice", "{room}")).ThrowsExactly<NotSupportedException>();
-        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("alice", "{room}", "{other}")).ThrowsExactly<NotSupportedException>();
+        // The built-in service also exposes moves to callers that hold only the original interface.
+        var moves = (IRespireHubUserGroupMoves<BackplaneTestHub>)groups;
+        await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("alice", "{room}", "{other}")).ThrowsExactly<NotSupportedException>();
         await host.Manager.AddToGroupAsync(alice.Id, "{room}");
         await groups.SendGroupExceptUsersAsync("{room}", "message", ["skipped"], ["alice"]);
         await host.Manager.SendGroupAsync("{room}", "message", ["delivered"]);
