@@ -1,16 +1,15 @@
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 
 namespace Respire.Internal;
 
 internal static class ClusterHash
 {
     internal const int SlotCount = 16_384;
-    private const int StackallocThreshold = 256;
     private const int RemovalLeaseTagLength = 2;
-    private static readonly ushort[] Crc16Table = CreateCrc16Table();
+    private const char ReplacementCharacter = '\uFFFD';
+    // Four consecutive 256-entry tables. Table n advances a byte's CRC past n following bytes.
+    private static readonly ushort[] Crc16Tables = CreateCrc16Tables();
 
     internal static int GetSlot(string key)
     {
@@ -28,43 +27,7 @@ internal static class ClusterHash
             }
         }
 
-        ushort crc = 0;
-
-        foreach (var character in value)
-        {
-            if (character > 0x7f)
-            {
-                return GetUtf8Slot(value);
-            }
-
-            crc = Update(crc, (byte)character);
-        }
-
-        return crc & (SlotCount - 1);
-    }
-
-    private static int GetUtf8Slot(ReadOnlySpan<char> key)
-    {
-        var byteCount = Encoding.UTF8.GetByteCount(key);
-        byte[]? rented = null;
-        // stackalloc-audit[21cd7a0556be61dc]: init: Encoding.UTF8.GetBytes encodes all byteCount bytes;
-        // read: GetCrcSlot hashes bytes[..byteCount], the encoded bytes; failure: an encoder throw exits through finally before any read.
-        var bytes = byteCount <= StackallocThreshold
-            ? stackalloc byte[byteCount]
-            : (rented = ArrayPool<byte>.Shared.Rent(byteCount));
-
-        try
-        {
-            Encoding.UTF8.GetBytes(key, bytes);
-            return GetCrcSlot(bytes[..byteCount]);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented);
-            }
-        }
+        return ToSlot(Append(0, value));
     }
 
     internal static int GetSlot(ReadOnlySpan<byte> key)
@@ -82,78 +45,98 @@ internal static class ClusterHash
             }
         }
 
-        return GetCrcSlot(key);
+        return ToSlot(Append(0, key));
     }
 
     /// <summary>Hashes a selected binary tag without interpreting any nested braces.</summary>
     internal static int GetTagSlot(ReadOnlySpan<byte> first, ReadOnlySpan<byte> second)
-    {
-        ushort crc = 0;
+        => ToSlot(Append(Append(0, first), second));
 
-        foreach (var value in first)
-        {
-            crc = Update(crc, value);
-        }
+    /// <summary>Hashes a tag that starts in a binary prefix and ends in a text key.</summary>
+    internal static int GetMixedTagSlot(ReadOnlySpan<byte> first, ReadOnlySpan<char> second)
+        => ToSlot(Append(Append(0, first), second));
 
-        foreach (var value in second)
-        {
-            crc = Update(crc, value);
-        }
-
-        return crc & (SlotCount - 1);
-    }
-
-    /// <summary>Hashes a selected text tag, preserving UTF-16 pairs across the two segments.</summary>
+    /// <summary>Hashes the joined text, preserving a UTF-16 pair split across the two segments.</summary>
     internal static int GetTagSlot(ReadOnlySpan<char> first, ReadOnlySpan<char> second)
     {
-        ushort crc = 0;
-
-        foreach (var value in first)
+        if (first.IsEmpty || second.IsEmpty || !char.IsSurrogatePair(first[^1], second[0]))
         {
-            if (value > 0x7f)
-            {
-                return GetJoinedUtf8Slot(first, second);
-            }
-
-            crc = Update(crc, (byte)value);
+            return ToSlot(Append(Append(0, first), second));
         }
 
-        foreach (var value in second)
-        {
-            if (value > 0x7f)
-            {
-                return GetJoinedUtf8Slot(first, second);
-            }
-
-            crc = Update(crc, (byte)value);
-        }
-
-        return crc & (SlotCount - 1);
+        var crc = Append(0, first[..^1]);
+        crc = AppendSupplementary(crc, char.ConvertToUtf32(first[^1], second[0]));
+        return ToSlot(Append(crc, second[1..]));
     }
 
-    private static int GetJoinedUtf8Slot(ReadOnlySpan<char> first, ReadOnlySpan<char> second)
+    internal static int ToSlot(ushort crc) => crc & (SlotCount - 1);
+
+    /// <summary>Continues a CRC over binary data.</summary>
+    internal static ushort Append(ushort crc, ReadOnlySpan<byte> value)
     {
-        var length = checked(first.Length + second.Length);
-        char[]? rented = null;
-        // stackalloc-audit[9c7e85436c24a49e]: init: the two CopyTo calls fill tag[..first.Length] and tag[first.Length..length];
-        // read: GetUtf8Slot reads tag[..length], exactly the copied chars; failure: a copy throw exits through finally before any read.
-        Span<char> tag = length <= StackallocThreshold ? stackalloc char[length]
-            : (rented = ArrayPool<char>.Shared.Rent(length));
+        while (value.Length >= 4)
+        {
+            crc = Update(crc, value[0], value[1], value[2], value[3]);
+            value = value[4..];
+        }
 
-        try
+        foreach (var item in value)
         {
-            first.CopyTo(tag);
-            second.CopyTo(tag[first.Length..]);
-            return GetUtf8Slot(tag[..length]);
+            crc = Update(crc, item);
         }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<char>.Shared.Return(rented, clearArray: true);
-            }
-        }
+
+        return crc;
     }
+
+    /// <summary>
+    /// Continues a CRC over the UTF-8 encoding of text without encoding it to a buffer. An
+    /// unpaired surrogate hashes as U+FFFD, which is what <see cref="System.Text.Encoding.UTF8"/> writes.
+    /// </summary>
+    internal static ushort Append(ushort crc, ReadOnlySpan<char> value)
+    {
+        while (!value.IsEmpty)
+        {
+            if (value.Length >= 4 && (value[0] | value[1] | value[2] | value[3]) <= 0x7f)
+            {
+                crc = Update(crc, (byte)value[0], (byte)value[1], (byte)value[2], (byte)value[3]);
+                value = value[4..];
+                continue;
+            }
+
+            var character = value[0];
+
+            if (character <= 0x7f)
+            {
+                crc = Update(crc, (byte)character);
+            }
+            else if (character <= 0x7ff)
+            {
+                crc = Update(crc, (byte)(0xc0 | (character >> 6)));
+                crc = Update(crc, (byte)(0x80 | (character & 0x3f)));
+            }
+            else if (value.Length > 1 && char.IsSurrogatePair(character, value[1]))
+            {
+                crc = AppendSupplementary(crc, char.ConvertToUtf32(character, value[1]));
+                value = value[2..];
+                continue;
+            }
+            else
+            {
+                character = char.IsSurrogate(character) ? ReplacementCharacter : character;
+                crc = Update(crc, (byte)(0xe0 | (character >> 12)));
+                crc = Update(crc, (byte)(0x80 | ((character >> 6) & 0x3f)));
+                crc = Update(crc, (byte)(0x80 | (character & 0x3f)));
+            }
+
+            value = value[1..];
+        }
+
+        return crc;
+    }
+
+    private static ushort AppendSupplementary(ushort crc, int scalar)
+        => Update(crc, (byte)(0xf0 | (scalar >> 18)), (byte)(0x80 | ((scalar >> 12) & 0x3f)),
+            (byte)(0x80 | ((scalar >> 6) & 0x3f)), (byte)(0x80 | (scalar & 0x3f)));
 
     /// <summary>Finds a nonempty first hash tag before any pattern metacharacter.</summary>
     internal static bool TryGetFixedPatternSlot(ReadOnlySpan<byte> pattern, out int slot)
@@ -181,24 +164,12 @@ internal static class ClusterHash
                     return false; // Redis hashes the whole key after an empty first tag.
                 }
 
-                slot = GetCrcSlot(pattern[(open + 1)..index]);
+                slot = ToSlot(Append(0, pattern[(open + 1)..index]));
                 return true;
             }
         }
 
         return false;
-    }
-
-    private static int GetCrcSlot(ReadOnlySpan<byte> key)
-    {
-        ushort crc = 0;
-
-        foreach (var value in key)
-        {
-            crc = Update(crc, value);
-        }
-
-        return crc & (SlotCount - 1);
     }
 
     internal static void WriteRemovalLeaseTag(int slot, Span<byte> destination)
@@ -212,17 +183,27 @@ internal static class ClusterHash
         destination[1] = (byte)tag;
     }
 
-    // The table always has 256 entries and the index is masked to a byte, so skip the per-byte bounds check.
+    // Every index is a byte offset into one of the four 256-entry tables, so skip the bounds checks.
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static ushort Update(ushort crc, byte value)
-        => (ushort)((crc << 8) ^ Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Crc16Table),
+        => (ushort)((crc << 8) ^ Unsafe.Add(ref MemoryMarshal.GetArrayDataReference(Crc16Tables),
             (nuint)(uint)(((crc >> 8) ^ value) & 0xff)));
 
-    private static ushort[] CreateCrc16Table()
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static ushort Update(ushort crc, byte first, byte second, byte third, byte fourth)
     {
-        var table = new ushort[256];
+        ref var tables = ref MemoryMarshal.GetArrayDataReference(Crc16Tables);
+        return (ushort)(Unsafe.Add(ref tables, (nuint)(uint)(768 + ((crc >> 8) ^ first)))
+            ^ Unsafe.Add(ref tables, (nuint)(uint)(512 + ((crc & 0xff) ^ second)))
+            ^ Unsafe.Add(ref tables, (nuint)(uint)(256 + third))
+            ^ Unsafe.Add(ref tables, (nuint)(uint)fourth));
+    }
 
-        for (var value = 0; value < table.Length; value++)
+    private static ushort[] CreateCrc16Tables()
+    {
+        var tables = new ushort[4 * 256];
+
+        for (var value = 0; value < 256; value++)
         {
             var crc = (ushort)(value << 8);
 
@@ -231,10 +212,16 @@ internal static class ClusterHash
                 crc = (ushort)((crc & 0x8000) != 0 ? (crc << 1) ^ 0x1021 : crc << 1);
             }
 
-            table[value] = crc;
+            tables[value] = crc;
         }
 
-        return table;
+        for (var index = 256; index < tables.Length; index++)
+        {
+            var previous = tables[index - 256];
+            tables[index] = (ushort)((previous << 8) ^ tables[previous >> 8]);
+        }
+
+        return tables;
     }
 
     private static class RemovalLeaseTags
@@ -246,8 +233,8 @@ internal static class ClusterHash
             var tags = new ushort[SlotCount];
             Array.Fill(tags, ushort.MaxValue);
             var remaining = SlotCount;
-            // stackalloc-audit[08445d51344a36f0]: init: every iteration writes both bytes before use;
-            // read: Contains and GetCrcSlot read those 2 bytes; failure: the only throw is after the loop and reads nothing.
+            // stackalloc-audit[4c4fd58ac319fa59]: init: every iteration writes both bytes before use;
+            // read: Contains and Append read those 2 bytes; failure: the only throw is after the loop and reads nothing.
             Span<byte> candidateBytes = stackalloc byte[RemovalLeaseTagLength];
 
             for (var candidate = 0; candidate < ushort.MaxValue && remaining > 0; candidate++)
@@ -260,7 +247,7 @@ internal static class ClusterHash
                     continue;
                 }
 
-                var slot = GetCrcSlot(candidateBytes);
+                var slot = ToSlot(Append(0, candidateBytes));
 
                 if (tags[slot] == ushort.MaxValue)
                 {

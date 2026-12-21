@@ -235,7 +235,7 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
     {
         if (_kind == Kind.Prefixed)
         {
-            slot = GetPrefixedClusterSlot();
+            slot = _prefix!.GetSlot(_string, _bytes);
             return true;
         }
 
@@ -253,35 +253,6 @@ public readonly partial struct RespireValue : IEquatable<RespireValue>, ISpanFor
 
         slot = GetScalarClusterSlot();
         return true;
-    }
-
-    internal int GetPrefixedClusterSlot()
-    {
-        if (_prefix!.TryGetTaggedSlot(_string, _bytes, out var slot))
-        {
-            return slot;
-        }
-
-        var length = GetWireLength();
-        byte[]? rented = null;
-        // stackalloc-audit[838d53e54da07a09]: init: WriteWirePayload writes GetWireLength() bytes, the length used to size the buffer;
-        // read: only payload[..length] is read; failure: a writer throw exits through finally before any read,
-        // and the rented array is cleared on return.
-        Span<byte> payload = length <= StackallocThreshold ? stackalloc byte[length]
-            : (rented = ArrayPool<byte>.Shared.Rent(length));
-
-        try
-        {
-            WriteWirePayload(payload);
-            return ClusterHash.GetSlot(payload[..length]);
-        }
-        finally
-        {
-            if (rented is not null)
-            {
-                ArrayPool<byte>.Shared.Return(rented, clearArray: true);
-            }
-        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]

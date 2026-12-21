@@ -39,12 +39,13 @@ internal sealed class ClusterSlotFences
     // Invariant: a slot's version never decreases.
     private readonly long[] _versions = new long[ClusterHash.SlotCount];
     // The slot's version immediately before its current SMIGRATED chain began. Meaningful only
-    // while _chains[slot] is not null.
-    private readonly long[] _chainStarts = new long[ClusterHash.SlotCount];
+    // while _chains[slot] is not null. Allocated with _chains.
+    private long[]? _chainStarts;
     // Null when the latest owner change was not an SMIGRATED move (or the chain was closed).
     // Otherwise the moves of the current chain, newest first. Links are immutable and shared
-    // between slots that one migration moved together.
-    private readonly ChainLink?[] _chains = new ChainLink?[ClusterHash.SlotCount];
+    // between slots that one migration moved together. The array itself is null until the first
+    // SMIGRATED move, because most clusters never send one.
+    private ChainLink?[]? _chains;
 
     private sealed class ChainLink(
         RespireConnectionMultiplexer departed, RespireEndpoint departedEndpoint,
@@ -65,7 +66,11 @@ internal sealed class ClusterSlotFences
     internal void MarkOwnerChanged(int slot)
     {
         _versions[slot] = ClusterSlotMutationClock.Next();
-        _chains[slot] = null;
+
+        if (_chains is { } chains)
+        {
+            chains[slot] = null;
+        }
     }
 
     /// <summary>
@@ -86,9 +91,9 @@ internal sealed class ClusterSlotFences
             return true;
         }
 
-        var chain = _chains[slot];
+        var chain = _chains?[slot];
 
-        if (chain is null || _chainStarts[slot] > token)
+        if (chain is null || _chainStarts![slot] > token)
         {
             return true;
         }
@@ -126,6 +131,8 @@ internal sealed class ClusterSlotFences
     internal void RecordMigration(List<int> slots, RespireConnectionMultiplexer source, RespireEndpoint sourceEndpoint,
         RespireConnectionMultiplexer target, RespireEndpoint targetEndpoint, long token)
     {
+        var chains = _chains ??= new ChainLink?[ClusterHash.SlotCount];
+        var chainStarts = _chainStarts ??= new long[ClusterHash.SlotCount];
         // Slots moved together usually share their chain, so reuse the link built for the
         // previous slot when its predecessor matches.
         ChainLink? fresh = null;
@@ -135,7 +142,7 @@ internal sealed class ClusterSlotFences
         foreach (var slot in slots)
         {
             var prior = _versions[slot];
-            var previous = _chains[slot];
+            var previous = chains[slot];
 
             if (prior <= token)
             {
@@ -145,8 +152,8 @@ internal sealed class ClusterSlotFences
 
                 if (previous is null)
                 {
-                    _chainStarts[slot] = prior;
-                    _chains[slot] = fresh ??= new ChainLink(source, sourceEndpoint, target, targetEndpoint, token, null);
+                    chainStarts[slot] = prior;
+                    chains[slot] = fresh ??= new ChainLink(source, sourceEndpoint, target, targetEndpoint, token, null);
                     continue;
                 }
             }
@@ -159,7 +166,7 @@ internal sealed class ClusterSlotFences
             // A dependent move crossed the fence, or a newer move extended the chain.
             if (previous.Length >= MaxChainLength)
             {
-                _chains[slot] = null;
+                chains[slot] = null;
                 continue;
             }
 
@@ -169,7 +176,7 @@ internal sealed class ClusterSlotFences
                 lastExtended = new ChainLink(source, sourceEndpoint, target, targetEndpoint, token, previous);
             }
 
-            _chains[slot] = lastExtended;
+            chains[slot] = lastExtended;
         }
     }
 }

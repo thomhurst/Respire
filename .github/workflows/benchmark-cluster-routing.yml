@@ -178,6 +178,7 @@ jobs:
           expected = {f'Cluster{shape}{mode}' for shape in ('String', 'Integer', 'Bytes') for mode in ('Single', 'Concurrent50')}
           expected |= {'StandaloneStringSingle', 'StandaloneIntegerSingle'}
           expected |= {f'{prefix}Cluster{command}SameSlot' for prefix in ('', 'Split') for command in ('MGet', 'MSet')}
+          expected |= {'SplitClusterMGetCrossSlot', 'SplitClusterMSetCrossSlot'}
           revisions = dict(line.split('=', 1) for line in Path('comparison-revisions.txt').read_text().splitlines())
           counters = {}
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:

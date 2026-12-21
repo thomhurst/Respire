@@ -19,6 +19,8 @@ public class KeyPrefixBenchmarks
     private RespireKey _largeText;
     private RespireKey _largeBinary;
     private RespireKey _tagRemainder;
+    private readonly RespireKey _nonAscii = "user:profil-é:settings";
+    private readonly RespireKey _longKey = "service:region:tenant:entity:0123456789:0123456789:field";
     private string _prefix = "tenant:";
 
     [GlobalSetup]
@@ -80,6 +82,21 @@ public class KeyPrefixBenchmarks
 
     [Benchmark]
     public int SplitTagLargeTextSlot() => _splitTag.ResolveKey(_tagRemainder).ClusterSlot;
+
+    [Benchmark]
+    public int PrefixedTextSlot() => _prefixed.ResolveKey(_text).ClusterSlot;
+
+    [Benchmark]
+    public int PrefixedBinarySlot() => _prefixed.ResolveKey(_binary).ClusterSlot;
+
+    [Benchmark]
+    public int PlainTextSlot() => _text.ClusterSlot;
+
+    [Benchmark]
+    public int LongTextSlot() => _longKey.ClusterSlot;
+
+    [Benchmark]
+    public int NonAsciiTextSlot() => _nonAscii.ClusterSlot;
 
     private int WriteGet(RespireClient client, in RespireKey key)
     {

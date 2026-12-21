@@ -1,6 +1,7 @@
 using System.Net.Sockets;
 using System.Text;
 using Respire.Internal;
+using Respire.Protocol;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -203,6 +204,50 @@ public class ClusterMultiKeyTests
         await Assert.That((await fixture.Client.Strings.GetManyAsync(first, second)).SequenceEqual(new[] { "{a}one", "{e}two" })).IsTrue();
         await Assert.That(fixture.High.ReceivedCommands.Contains("MGET {a}one")).IsTrue();
         await Assert.That(fixture.High.ReceivedCommands.Contains("MGET {e}two")).IsTrue();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task MGetReturnsManySlotsInCallerOrder(bool cache)
+    {
+        await using var fixture = await Fixture.CreateAsync(cache: cache);
+        // Every slot has two keys, far apart in the request.
+        var names = Enumerable.Range(0, 60).Select(static index => $"{{s{index % 30}}}k{index}").ToArray();
+        var values = await fixture.Client.Strings.GetManyAsync([.. names.Select(static name => (RespireKey)name)]);
+        await Assert.That(values.SequenceEqual(names)).IsTrue();
+        var commands = fixture.Low.ReceivedCommands.Concat(fixture.High.ReceivedCommands)
+            .Where(static command => command.StartsWith("MGET ", StringComparison.Ordinal)).ToArray();
+        await Assert.That(commands.Length).IsEqualTo(30);
+        await Assert.That(commands.Contains("MGET {s7}k7 {s7}k37")).IsTrue();
+    }
+
+    [Test]
+    public async Task FirstFailedPartitionInCallerOrderIsReported()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Low.ReplyOverride = fixture.High.ReplyOverride = (_, command) => command.StartsWith("MSET ", StringComparison.Ordinal)
+            ? "-ERR rejected\r\n"u8.ToArray() : fixture.Reply(command);
+
+        foreach (var (first, second) in new[] { ("{a}one", "{b}two"), ("{b}two", "{a}one") })
+        {
+            var error = await Assert.That(async () => await fixture.Client.Strings.SetManyAsync((first, "1"), (second, "2")))
+                .ThrowsExactly<RespireClusterPartitionException>();
+            await Assert.That(error!.Slot).IsEqualTo(ClusterHash.GetSlot(first));
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ConversionFailureIsNotAPartitionFailure(bool cache)
+    {
+        await using var fixture = await Fixture.CreateAsync(cache: cache);
+        await Assert.That(async () => await fixture.Client.CachedGetManyAsync<string>(["{a}one", "{b}two"], default,
+                static (RespireClient _, in RespValue value) => throw new FormatException(value.AsString())))
+            .ThrowsExactly<FormatException>();
+        // The replies were released, so the connections still serve later requests.
+        await Assert.That((await fixture.Client.Strings.GetManyAsync("{a}one", "{b}two")).SequenceEqual(["{a}one", "{b}two"])).IsTrue();
     }
 
     [Test]

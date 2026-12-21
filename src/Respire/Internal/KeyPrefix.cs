@@ -7,6 +7,7 @@ namespace Respire.Internal;
 internal sealed class KeyPrefix
 {
     private const int HashTagsDisabled = -2;
+    private const int CrcUnknown = -1;
 
     internal string? Text
     {
@@ -19,7 +20,10 @@ internal sealed class KeyPrefix
     }
     private readonly int _tagStart;
     private readonly int _binaryTagStart;
-    private readonly int _fixedSlot;
+    // The slot of the prefix's own tag when that fixes every key's slot (0 or more). Otherwise
+    // CrcUnknown until the first untagged key, then CrcUnknown - 1 minus the CRC of Bytes. One
+    // field publishes the lazy value atomically, and views outside a cluster never compute it.
+    private int _fixedSlotOrCrc;
     private readonly bool _endsWithHighSurrogate;
 
     internal string? ScanOwnerPrefix
@@ -37,7 +41,7 @@ internal sealed class KeyPrefix
         _tagStart = text.IndexOf('{');
         _binaryTagStart = Bytes.AsSpan().IndexOf((byte)'{');
         var close = _tagStart < 0 ? -1 : text.AsSpan(_tagStart + 1).IndexOf('}');
-        _fixedSlot = close > 0 ? ClusterHash.GetSlot(text) : -1;
+        _fixedSlotOrCrc = close > 0 ? ClusterHash.GetSlot(text) : CrcUnknown;
         // An empty first tag disables tag selection, including later tags in the suffix.
         if (close == 0)
         {
@@ -114,7 +118,7 @@ internal sealed class KeyPrefix
         Bytes = ownedBytes;
         _tagStart = _binaryTagStart = Bytes.AsSpan().IndexOf((byte)'{');
         var close = _binaryTagStart < 0 ? -1 : Bytes.AsSpan(_binaryTagStart + 1).IndexOf((byte)'}');
-        _fixedSlot = close > 0 ? ClusterHash.GetSlot(Bytes) : -1;
+        _fixedSlotOrCrc = close > 0 ? ClusterHash.GetSlot(Bytes) : CrcUnknown;
 
         if (close == 0)
         {
@@ -159,87 +163,101 @@ internal sealed class KeyPrefix
         }
     }
 
-    /// <summary>Hashes only a nonempty first tag, including a tag split across the prefix boundary.</summary>
-    internal bool TryGetTaggedSlot(string? key, ReadOnlyMemory<byte> bytes, out int slot)
+    /// <summary>
+    /// Hashes the first nonempty tag, including a tag split across the prefix boundary, or the
+    /// whole wire key when there is none.
+    /// </summary>
+    internal int GetSlot(string? key, ReadOnlyMemory<byte> bytes)
     {
-        slot = _fixedSlot;
+        var fixedSlot = _fixedSlotOrCrc;
 
-        if (slot >= 0)
+        if (fixedSlot >= 0)
         {
-            return true;
+            return fixedSlot;
         }
 
-        if (_tagStart == HashTagsDisabled)
+        if (key is null)
+        {
+            return TrySelectTag(bytes.Span, _binaryTagStart, (byte)'{', (byte)'}', out var binaryTag, out var binaryJoined)
+                ? ClusterHash.GetTagSlot(binaryJoined ? Bytes.AsSpan(_binaryTagStart + 1) : default, binaryTag)
+                : ClusterHash.ToSlot(ClusterHash.Append(GetPrefixCrc(), bytes.Span));
+        }
+
+        // Braces are ASCII, so a text key's tag ends at the same place in its UTF-8 encoding.
+        if (TrySelectTag(key.AsSpan(), _binaryTagStart, '{', '}', out var tag, out var joined))
+        {
+            if (!joined)
+            {
+                return ClusterHash.GetTagSlot(default, tag);
+            }
+
+            return Text is null
+                ? ClusterHash.GetMixedTagSlot(Bytes.AsSpan(_binaryTagStart + 1), tag)
+                : ClusterHash.GetTagSlot(Text.AsSpan(_tagStart + 1), tag);
+        }
+
+        // The cached bytes end with a replacement character when the text ends with half a pair.
+        return JoinsSurrogatePair(key)
+            ? ClusterHash.GetTagSlot(Text.AsSpan(), key.AsSpan())
+            : ClusterHash.ToSlot(ClusterHash.Append(GetPrefixCrc(), key.AsSpan()));
+    }
+
+    /// <summary>The CRC of the prefix, from which an untagged key hashes only its own part.</summary>
+    private ushort GetPrefixCrc()
+    {
+        var value = _fixedSlotOrCrc;
+
+        if (value == CrcUnknown)
+        {
+            value = CrcUnknown - 1 - ClusterHash.Append(0, Bytes);
+            _fixedSlotOrCrc = value;
+        }
+
+        return (ushort)(CrcUnknown - 1 - value);
+    }
+
+    /// <summary>Finds the part of the first tag that lies in the key. The rest is in the prefix when joined.</summary>
+    private bool TrySelectTag<T>(ReadOnlySpan<T> key, int tagStart, T openBrace, T closeBrace,
+        out ReadOnlySpan<T> tag, out bool joined)
+        where T : IEquatable<T>
+    {
+        tag = default;
+        joined = tagStart >= 0;
+
+        if (tagStart == HashTagsDisabled)
         {
             return false;
         }
 
-        if (key is not null)
+        if (joined)
         {
-            // A binary prefix cannot be interpreted as UTF-16. The caller hashes the full
-            // wire payload for mixed representations when there is no cached fixed tag.
-            if (Text is null)
+            var close = key.IndexOf(closeBrace);
+
+            if (close < 0 || close == 0 && tagStart == Bytes.Length - 1)
             {
                 return false;
             }
 
-            if (!TrySelectTag<char>(Text.AsSpan(), key.AsSpan(), _tagStart, '{', '}', out var prefixTag, out var suffixTag))
-            {
-                return false;
-            }
-
-            slot = ClusterHash.GetTagSlot(prefixTag, suffixTag);
-        }
-        else
-        {
-            if (!TrySelectTag<byte>(Bytes, bytes.Span, _binaryTagStart, (byte)'{', (byte)'}', out var prefixTag, out var suffixTag))
-            {
-                return false;
-            }
-
-            slot = ClusterHash.GetTagSlot(prefixTag, suffixTag);
-        }
-
-        return true;
-    }
-
-    private static bool TrySelectTag<T>(ReadOnlySpan<T> prefix, ReadOnlySpan<T> suffix, int tagStart,
-        T openBrace, T closeBrace, out ReadOnlySpan<T> prefixTag, out ReadOnlySpan<T> suffixTag)
-        where T : IEquatable<T>
-    {
-        prefixTag = default;
-        suffixTag = default;
-
-        if (tagStart >= 0)
-        {
-            var close = suffix.IndexOf(closeBrace);
-            prefixTag = prefix[(tagStart + 1)..];
-
-            if (close < 0 || prefixTag.IsEmpty && close == 0)
-            {
-                return false;
-            }
-
-            suffixTag = suffix[..close];
+            tag = key[..close];
             return true;
         }
 
-        var open = suffix.IndexOf(openBrace);
+        var open = key.IndexOf(openBrace);
 
         if (open < 0)
         {
             return false;
         }
 
-        var tag = suffix[(open + 1)..];
-        var end = tag.IndexOf(closeBrace);
+        var tagged = key[(open + 1)..];
+        var end = tagged.IndexOf(closeBrace);
 
         if (end <= 0)
         {
             return false;
         }
 
-        suffixTag = tag[..end];
+        tag = tagged[..end];
         return true;
     }
 
