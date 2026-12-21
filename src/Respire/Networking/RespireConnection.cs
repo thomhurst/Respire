@@ -3944,7 +3944,16 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             // Publish the active stream before dequeuing it so retirement drain
                             // never observes an empty ring while the payload is still being read.
                             Volatile.Write(ref _activeBulkStreamPosition, _inflight.ConsumerPosition);
-                            Volatile.Write(ref _activeBulkStreamSource, streamSource);
+                            // Full fence: this loop or Abort sees the other's write, so no stream misses the abort.
+                            Interlocked.Exchange(ref _activeBulkStreamSource, streamSource);
+
+                            if (IsDead)
+                            {
+                                // Disposal can still be receiving. An unread payload would block this
+                                // loop, and closing the socket does not release that wait.
+                                streamSource.AbortPayload(Volatile.Read(ref _abortReason)
+                                    ?? new RespireConnectionException($"Connection to {Host}:{Port} closed.") { Endpoint = new(Host, Port) });
+                            }
 
                             try
                             {
@@ -5925,7 +5934,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
             if (_halfClosed)
             {
                 // The receive loop ends when the peer has read everything and closes.
-                await Task.WhenAny(_receiveTask, Task.Delay(_disposeDrainTimeout)).ConfigureAwait(false);
+                await _receiveTask.WaitAsync(_disposeDrainTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 CloseTransport();
             }
 

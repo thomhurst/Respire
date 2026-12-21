@@ -579,6 +579,38 @@ public class RespireConnectionTests
     }
 
     [Test]
+    public async Task FireAndForget_StreamedReplyDuringDisposalDoesNotBlockIt()
+    {
+        var resumeReads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new FakeRespServer(FakeRespServer.PongReply)
+        {
+            ReadGate = resumeReads.Task,
+            SuppressReply = _ => true,
+        };
+        // Not await using: a disposal that hangs must fail the bounded waits below.
+        var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions { DisposeDrainTimeout = TimeSpan.FromSeconds(30) });
+
+        var pendingStream = connection.SendBulkStreamAsync(
+            new Cmd1(Verbs.Get, "large"), CancellationToken.None, "GET").AsTask();
+        await connection.SendFireAndForgetAsync(new RawCommand(FakeRespServer.PingFrame));
+        var disposal = connection.DisposeAsync().AsTask();
+
+        // More than the payload pipe holds, so an unread stream would stop the receive loop.
+        var payloadLength = RespBulkPayloadPipe.PauseWriterThreshold * 4;
+        byte[] reply = [.. Encoding.ASCII.GetBytes($"${payloadLength}\r\n"), .. new byte[payloadLength], .. "\r\n"u8];
+        var sending = server.SendRawAsync(reply);
+
+        await Assert.That(async () => await pendingStream.WaitAsync(TimeSpan.FromSeconds(30)))
+            .Throws<RespireConnectionException>();
+        await sending.WaitAsync(TimeSpan.FromSeconds(30));
+        resumeReads.TrySetResult();
+        await disposal.WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(server.CommandsSeen).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task FireAndForget_DisposalStopsWaitingForPeerThatNeverReads()
     {
         var neverRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
