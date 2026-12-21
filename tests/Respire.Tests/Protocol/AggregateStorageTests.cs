@@ -282,8 +282,10 @@ public class AggregateStorageTests
         pos = 0;
         await Assert.That(parser.TryParse("?\r\n"u8, ref pos, out _, out _)).IsEqualTo(RespParseStatus.InvalidData);
         parser.Dispose();
-        await Assert.That(grown.All(value => value.Type == default)).IsTrue();
-        await Assert.That(nested.All(value => value.Type == default)).IsTrue();
+        // Aggregates whose children hold no references return their arrays uncleared, so a rented array can
+        // keep stale scalars in slots that these aggregates never used. Check only the used slots.
+        await Assert.That(grown.Take(completedChildren + 1).All(value => value.Type == default)).IsTrue();
+        await Assert.That(nested[0].Type == default).IsTrue();
     }
 
     private static IEnumerable<RespValue[]> FrameArrays(RespParseState parser)
