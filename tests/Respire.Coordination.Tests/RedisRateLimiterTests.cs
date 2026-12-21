@@ -495,6 +495,8 @@ public class RedisRateLimiterTests
 
         using var initial = await limiter.AcquireAsync(int.MaxValue);
         var first = limiter.AcquireAsync(int.MaxValue).AsTask();
+        // Both requests could otherwise reach Redis before either is queued, and queue in reply order.
+        await WaitForQueuedPermitsAsync(limiter, int.MaxValue);
 
         if (order == QueueProcessingOrder.OldestFirst)
         {
@@ -542,7 +544,7 @@ public class RedisRateLimiterTests
         await Assert.That(initial.IsAcquired).IsTrue();
 
         var oldest = limiter.AcquireAsync(1).AsTask();
-        await Task.Delay(20);
+        await WaitForQueuedPermitsAsync(limiter, 1);
         var newest = limiter.AcquireAsync(1).AsTask();
         using var evicted = await oldest.WaitAsync(TimeSpan.FromSeconds(1));
         await Assert.That(evicted.IsAcquired).IsFalse();
@@ -563,6 +565,16 @@ public class RedisRateLimiterTests
 
         await limiter.DisposeAsync();
         await Assert.That(async () => await queued).Throws<ObjectDisposedException>();
+    }
+
+    private static async Task WaitForQueuedPermitsAsync(RateLimiter limiter, int permits)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+
+        while (limiter.GetStatistics()!.CurrentQueuedCount != permits)
+        {
+            await Task.Delay(1, timeout.Token);
+        }
     }
 
     private static async Task WaitForRedisWindowPhaseAsync(RespireClient client, int widthMs, int minimum, int maximum)

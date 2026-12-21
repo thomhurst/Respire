@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from PrepareReadySendBaseline import git_environment, prepare
+from PrepareReadySendBaseline import PATCH_NAME, STRATEGY_ENTRY, git_environment, prepare
 
 
 class PrepareReadySendBaselineTests(unittest.TestCase):
@@ -25,16 +25,30 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
     def test_current_production_control_preserves_other_routes_and_records_evidence(self):
         self.assert_current_production_control()
 
-    def test_predecessor_control_preserves_standalone_backlog_helpers(self):
-        self.assert_current_production_control(standalone=True)
+    def test_edits_outside_the_primary_dispatch_do_not_need_a_new_control(self):
+        # Neighbours of the shared send on both sides, and a sender further down the file.
+        self.assert_current_production_control(edits=(
+            ('            && !ShouldSkipTracking(operation, in command)\n', ''),
+            ('            && !ScriptingEngineInfo.IsScriptingCommand(operation);\n', '            && true;\n'),
+            ('        var dispatched = false;\n', '        // Added line\n        var dispatched = false;\n'),
+            ('commandDeadline: commandDeadline, durationStarted: durationStarted', 'durationStarted: durationStarted'),
+        ))
 
-    def test_pre_optout_control_preserves_primary_backlog_helpers(self):
-        self.assert_current_production_control(before_optout=True)
-
-    def test_pre_redirect_control_preserves_primary_backlog_helpers(self):
-        self.assert_current_production_control(before_redirect=True)
+    def test_control_patch_contains_only_the_dispatch_it_restores(self):
+        patch_text = (Path(__file__).resolve().parent / PATCH_NAME).read_text()
+        changed = [line[1:] for line in patch_text.splitlines()
+                   if line[:1] in ('+', '-') and line[:3] not in ('+++', '---')]
+        declarations = [line for line in changed if line.startswith('    private ')]
+        self.assertEqual(declarations, [f'    private ValueTask<TResult> {STRATEGY_ENTRY}('])
 
     def test_uses_the_baselines_own_control_when_candidate_format_differs(self):
+        self.assert_baseline_control_fallback('class ReadySend { /* Raw only */ }\n')
+
+    def test_uses_a_baseline_control_that_deletes_the_strategy_file(self):
+        # Controls committed before the single-patch format moved the helpers and removed the file.
+        self.assert_baseline_control_fallback(None)
+
+    def assert_baseline_control_fallback(self, restored_strategy):
         client = 'src/Respire/RespireClient.cs'
         strategy = 'src/Respire/RespireClient.ReadySend.cs'
         patch_path = 'scripts/benchmarks/ReadySendStrategy.patch'
@@ -57,7 +71,10 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             git('add', '.')
             commit('Baseline strategy')
             (checkout / client).write_text('class Client { /* Direct dispatch */ }\n')
-            (checkout / strategy).unlink()
+            if restored_strategy is None:
+                (checkout / strategy).unlink()
+            else:
+                (checkout / strategy).write_text(restored_strategy)
             control = git('diff', '--binary', '-R', '--', client, strategy)
             git('restore', '--', client, strategy)
             (checkout / patch_path).write_bytes(control)
@@ -71,12 +88,17 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             self.assertEqual(recorded['patch_source'], 'baseline')
             self.assertEqual(recorded['patch_sha256'], hashlib.sha256(control).hexdigest())
             self.assertEqual((checkout / client).read_text(), 'class Client { /* Direct dispatch */ }\n')
-            self.assertFalse((checkout / strategy).exists())
+            if restored_strategy is None:
+                self.assertFalse((checkout / strategy).exists())
+                self.assertIsNone(recorded['after_sha256'][strategy])
+            else:
+                self.assertEqual((checkout / strategy).read_text(), restored_strategy)
 
     def test_unknown_strategy_drift_fails_without_changing_production(self):
-        self.assert_current_production_control(drift=True)
+        self.assert_current_production_control(
+            edits=(('UsesPrimaryBacklog', 'UsesUnknownBacklog'),), drift=True)
 
-    def assert_current_production_control(self, standalone=False, drift=False, before_optout=False, before_redirect=False):
+    def assert_current_production_control(self, edits=(), drift=False):
         repository = Path(__file__).resolve().parents[2]
         paths = ('src/Respire/RespireClient.cs', 'src/Respire/RespireClient.ReadySend.cs')
         with tempfile.TemporaryDirectory() as directory:
@@ -87,22 +109,10 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(repository / path, target)
             strategy = checkout / paths[1]
-            if standalone:
-                # The predecessor patch contains the complete prior strategy file.
-                # Reconstruct that exact source rather than guessing old helper names.
-                predecessor = (repository / 'scripts/benchmarks/ReadySendStrategy.Standalone.patch').read_text()
-                added_file = predecessor.split('diff --git ', 2)[1]
-                strategy.write_text('\n'.join(line[1:] for line in added_file.splitlines()
-                                              if line.startswith('+') and not line.startswith('+++')) + '\n')
-            if drift:
-                strategy.write_text(strategy.read_text().replace('UsesPrimaryBacklog', 'UsesUnknownBacklog'))
-            if before_optout:
-                strategy.write_text(strategy.read_text().replace('            && !ShouldSkipTracking(operation, in command)\n', ''))
-            if before_optout or before_redirect:
-                strategy.write_text(strategy.read_text().replace(
-                    '(!_core.Options.EnableReplicaRedirects || _core.Options.UseCluster)\n'
-                    '            && CommandRetries is null',
-                    '_core.CommandRetries is null'))
+            for old, new in edits:
+                text = strategy.read_text()
+                self.assertIn(old, text)
+                strategy.write_text(text.replace(old, new))
             ready = strategy.read_text()
             environment = git_environment()
 
@@ -125,47 +135,27 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             recorded = json.loads(evidence.read_text())
             self.assertEqual(recorded['baseline_commit'], git('rev-parse', 'HEAD'))
             self.assertEqual(recorded['before_sha256'], before)
-            patch_name = ('ReadySendStrategy.Standalone.patch' if standalone else
-                          'ReadySendStrategy.BeforeReplicaRedirects.patch' if before_redirect else
-                          'ReadySendStrategy.BeforeOptOut.patch' if before_optout else 'ReadySendStrategy.patch')
-            self.assertEqual(recorded['patch_file'], patch_name)
+            self.assertEqual(recorded['patch_file'], PATCH_NAME)
             self.assertEqual(recorded['patch_source'], 'candidate')
             self.assertEqual(recorded['patch_sha256'], hashlib.sha256(
-                (repository / 'scripts/benchmarks' / patch_name).read_bytes()).hexdigest())
-            self.assertEqual(recorded['after_sha256'][paths[0]], hashlib.sha256(
-                (checkout / paths[0]).read_bytes()).hexdigest())
-            self.assertIsNone(recorded['after_sha256'][paths[1]])
+                (repository / 'scripts/benchmarks' / PATCH_NAME).read_bytes()).hexdigest())
+            self.assertEqual(recorded['after_sha256'], {
+                path: hashlib.sha256((checkout / path).read_bytes()).hexdigest() for path in paths})
             self.assertEqual(set(git('diff', '--name-only').splitlines()), set(paths))
             self.assertEqual(evidence.with_suffix('.patch').read_text(), git('diff', '--binary') + '\n')
             control = (checkout / paths[0]).read_text()
-            if not standalone and not before_optout:
-                self.assertIn('&& !ShouldSkipTracking(operation, in command)', control)
-            if not standalone and not before_optout and not before_redirect:
-                self.assertIn('(!_core.Options.EnableReplicaRedirects || _core.Options.UseCluster)', control)
-                self.assertIn('&& CommandRetries is null && !RespireTelemetry.Source.HasListeners()', control)
-            # Compare complete relocated blocks, so ownership behavior cannot drift
+            restored = strategy.read_text()
+            # Only the shared send may differ, so ownership behavior cannot drift
             # while the names and interfaces still happen to compile.
-            mutation_helpers = ready[ready.index('    // A typed source reports'):
-                                     ready.index('    private readonly struct RawReadySend')]
-            typed_helpers = ready[ready.index('    private readonly struct StringReadySend'):
-                                  ready.rindex('\n}')]
-            backlog_helpers = ready[ready.index('    private async ValueTask<TResult> SendBackloggedReadyAsync'):
-                                    ready.index('    // A typed source reports')]
-            raw_sender = ready[ready.index('    private readonly struct RawReadySend'):
-                               ready.index('    private readonly struct StringReadySend')]
-            self.assertIn(mutation_helpers, control)
-            self.assertIn(typed_helpers, control)
-            self.assertIn(backlog_helpers, control)
-            self.assertIn(raw_sender, control)
-            raw_start = control.index('    private ValueTask<RespValue> SendOnReadyPrimaryAsync')
-            raw_body = control[raw_start:control.index('    private async ValueTask<TResult> SendBackloggedReadyAsync', raw_start)]
+            section_start = '    private ValueTask<RespValue> SendOnReadyPrimaryAsync'
+            section_end = '    private async ValueTask<TResult> SendBackloggedReadyAsync'
+            self.assertEqual(restored[:restored.index(section_start)], ready[:ready.index(section_start)])
+            self.assertEqual(restored[restored.index(section_end):], ready[ready.index(section_end):])
+            raw_body = restored[restored.index(section_start):restored.index(section_end)]
             expected_selection = '''            connection = UsesPrimaryBacklog && !CommandDispatchAdmission<TCommand>.IsConnectionProtocol(in command)
                 && !CursorCommandMetadata.IsServerCursorContinuation(in command)
                 ? SelectPrimaryBacklogConnection(cancellationToken)
                 : GetCircuitAwareConnection(multiplexer, cancellationToken);'''
-            if standalone:
-                expected_selection = expected_selection.replace('UsesPrimaryBacklog', 'UsesStandaloneBacklog').replace(
-                    'SelectPrimaryBacklogConnection', 'SelectStandaloneConnection')
             self.assertIn(expected_selection, raw_body)
             self.assertIn('''        if (connection is null)
         {
@@ -173,11 +163,8 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
                 new RawReadySend(this, observation), default, null, default, false, observation);
         }''', raw_body)
             self.assertIn('return SendOnConnectionAsync(operation, connection, command, cancellationToken, observation: observation);', raw_body)
-            # Later replica, cluster, circuit and mutation ownership contracts remain available.
-            for marker in ('TryDispatchReplica', 'SendOnReadyClusterAsync', 'SendCircuitReadyAsync',
-                           'CompleteObservedMutationAsync', 'IReadySend<TResult>'):
-                self.assertIn(marker, control)
-            self.assertNotIn('SendOnReadyPrimaryAsync<TCommand, TResult, TSend>', control)
+            for source in (control, restored):
+                self.assertNotIn(STRATEGY_ENTRY, source)
             for method, result, sender, send in (
                 ('ConvertResponseCoreAsync', 'TResult',
                  'ConvertedReadySend<TState, TResult>',
@@ -191,7 +178,7 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             ):
                 with self.subTest(method=method):
                     start = control.index(f' {method}<')
-                    body = control[start:control.index('\n    private ', start)]
+                    body = control[start:control.index('\n    }\n', start)]
                     sender_value = ('new ConvertedReadySend<TState, TResult>(state, converter, transferOwnership)'
                                     if method == 'ConvertResponseCoreAsync' else
                                     'sender' if method == 'StringOrNullCoreAsync' else 'default')
@@ -250,9 +237,6 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
                     return CaptureReadySendFailure<{result}>(error);
                 }}
 '''
-                    if standalone:
-                        expected = expected.replace('UsesPrimaryBacklog', 'UsesStandaloneBacklog').replace(
-                            'SelectPrimaryBacklogConnection', 'SelectStandaloneConnection')
                     primary_start = body.index('                var durationStarted =')
                     primary_end = body.index('            }\n            else if', primary_start)
                     self.assertEqual(body[primary_start:primary_end], expected)
