@@ -163,6 +163,25 @@ public class ProtectedCacheParityTests(RedisTestContainer fixture)
         await Assert.That(await client.ExistsAsync(key)).IsFalse();
     }
 
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task InterfaceViewsReplaceAndReadThePrefixedEntry(bool useFake)
+    {
+        await using var fake = useFake ? new RespireFakeServer() : null;
+        await using var client = await ConnectAsync(fake);
+        string prefix = Guid.NewGuid() + ":";
+        IRespireClient view = client.WithKeyPrefix(prefix).WithoutClientCache();
+
+        await view.SetProtectedAsync("key", "value", Options, Ttl);
+
+        var read = await view.GetProtectedAsync<string>("key");
+        await Assert.That(read.Value).IsEqualTo("value");
+        await Assert.That(read.IsStale).IsFalse();
+        await Assert.That((await client.GetProtectedAsync<string>(prefix + "key")).Value).IsEqualTo("value");
+        await Assert.That((await client.GetProtectedAsync<string>("key")).Found).IsFalse();
+    }
+
     private ValueTask<RespireClient> ConnectAsync(RespireFakeServer? fake)
     {
         return RespireClient.ConnectAsync(fake?.CreateOptions() ?? RespireOptions.Parse(fixture.IsolatedConnectionString));

@@ -1,0 +1,15 @@
+{
+  "Surfaces": [
+    {
+      "Type": "Respire.RespireProtectedCacheExtensions",
+      "OwnerType": "Respire.RespireProtectedCacheExtensions",
+      "Members": [
+        "GetProtectedAsync`1(this IRespireClient,RespireKey,CancellationToken):ValueTask<RespireProtectedCacheResult<T>>",
+        "SetProtectedAsync`1(this IRespireClient,RespireKey,T,RespireCacheAsideOptions,RespireExpiry,CancellationToken):ValueTask"
+      ],
+      "Contract": "Checks for the capability, then forwards to the client's own GETPROTECTED or SETPROTECTED caller, which owns the failure. A null or unsupported client is rejected before any command caller starts."
+    }
+  ],
+  "Boundaries": [],
+  "NonRoutes": []
+}

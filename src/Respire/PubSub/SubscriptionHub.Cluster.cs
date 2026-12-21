@@ -925,7 +925,7 @@ internal sealed partial class SubscriptionHub
 
     private void RequestShardedRecoveryLocked(PrimarySubscriptionConnection primary)
     {
-        if (_disposed || _shardedExhaustion is not null || !Routes(RespireSubscriptionKind.Sharded).Names.Any())
+        if (_disposed || _shardedExhaustion is not null || Routes(RespireSubscriptionKind.Sharded).IsEmpty)
         {
             return;
         }

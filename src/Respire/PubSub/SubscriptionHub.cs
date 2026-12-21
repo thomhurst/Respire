@@ -672,6 +672,14 @@ internal sealed partial class SubscriptionHub : IAsyncDisposable
         }
     }
 
+    /// <summary>Removes the subscription from its routes and returns the names left without a subscriber.</summary>
+    /// <remarks>
+    /// Complete the subscription's buffer before you call this method. <see cref="Deliver"/> reads routes
+    /// without <c>_gate</c>, so a delivery that already read the old subscriber array can write to this
+    /// subscription after its route is gone. Only the completed buffer rejects that late message.
+    /// Cluster sharded routes are the exception: <c>DeliverPrimary</c> reads them and writes to the buffers
+    /// under <c>_gate</c>, so a grouped activation can remove its routes and retry with the buffer open.
+    /// </remarks>
     private List<(RespireSubscriptionKind Kind, RespireChannel Name)> RemoveRoutes(RespireSubscription subscription)
     {
         var releasedRoutes = new List<(RespireSubscriptionKind Kind, RespireChannel Name)>();
