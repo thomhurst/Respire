@@ -10,6 +10,7 @@ from unittest import mock
 
 import yaml
 
+import EarlierRegressions
 from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX,
                              REPEAT_RUNTIME_ENVIRONMENT, ROOT,
                              LAUNCH_ALLOCATIONS, SKIPPED_BASELINE, changed_classes, confirm, detect, fallback_files, identity, judge,
@@ -413,6 +414,41 @@ class MatrixTests(unittest.TestCase):
             outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
             self.assertEqual([item["name"] for item in json.loads(outputs["matrix"])["include"]], ["parser"])
             self.assertIn("the core `fallback-classes` only", (root / "summary").read_text())
+
+    def plan_with_earlier(self, changed, earlier):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            catalog = {**SAMPLE, "fallback-classes": ["parser"]}
+            (root / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+            (root / "changed.txt").write_text(changed + "\n", encoding="utf-8")
+            (root / "earlier.json").write_text(json.dumps(earlier), encoding="utf-8")
+            environment = {"GITHUB_OUTPUT": str(root / "output"), "GITHUB_STEP_SUMMARY": str(root / "summary")}
+            with mock.patch.dict(os.environ, environment), mock.patch("builtins.print"):
+                self.assertEqual(main(["plan", "--catalog", str(root / "catalog.json"), "--changed", str(root / "changed.txt"),
+                                       "--earlier", str(root / "earlier.json")]), 0)
+            outputs = dict(line.split("=", 1) for line in (root / "output").read_text().splitlines())
+            names = [item["name"] for item in json.loads(outputs["matrix"])["include"]]
+            self.assertEqual(outputs["count"], str(len(names)))
+            return names, (root / "summary").read_text()
+
+    def test_plan_adds_an_earlier_regressed_class_outside_the_fallback_classes(self):
+        run = {"run": 192, "url": "https://example.test/192"}
+        names, text = self.plan_with_earlier("src/Respire/RespireClient.cs", {"cache": run})
+        self.assertEqual(names, ["parser", "cache"])
+        self.assertIn("| parser | `src/Respire/RespireClient.cs` |", text)
+        self.assertIn("| cache | suspected regression in [run 192](https://example.test/192) |", text)
+        self.assertIn("1 of them only because an earlier run", text)
+
+    def test_plan_measures_an_earlier_regressed_class_when_no_file_selects_any(self):
+        run = {"run": 7, "url": "https://example.test/7"}
+        self.assertEqual(self.plan_with_earlier("docs/README.md", {"cache": run})[0], ["cache"])
+        self.assertEqual(self.plan_with_earlier("docs/README.md", {})[0], [])
+
+    def test_plan_reports_an_earlier_regressed_class_that_left_the_catalog(self):
+        run = {"run": 7, "url": "https://example.test/7"}
+        names, text = self.plan_with_earlier("docs/README.md", {"gone": run})
+        self.assertEqual(names, [])
+        self.assertIn("not measured: gone ([run 7](https://example.test/7))", text)
 
     def test_summary_lists_fallback_files(self):
         changed = ["src/Respire/RespireClient.cs"]
@@ -944,6 +980,23 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(self.workflow["on"]["pull_request"]["types"], ["labeled"])
         for name in ("plan", "verdict"):
             self.assertIn(f"github.event.label.name == '{label}'", self.workflow["jobs"][name]["if"])
+
+    def test_plan_reads_the_classes_that_earlier_runs_flagged(self):
+        job = self.workflow["jobs"]["plan"]
+        self.assertEqual(job["permissions"]["actions"], "read")
+        runs = [step.get("run", "") for step in job["steps"]]
+        collect = next(index for index, run in enumerate(runs) if "EarlierRegressions.py" in run)
+        plan = next(index for index, run in enumerate(runs) if "PerformanceGate.py plan" in run)
+        self.assertLess(collect, plan)
+        self.assertIn("--output earlier-regressions.json", runs[collect])
+        self.assertIn("--earlier earlier-regressions.json", runs[plan])
+
+    def test_job_names_match_the_ones_that_earlier_regressions_reads(self):
+        jobs = self.workflow["jobs"]
+        self.assertEqual(jobs["assess"]["name"], EarlierRegressions.ASSESS_JOB)
+        self.assertEqual(jobs["compare"]["name"], "${{ matrix.name }}")
+        self.assertEqual(jobs["repeat"]["name"], EarlierRegressions.REPEAT_JOB_PREFIX + "${{ matrix.name }}")
+        self.assertEqual(WORKFLOW.name, EarlierRegressions.WORKFLOW)
 
     def test_repeat_runs_suspected_classes_with_the_same_inputs_and_a_different_code_layout(self):
         jobs = self.workflow["jobs"]

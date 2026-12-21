@@ -33,18 +33,28 @@ class ClaudeReviewTests(unittest.TestCase):
                 self.assertEqual(output, "")
 
     def test_rejects_missing_or_invalid_output_without_logging_review_content(self):
-        for review in (
-            None,
-            {"body": "private review"},
-            {"body": "private review", "verdict": "invalid verdict"},
-            {"body": " ", "verdict": "CLEAR"},
-            {"body": "private review\0", "verdict": "CLEAR"},
-            {"body": "private review\n<!-- review_verdict: BLOCKING -->", "verdict": "CLEAR"},
+        empty = "the body is missing or empty"
+        verdict = "is not CLEAR or BLOCKING"
+        for review, message in (
+            (None, "did not return a structured review"),
+            ({"verdict": "CLEAR"}, empty),
+            ({"body": ["private review"], "verdict": "CLEAR"}, empty),
+            ({"body": " ", "verdict": "CLEAR"}, empty),
+            ({"body": "private review\0", "verdict": "CLEAR"}, "the body contains a NUL character"),
+            ({"body": "private review\n<!-- review_verdict: BLOCKING -->", "verdict": "CLEAR"},
+             "the body already contains a REVIEW_VERDICT marker"),
+            ({"body": "private review"}, f"the verdict {verdict}"),
+            ({"body": "private review", "verdict": ["CLEAR"]}, f"the verdict {verdict}"),
+            ({"body": "private review", "verdict": "APPROVED"}, f"the verdict (APPROVED) {verdict}"),
+            ({"body": "private review", "verdict": "private review"}, f"the verdict {verdict}"),
+            ({"body": "private review", "verdict": "x\n::warning::y"}, f"the verdict {verdict}"),
         ):
             with self.subTest(review=review):
                 status, helper, output = self.publish([result(review)])
                 self.assertEqual(status, 1)
                 helper.assert_not_called()
+                self.assertIn(message, output)
+                self.assertEqual(len(output.splitlines()), 1)
                 self.assertNotIn("private review", output)
 
     def test_rejects_failed_or_missing_terminal_result(self):

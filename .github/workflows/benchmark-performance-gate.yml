@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read
       contents: read
       pull-requests: read
     outputs:
@@ -68,6 +69,16 @@ jobs:
           if git cat-file -e HEAD^1:benchmarks/performance-gate.json 2>/dev/null; then
             git show HEAD^1:benchmarks/performance-gate.json > base-catalog.json
           fi
+      # A class that an earlier run of this pull request flagged stays selected until a run measures
+      # it without a suspected case, even when this head's changed files no longer select it.
+      - name: List the classes that earlier runs flagged
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: >-
+          python3 scripts/workflows/EarlierRegressions.py --repository "$REPOSITORY" --pr "$PR_NUMBER"
+          --run-number "$GITHUB_RUN_NUMBER" --output earlier-regressions.json
       - name: Plan the comparison matrix
         id: plan
         shell: bash
@@ -77,7 +88,8 @@ jobs:
           if [ -f base-catalog.json ]; then
             base=(--base-catalog base-catalog.json)
           fi
-          python3 scripts/workflows/PerformanceGate.py plan --changed changed-files.txt "${base[@]}"
+          python3 scripts/workflows/PerformanceGate.py plan --changed changed-files.txt \
+            --earlier earlier-regressions.json "${base[@]}"
 
   compare:
     name: ${{ matrix.name }}
