@@ -70,6 +70,110 @@ public class ClusterHashTests
         }
 
         await Assert.That(ClusterHash.GetTagSlot("hash_"u8, "tag"u8)).IsEqualTo(2515);
+        await Assert.That(ClusterHash.GetMixedTagSlot("hash_"u8, "tag".AsSpan())).IsEqualTo(2515);
+    }
+
+    [Test]
+    public async Task EveryLengthAndSplitMatchesABitwiseCrc()
+    {
+        var random = new Random(3326);
+        var data = new byte[67];
+        random.NextBytes(data);
+
+        for (var length = 0; length <= data.Length; length++)
+        {
+            var expected = BitwiseCrc(data.AsSpan(0, length));
+
+            for (var split = 0; split <= length; split++)
+            {
+                var actual = ClusterHash.Append(ClusterHash.Append(0, data.AsSpan(0, split)), data.AsSpan(split, length - split));
+
+                if (actual != expected)
+                {
+                    Assert.Fail($"Length {length} split at {split}: expected {expected:X4}, got {actual:X4}.");
+                }
+            }
+        }
+
+        await Assert.That(ClusterHash.Append(0, "123456789"u8)).IsEqualTo((ushort)0x31C3);
+    }
+
+    [Test]
+    public async Task TextCrcMatchesTheEncodedBytes()
+    {
+        // Cover every UTF-8 length boundary and both unpaired surrogate halves.
+        const string alphabet = "a}0\u007F\u0080\u07FF\u0800\uFFFF\uD800\uDBFF\uDC00\uDFFF";
+        var random = new Random(3326);
+
+        for (var iteration = 0; iteration < 20_000; iteration++)
+        {
+            var text = string.Create(random.Next(0, 12), random, static (span, source) =>
+            {
+                foreach (ref var character in span)
+                {
+                    character = alphabet[source.Next(alphabet.Length)];
+                }
+            });
+
+            if (ClusterHash.Append(0, text.AsSpan()) != ClusterHash.Append(0, Encoding.UTF8.GetBytes(text)))
+            {
+                Assert.Fail($"Text CRC differs for {Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(text))}.");
+            }
+        }
+
+        await Assert.That(ClusterHash.Append(0, "é".AsSpan())).IsEqualTo(ClusterHash.Append(0, "é"u8));
+    }
+
+    [Test]
+    public async Task PrefixedSlotsMatchTheMaterializedKey()
+    {
+        string[] prefixes =
+        [
+            "", "tenant:", "é:", "a\uD83D", "{", "a{", "a{b", "a{é", "a{b\uD83D", "{}", "a{}{b}", "a{b}c", "}", "a}b{", "{{",
+        ];
+        string[] keys =
+        [
+            "", "key", "a-longer-untagged-key", "é", "\uDE00", "\uDE00rest", "\uDE00{t}", "}", "}rest", "b}", "é}x", "\uDE00}x",
+            "{t}", "{}", "{}{t}", "x{t}y", "{t", "x{é}y", "{", "{{t}}", "}{t}",
+        ];
+
+        foreach (var text in prefixes)
+        {
+            foreach (var prefix in new[] { new KeyPrefix(text), new KeyPrefix(Encoding.UTF8.GetBytes(text)) })
+            {
+                foreach (var key in keys)
+                {
+                    var bytes = Encoding.UTF8.GetBytes(key);
+
+                    if (prefix.GetSlot(key, default) != ClusterHash.GetSlot(prefix.Materialize(key, default))
+                        || prefix.GetSlot(null, bytes) != ClusterHash.GetSlot(prefix.Materialize(null, bytes)))
+                    {
+                        Assert.Fail($"Prefix {prefix.Text is null} {Escape(text)} and key {Escape(key)} hash to another slot.");
+                    }
+                }
+            }
+        }
+
+        await Assert.That(new KeyPrefix("foo").GetSlot("bar", default)).IsEqualTo(ClusterHash.GetSlot("foobar"));
+
+        static string Escape(string value) => Convert.ToHexString(Encoding.BigEndianUnicode.GetBytes(value));
+    }
+
+    private static ushort BitwiseCrc(ReadOnlySpan<byte> data)
+    {
+        ushort crc = 0;
+
+        foreach (var value in data)
+        {
+            crc ^= (ushort)(value << 8);
+
+            for (var bit = 0; bit < 8; bit++)
+            {
+                crc = (ushort)((crc & 0x8000) != 0 ? (crc << 1) ^ 0x1021 : crc << 1);
+            }
+        }
+
+        return crc;
     }
 
     [Test]

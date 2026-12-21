@@ -2415,43 +2415,33 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         }
 
         return CommandHookScope.RunAsync(hook, "MGET", cancellationToken,
-            (Client: this, Keys: resolved, Token: cancellationToken, Converter: converter, Observe: observeErrors, Observation: observation),
+            (Client: this, Keys: resolved, Token: cancellationToken, Converter: converter, Observe: observeErrors, Observation: observation, Slot: slot),
             static s => s.Client.CachedGetManyUnhookedAsync(s.Keys, s.Token, s.Converter,
-                keysResolved: true, observeErrors: s.Observe, observation: s.Observation));
+                keysResolved: true, observeErrors: s.Observe, observation: s.Observation, validatedSlot: s.Slot));
     }
 
+    // validatedSlot is the slot every key is already known to hash to, or null to hash the keys here.
     private ValueTask<TResult[]> CachedGetManyUnhookedAsync<TResult>(
         ReadOnlySpan<RespireKey> keys,
         CancellationToken cancellationToken,
         ResponseConverter<RespireClient, TResult> converter,
         bool keysResolved = false,
-        bool observeErrors = true, RespireTelemetry.ErrorObservation observation = default)
+        bool observeErrors = true, RespireTelemetry.ErrorObservation observation = default,
+        int? validatedSlot = null)
     {
         var owner = observation.IsEmpty && observeErrors ? DispatchResponseSource<TResult[]>.Start() : null;
         observation = owner?.Observation ?? observation;
 
         try
         {
-            if (PlanMGetPartitions(keys, keysResolved) is { } groups)
+            var cache = _readFrom == RespireReadFrom.Primary ? ReadCache : null;
+
+            if (validatedSlot is null && PlanMGetPartitions(keys, keysResolved, out validatedSlot) is { } groups)
             {
-                var split = ConvertClusterPartitionsAsync("MGET", new CmdN(Verbs.MGet, []), groups, cancellationToken,
-                    (Client: this, Converter: converter),
-                    static ((RespireClient Client, ResponseConverter<RespireClient, TResult> Converter) state, in RespValue response) =>
-                    {
-                        var values = response.AsArray();
-                        var result = new TResult[values.Length];
-
-                        for (var index = 0; index < values.Length; index++)
-                        {
-                            result[index] = state.Converter(state.Client, in values[index]);
-                        }
-
-                        return result;
-                    }, transferOwnership: false, observation, cachedMGet: true);
+                var split = GetManyFromPartitionsAsync(groups, cancellationToken, converter, observation, cached: cache is not null);
                 return owner is null ? split : owner.Attach(split);
             }
 
-            var cache = _readFrom == RespireReadFrom.Primary ? ReadCache : null;
             ValueTask<TResult[]> response;
 
             if (keys.Length == 0)
@@ -2477,13 +2467,17 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             else if (cache is null)
             {
                 var arguments = new RespireValue[keys.Length];
-                int? clusterSlot = null;
+                var clusterSlot = validatedSlot;
 
                 for (var i = 0; i < keys.Length; i++)
                 {
                     var resolvedKey = keysResolved ? keys[i] : ResolveKey(keys[i]);
                     arguments[i] = resolvedKey.AsValue();
-                    ValidateMGetClusterSlot(in resolvedKey, ref clusterSlot);
+
+                    if (validatedSlot is null)
+                    {
+                        ValidateMGetClusterSlot(in resolvedKey, ref clusterSlot);
+                    }
                 }
 
                 response = ConvertCachedResponseAsync(
@@ -2506,7 +2500,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             }
             else
             {
-                response = CachedGetManyCoreAsync(keys, cancellationToken, converter, keysResolved, cache, observation);
+                response = CachedGetManyCoreAsync(keys, cancellationToken, converter, keysResolved, cache, validatedSlot, observation);
             }
 
             return owner is null ? response : owner.Attach(response);
@@ -2521,20 +2515,24 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     private ValueTask<TResult[]> CachedGetManyCoreAsync<TResult>(
         ReadOnlySpan<RespireKey> keys, CancellationToken cancellationToken,
         ResponseConverter<RespireClient, TResult> converter, bool keysResolved,
-        ClientSideCacheCoordinator cache, RespireTelemetry.ErrorObservation observation = default)
+        ClientSideCacheCoordinator cache, int? validatedSlot, RespireTelemetry.ErrorObservation observation)
     {
         var result = new TResult[keys.Length];
         RespireKey[]? missingKeys = null;
         int[]? missingIndexes = null;
         var missingCount = 0;
         var cachedCount = 0;
-        int? cachedClusterSlot = null;
+        var cachedClusterSlot = validatedSlot;
         SentinelRouter.Generation? generation = _core.Sentinel?.Current;
 
         for (var i = 0; i < keys.Length; i++)
         {
             var resolvedKey = (keysResolved ? keys[i] : ResolveKey(keys[i])).Snapshot();
-            ValidateMGetClusterSlot(in resolvedKey, ref cachedClusterSlot);
+
+            if (validatedSlot is null)
+            {
+                ValidateMGetClusterSlot(in resolvedKey, ref cachedClusterSlot);
+            }
 
             if (cache.TryGet(in resolvedKey, out var cached))
             {

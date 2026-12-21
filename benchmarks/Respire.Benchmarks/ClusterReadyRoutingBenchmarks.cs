@@ -21,6 +21,9 @@ public class ClusterReadyRoutingBenchmarks
     private RespireClient _splitCluster = null!;
     private readonly RespireKey[] _manyKeys = ["{cluster-many}:one", "{cluster-many}:two"];
     private readonly (RespireKey Key, RespireValue Value)[] _manyPairs = [("{cluster-many}:one", "one"), ("{cluster-many}:two", "two")];
+    private readonly RespireKey[] _crossKeys = [.. Enumerable.Range(0, 10).Select(static index => (RespireKey)$"cluster-cross:{index}")];
+    private readonly (RespireKey Key, RespireValue Value)[] _crossPairs =
+        [.. Enumerable.Range(0, 10).Select(static index => ((RespireKey)$"cluster-cross:{index}", (RespireValue)$"value-{index}"))];
     private TimeSpan _cpuAt;
     private long _startedAt;
     private long _operations;
@@ -38,9 +41,15 @@ public class ClusterReadyRoutingBenchmarks
             Connections = 1,
             ThreadPoolMonitoring = false,
         };
-        _cluster = await RespireClient.ConnectAsync(options with { UseCluster = true }).ConfigureAwait(false);
+        _cluster = await RespireClient.ConnectAsync(options with
+        {
+            UseCluster = true
+        }).ConfigureAwait(false);
         _standalone = await RespireClient.ConnectAsync(options).ConfigureAwait(false);
-        var splitOptions = options with { UseCluster = true };
+        var splitOptions = options with
+        {
+            UseCluster = true
+        };
         // The workflow copies this fixture to the baseline revision, where this opt-in may not exist.
         typeof(RespireOptions).GetProperty("SplitCrossSlotCommands")?.SetValue(splitOptions, true);
         _splitCluster = await RespireClient.ConnectAsync(splitOptions).ConfigureAwait(false);
@@ -49,6 +58,13 @@ public class ClusterReadyRoutingBenchmarks
             || !(await _splitCluster.Strings.GetManyAsync(_manyKeys).ConfigureAwait(false)).SequenceEqual(new[] { "one", "two" }))
         {
             throw new InvalidOperationException("Same-slot multi-key benchmark setup failed.");
+        }
+
+        if (!await _splitCluster.Strings.SetManyAsync(_crossPairs).ConfigureAwait(false)
+            || !(await _splitCluster.Strings.GetManyAsync(_crossKeys).ConfigureAwait(false))
+                .SequenceEqual(Enumerable.Range(0, 10).Select(static index => $"value-{index}")))
+        {
+            throw new InvalidOperationException("Cross-slot multi-key benchmark setup failed.");
         }
 
         if (RespireTelemetry.IsOperationEnabled("GET") || RespireTelemetry.IsOperationEnabled("STRLEN"))
@@ -193,6 +209,20 @@ public class ClusterReadyRoutingBenchmarks
     {
         Count(nameof(SplitClusterMSetSameSlot), 1);
         return _splitCluster.Strings.SetManyAsync(_manyPairs);
+    }
+
+    [Benchmark]
+    public ValueTask<string?[]> SplitClusterMGetCrossSlot()
+    {
+        Count(nameof(SplitClusterMGetCrossSlot), 1);
+        return _splitCluster.Strings.GetManyAsync(_crossKeys);
+    }
+
+    [Benchmark]
+    public ValueTask<bool> SplitClusterMSetCrossSlot()
+    {
+        Count(nameof(SplitClusterMSetCrossSlot), 1);
+        return _splitCluster.Strings.SetManyAsync(_crossPairs);
     }
 
     [GlobalCleanup]

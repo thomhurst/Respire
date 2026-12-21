@@ -45,7 +45,7 @@ public readonly partial struct RespireKey : IEquatable<RespireKey>, ISpanFormatt
         {
             if (_prefix is not null)
             {
-                return AsValue().GetPrefixedClusterSlot();
+                return _prefix.GetSlot(_string, _bytes);
             }
 
             return _string is not null ? Internal.ClusterHash.GetSlot(_string) : Internal.ClusterHash.GetSlot(_bytes.Span);

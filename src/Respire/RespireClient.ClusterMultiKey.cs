@@ -1,3 +1,4 @@
+using System.Buffers;
 using Respire.Commands;
 using Respire.Internal;
 using Respire.Protocol;
@@ -6,6 +7,8 @@ namespace Respire;
 
 public sealed partial class RespireClient
 {
+    private static readonly ReadOnlyMemory<byte> s_okReply = "OK"u8.ToArray();
+
     private bool CanSplitClusterCommand(string operation)
         => _core.Cluster is not null && _core.Options.SplitCrossSlotCommands
             && operation is "MGET" or "MSET" or "DEL" or "UNLINK" or "EXISTS" or "TOUCH";
@@ -29,103 +32,187 @@ public sealed partial class RespireClient
             throw new ArgumentException("MSET requires key/value pairs.", "args");
         }
 
-        int? firstSlot = null;
-        var crossSlot = false;
-        var count = 0;
+        var count = arguments.ArgumentCount / stride;
+        var plan = new KeySlotPlan(count);
 
-        while (count < arguments.ArgumentCount)
+        for (var index = 0; index < count; index++)
         {
-            var key = arguments.GetArgument(count);
+            var key = arguments.GetArgument(index * stride);
             RespireValue.ThrowIfNull(key, "keys");
 
             if (stride == 2)
             {
-                RespireValue.ThrowIfNull(arguments.GetArgument(count + 1), "values");
+                RespireValue.ThrowIfNull(arguments.GetArgument(index * stride + 1), "values");
             }
 
             key.TryGetClusterSlot(out var slot);
-            firstSlot ??= slot;
-            crossSlot |= slot != firstSlot;
-            count += stride;
+            plan.Add(slot);
         }
 
-        if (!crossSlot)
+        if (plan.CreatePartitions(stride) is not { } partitions)
         {
             return null;
         }
 
-        var groups = new Dictionary<int, ClusterPartition>();
-
-        for (var index = 0; index < count; index += stride)
+        foreach (var partition in partitions)
         {
-            var key = arguments.GetArgument(index).Snapshot();
-            key.TryGetClusterSlot(out var slot);
-
-            if (!groups.TryGetValue(slot, out var group))
+            for (var position = 0; position < partition.Count; position++)
             {
-                groups.Add(slot, group = new(slot));
-            }
+                var source = partition.KeyIndex(position) * stride;
 
-            group.Indexes.Add(index / stride);
-            group.Arguments.Add(key);
-
-            if (stride == 2)
-            {
-                group.Arguments.Add(arguments.GetArgument(index + 1).Snapshot());
+                for (var offset = 0; offset < stride; offset++)
+                {
+                    partition.Arguments[position * stride + offset] = arguments.GetArgument(source + offset).Snapshot();
+                }
             }
         }
 
-        return groups.Values.ToArray();
+        return partitions;
     }
 
-    private ClusterPartition[]? PlanMGetPartitions(ReadOnlySpan<RespireKey> keys, bool keysResolved)
+    /// <summary>
+    /// Resolves and hashes each key once. Returns null when no split is needed; <paramref name="sharedSlot"/>
+    /// is then the slot every key hashes to, or null when the keys were not hashed.
+    /// </summary>
+    private ClusterPartition[]? PlanMGetPartitions(ReadOnlySpan<RespireKey> keys, bool keysResolved, out int? sharedSlot)
     {
-        if (!CanSplitClusterCommand("MGET") || keys.Length < 2)
+        sharedSlot = null;
+
+        if (keys.Length < 2 || !CanSplitClusterCommand("MGET"))
         {
             return null;
         }
 
-        var first = keysResolved ? keys[0] : ResolveKey(keys[0]);
-        var firstSlot = first.ClusterSlot;
+        var plan = new KeySlotPlan(keys.Length);
 
-        for (var index = 1; index < keys.Length; index++)
+        foreach (ref readonly var key in keys)
         {
-            var key = keysResolved ? keys[index] : ResolveKey(keys[index]);
-
-            if (key.ClusterSlot == firstSlot)
-            {
-                continue;
-            }
-
-            var arguments = new RespireValue[keys.Length];
-
-            for (var i = 0; i < keys.Length; i++)
-            {
-                arguments[i] = (keysResolved ? keys[i] : ResolveKey(keys[i])).AsValue();
-            }
-
-            return PlanClusterPartitions("MGET", new CmdN(Verbs.MGet, arguments));
+            plan.Add((keysResolved ? key : ResolveKey(key)).ClusterSlot);
         }
 
-        return null;
+        if (plan.CreatePartitions(stride: 1) is not { } partitions)
+        {
+            sharedSlot = plan.FirstSlot;
+            return null;
+        }
+
+        foreach (var partition in partitions)
+        {
+            for (var position = 0; position < partition.Count; position++)
+            {
+                var key = keys[partition.KeyIndex(position)];
+                partition.Arguments[position] = (keysResolved ? key : ResolveKey(key)).AsValue().Snapshot();
+            }
+        }
+
+        return partitions;
     }
 
-    private sealed class ClusterPartition(int slot)
+    /// <summary>
+    /// Collects one slot per key. It allocates nothing until a key hashes to a different slot, so
+    /// a same-slot request costs only its hashes.
+    /// </summary>
+    private struct KeySlotPlan(int count)
     {
-        internal int Slot
-        {
-            get;
-        } = slot;
+        // Each entry is the slot in the high half and the key's index in the low half, so sorting
+        // groups the slots and keeps the caller's key order inside each one.
+        private ulong[]? _entries;
+        private int _added;
 
-        internal List<int> Indexes
+        internal int FirstSlot
         {
-            get;
-        } = [];
+            get; private set;
+        }
 
-        internal List<RespireValue> Arguments
+        internal void Add(int slot)
         {
-            get;
-        } = [];
+            if (_added == 0)
+            {
+                FirstSlot = slot;
+            }
+            else if (_entries is null && slot != FirstSlot)
+            {
+                _entries = ArrayPool<ulong>.Shared.Rent(count);
+
+                for (var index = 0; index < _added; index++)
+                {
+                    _entries[index] = Entry(FirstSlot, index);
+                }
+            }
+
+            if (_entries is not null)
+            {
+                _entries[_added] = Entry(slot, _added);
+            }
+
+            _added++;
+        }
+
+        private static ulong Entry(int slot, int index) => ((ulong)(uint)slot << 32) | (uint)index;
+
+        /// <summary>
+        /// Returns one partition per slot, ordered by its first key, with unfilled arguments. Returns
+        /// null when every key has the same slot. Call it once, after the last key.
+        /// </summary>
+        internal ClusterPartition[]? CreatePartitions(int stride)
+        {
+            if (_entries is null)
+            {
+                return null;
+            }
+
+            var entries = _entries.AsSpan(0, count);
+            entries.Sort();
+            var partitionCount = 1;
+
+            for (var index = 1; index < entries.Length; index++)
+            {
+                if (entries[index] >> 32 != entries[index - 1] >> 32)
+                {
+                    partitionCount++;
+                }
+            }
+
+            var keyIndexes = new int[count];
+            var partitions = new ClusterPartition[partitionCount];
+            var partition = 0;
+            var start = 0;
+
+            for (var index = 0; index < entries.Length; index++)
+            {
+                keyIndexes[index] = (int)(uint)entries[index];
+
+                if (index + 1 == entries.Length || entries[index + 1] >> 32 != entries[index] >> 32)
+                {
+                    var length = index + 1 - start;
+                    partitions[partition++] = new((int)(entries[index] >> 32), new RespireValue[length * stride],
+                        keyIndexes, start, length);
+                    start = index + 1;
+                }
+            }
+
+            ArrayPool<ulong>.Shared.Return(_entries);
+            _entries = null;
+            // The first failed partition in this order is the one reported to the caller.
+            partitions.AsSpan().Sort(static (left, right) => left.KeyIndex(0).CompareTo(right.KeyIndex(0)));
+            return partitions;
+        }
+    }
+
+    /// <summary>The keys of one slot. All partitions of a request share one index array.</summary>
+    private readonly struct ClusterPartition(int slot, RespireValue[] arguments, int[] keyIndexes, int start, int count)
+    {
+        internal int Slot => slot;
+
+        internal int Count => count;
+
+        internal RespireValue[] Arguments => arguments;
+
+        /// <summary>The number of keys in the whole request.</summary>
+        internal int RequestKeyCount => keyIndexes.Length;
+
+        /// <summary>Maps a position in this partition to the key's position in the request.</summary>
+        internal int KeyIndex(int position) => keyIndexes[start + position];
     }
 
     // Preserve the original read/retry/cache declarations (including raw caller overrides).
@@ -174,11 +261,11 @@ public sealed partial class RespireClient
     private async ValueTask<TResult> ConvertClusterPartitionsAsync<TCommand, TState, TResult>(string operation,
         TCommand command, ClusterPartition[] groups, CancellationToken cancellationToken,
         TState state, ResponseConverter<TState, TResult> converter, bool transferOwnership,
-        RespireTelemetry.ErrorObservation observation, bool cachedMGet = false)
+        RespireTelemetry.ErrorObservation observation)
         where TCommand : struct, IRespCommand
     {
         var response = await SendClusterPartitionsAsync(operation, command, groups, cancellationToken,
-            RespireCommandFlags.None, allowReadFrom: true, observation, cachedMGet).ConfigureAwait(false);
+            RespireCommandFlags.None, allowReadFrom: true, observation).ConfigureAwait(false);
         var transferred = false;
 
         try
@@ -190,9 +277,81 @@ public sealed partial class RespireClient
         finally { if (!transferred) { response.Dispose(); } }
     }
 
-    private async ValueTask<RespValue> SendClusterPartitionsAsync<TCommand>(string operation, TCommand command,
+    private delegate TResult PartitionMerger<TState, TResult>(
+        TState state, ClusterPartition[] groups, RespValue[] replies);
+
+    private ValueTask<RespValue> SendClusterPartitionsAsync<TCommand>(string operation, TCommand command,
         ClusterPartition[] groups, CancellationToken cancellationToken, RespireCommandFlags flags,
-        bool allowReadFrom, RespireTelemetry.ErrorObservation observation, bool cachedMGet = false)
+        bool allowReadFrom, RespireTelemetry.ErrorObservation observation)
+        where TCommand : struct, IRespCommand
+        => MergeClusterPartitionsAsync(operation, command, groups, cancellationToken, flags, allowReadFrom, observation,
+            operation, static (name, partitions, replies) => MergeReplies(name, partitions, replies));
+
+    /// <summary>
+    /// Sends a split MGET and converts each value from its partition's reply, so uncached values
+    /// are not copied before conversion.
+    /// </summary>
+    private ValueTask<TResult[]> GetManyFromPartitionsAsync<TResult>(ClusterPartition[] groups,
+        CancellationToken cancellationToken, ResponseConverter<RespireClient, TResult> converter,
+        RespireTelemetry.ErrorObservation observation, bool cached)
+        => MergeClusterPartitionsAsync("MGET", new CmdN(Verbs.MGet, []), groups, cancellationToken,
+            RespireCommandFlags.None, allowReadFrom: true, observation, (Client: this, Converter: converter),
+            static (state, partitions, replies) =>
+            {
+                var result = new TResult[partitions[0].RequestKeyCount];
+
+                for (var index = 0; index < partitions.Length; index++)
+                {
+                    var values = replies[index].AsArray();
+
+                    for (var position = 0; position < values.Length; position++)
+                    {
+                        result[partitions[index].KeyIndex(position)] = state.Converter(state.Client, in values[position]);
+                    }
+                }
+
+                return result;
+            }, cached);
+
+    // The partition replies return to their pools after the merge, so the merged reply owns its values.
+    private static RespValue MergeReplies(string operation, ClusterPartition[] groups, RespValue[] replies)
+    {
+        if (operation == "MGET")
+        {
+            var values = new RespValue[groups[0].RequestKeyCount];
+
+            for (var index = 0; index < groups.Length; index++)
+            {
+                var reply = replies[index].AsArray();
+
+                for (var position = 0; position < reply.Length; position++)
+                {
+                    values[groups[index].KeyIndex(position)] = reply[position].ToOwned();
+                }
+            }
+
+            return RespValue.Array(values);
+        }
+
+        if (operation == "MSET")
+        {
+            return RespValue.SimpleString(s_okReply);
+        }
+
+        long total = 0;
+
+        foreach (var reply in replies)
+        {
+            total = checked(total + ResponseReader.Integer(in reply));
+        }
+
+        return RespValue.Integer(total);
+    }
+
+    private async ValueTask<TResult> MergeClusterPartitionsAsync<TCommand, TState, TResult>(string operation,
+        TCommand command, ClusterPartition[] groups, CancellationToken cancellationToken, RespireCommandFlags flags,
+        bool allowReadFrom, RespireTelemetry.ErrorObservation observation, TState state,
+        PartitionMerger<TState, TResult> merge, bool cachedMGet = false)
         where TCommand : struct, IRespCommand
     {
         try
@@ -221,37 +380,7 @@ public sealed partial class RespireClient
             try
             {
                 var replies = await RespireTelemetry.FanOutLegObservation.JoinAsync(tasks, legs, observation).ConfigureAwait(false);
-
-                if (operation == "MGET")
-                {
-                    var values = new RespValue[groups.Sum(static group => group.Indexes.Count)];
-
-                    for (var groupIndex = 0; groupIndex < groups.Length; groupIndex++)
-                    {
-                        var reply = replies[groupIndex].AsArray();
-
-                        for (var index = 0; index < reply.Length; index++)
-                        {
-                            values[groups[groupIndex].Indexes[index]] = cachedMGet ? reply[index] : reply[index].ToOwned();
-                        }
-                    }
-
-                    return RespValue.Array(values);
-                }
-
-                if (operation == "MSET")
-                {
-                    return RespValue.SimpleString("OK"u8.ToArray());
-                }
-
-                long total = 0;
-
-                foreach (var reply in replies)
-                {
-                    total = checked(total + ResponseReader.Integer(in reply));
-                }
-
-                return RespValue.Integer(total);
+                return merge(state, groups, replies);
             }
             finally
             {
@@ -280,14 +409,14 @@ public sealed partial class RespireClient
 
         try
         {
-            var arguments = group.Arguments.ToArray();
+            var arguments = group.Arguments;
 
             if (cachedMGet)
             {
                 var keys = Array.ConvertAll(arguments, static argument => argument.AsKey());
                 var values = await CachedGetManyUnhookedAsync(keys, cancellationToken,
                     static (RespireClient _, in RespValue value) => value.ToOwned(), keysResolved: true,
-                    observeErrors: false, observation: leg.Observation).ConfigureAwait(false);
+                    observeErrors: false, observation: leg.Observation, validatedSlot: group.Slot).ConfigureAwait(false);
                 response = RespValue.Array(values);
             }
             else
@@ -298,7 +427,7 @@ public sealed partial class RespireClient
                     observeErrors: false).ConfigureAwait(false);
             }
 
-            if (operation == "MGET" && response.AsArray().Length != group.Indexes.Count)
+            if (operation == "MGET" && response.AsArray().Length != group.Count)
             {
                 throw new RespireProtocolException("MGET returned an unexpected number of values.");
             }
