@@ -429,7 +429,7 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
     // resolution) and pass an empty observation, as the single-field commands above do. With
     // a hook they keep a result owner, so hook rejection and early cancellation are reported
     // (see RespireClient.HasCommandHook). One or two HSET pairs and up to four HMGET or HDEL
-    // fields are sent without a RespireValue[].
+    // fields are sent without an array; longer HMGET and HDEL lists copy only the field strings.
     public ValueTask<long> SetAsync(RespireKey key, params ReadOnlySpan<(string Field, RespireValue Value)> fields)
         => SetManyFieldsAsync(key, fields, CancellationToken.None);
 
@@ -586,7 +586,7 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
                 new Cmd5(Verbs.HMGet, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2], fields[3]),
                 cancellationToken, observation: observation),
             _ => client.NullableStringArrayAsync(
-                "HMGET", new Cmd1N(Verbs.HMGet, client.ObservedKey(in key, observation), ToValues(fields)), cancellationToken,
+                "HMGET", new Cmd1Strings(Verbs.HMGet, client.ObservedKey(in key, observation), fields.ToArray()), cancellationToken,
                 observation: observation),
         };
 
@@ -672,7 +672,7 @@ internal sealed partial class HashCommands(RespireClient client) : IRespireHashC
                 new Cmd5(Verbs.HDel, client.ObservedKey(in key, observation), fields[0], fields[1], fields[2], fields[3]),
                 cancellationToken, observation: observation),
             _ => client.IntegerAsync(
-                "HDEL", new Cmd1N(Verbs.HDel, client.ObservedKey(in key, observation), ToValues(fields)), cancellationToken,
+                "HDEL", new Cmd1Strings(Verbs.HDel, client.ObservedKey(in key, observation), fields.ToArray()), cancellationToken,
                 observation: observation),
         };
 

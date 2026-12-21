@@ -65,6 +65,43 @@ internal static class CommandWriteSizeHint
         return total > DirectSerializationThreshold ? AddCounted(prefixLength, arguments) : total;
     }
 
+    /// <summary>The same bound as the <see cref="RespireValue"/> overload, for arguments kept as text.</summary>
+    internal static int Add(int prefixLength, ReadOnlySpan<string> arguments)
+    {
+        if (prefixLength == 0)
+        {
+            return 0;
+        }
+
+        var total = prefixLength;
+
+        foreach (var text in arguments)
+        {
+            RespireValue argument = text;
+            var length = argument.GetWriteSizeHint();
+
+            if (length < 0)
+            {
+                return 0;
+            }
+
+            total = checked(total + length);
+        }
+
+        return total > DirectSerializationThreshold ? AddCounted(prefixLength, arguments) : total;
+    }
+
+    private static int AddCounted(int prefixLength, ReadOnlySpan<string> arguments)
+    {
+        foreach (var text in arguments)
+        {
+            RespireValue argument = text;
+            prefixLength = checked(prefixLength + argument.GetCountedWriteSizeHint());
+        }
+
+        return prefixLength;
+    }
+
     private static int AddCounted(int prefixLength, ReadOnlySpan<RespireValue> arguments)
     {
         foreach (ref readonly var argument in arguments)
