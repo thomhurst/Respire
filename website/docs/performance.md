@@ -12,27 +12,27 @@ socket writes automatically, and most commands allocate little or nothing per ca
 
 ## Results against StackExchange.Redis
 
-These figures come from one BenchmarkDotNet run on .NET 11 against StackExchange.Redis 4.0.0-rc1,
-on an 8-vCPU (4 physical cores, AMD Ryzen 9 7950X3D) Linux runner talking to a local
-Redis 8.12 container. Both clients ran on the same machine in that run. For the full,
-weekly-refreshed tables, see [Benchmarks](./benchmarks). For sustained load with many concurrent callers, see
-[Stress tests](./stress-tests).
+These figures come from the latest published BenchmarkDotNet results on {benchmarks.runtime} against
+StackExchange.Redis {benchmarks.environment.stackExchangeRedis}, on a Linux runner with {benchmarks.environment.runner}
+talking to a local Redis {benchmarks.environment.redis} container. Each comparison ran both clients on the
+same machine. For the full, weekly-refreshed tables, see [Benchmarks](./benchmarks). For sustained load with
+many concurrent callers, see [Stress tests](./stress-tests).
 
-**Concurrent and pipelined reads.** When many GETs are in flight at once, Respire completes
-them faster:
+**Concurrent and pipelined reads.** Mean time per GET, and the throughput it equals, when many GETs
+are in flight at once:
 
 | Workload | Respire | StackExchange.Redis |
 | --- | --- | --- |
-| 200 pipelined GETs | 0.70 μs per GET (about 1,420,000 GET/s) | 0.98 μs per GET (about 1,020,000 GET/s) |
-| 50 concurrent GETs | 1.28 μs per GET | 1.68 μs per GET |
+| 200 pipelined GETs | {benchmarks.pipelinedGet.respire} (about {benchmarks.pipelinedGet.respirePerSecond} GET/s) | {benchmarks.pipelinedGet.stackExchange} (about {benchmarks.pipelinedGet.stackExchangePerSecond} GET/s) |
+| 50 concurrent GETs | {benchmarks.concurrentGet.respire} (about {benchmarks.concurrentGet.respirePerSecond} GET/s) | {benchmarks.concurrentGet.stackExchange} (about {benchmarks.concurrentGet.stackExchangePerSecond} GET/s) |
 
 **Single commands.** One awaited command at a time is dominated by the network round trip and
-Redis itself. Respire was about 7–14% faster across the 17 measured sequential operations,
-for example 18.2 vs 20.1 μs for GET and 18.9 vs 20.3 μs for SET, measured as 100 sequential
-commands per iteration.
+Redis itself. Across the {benchmarks.sequential.operations} measured sequential operations, Respire took {benchmarks.sequential.difference} on
+average than StackExchange.Redis. In runs of 100 sequential commands, GET took {benchmarks.sequentialGet.respire} against {benchmarks.sequentialGet.stackExchange},
+and SET took {benchmarks.sequentialSet.respire} against {benchmarks.sequentialSet.stackExchange}.
 
-**Allocations.** Respire allocates far less per command. In the same run, GET allocated 49 B
-against 209 B; EXISTS, INCR, PING, SADD, HSET and SET allocated 0 B against roughly 110–140 B.
+**Allocations.** In the same GET runs, Respire allocated {benchmarks.sequentialGet.respireAllocated} per command against {benchmarks.sequentialGet.stackExchangeAllocated}.
+Respire allocated nothing for {benchmarks.zeroAllocation.commands}, where StackExchange.Redis allocated {benchmarks.zeroAllocation.stackExchangeAllocated} per command.
 
 **Client-side cache hits.** With [client-side caching](./fundamentals/client-side-caching), a
 repeated read is served from local memory instead of a server round trip. A Respire GET cache
@@ -40,8 +40,8 @@ hit took {benchmarks.cacheGet.hit}, against {benchmarks.cacheGet.server} for a R
 server read with its client-side cache off. The [benchmarks page](./benchmarks) also compares
 both clients' cache hits.
 
-**Pub/sub.** Publish-to-consume latency for a single subscriber was lower (26.5 vs 30.8 μs),
-with lower allocation (336 B vs 606 B).
+**Pub/sub.** Publishing a message and consuming it with a single subscriber took {benchmarks.pubSub.respire} against
+{benchmarks.pubSub.stackExchange}, and allocated {benchmarks.pubSub.respireAllocated} against {benchmarks.pubSub.stackExchangeAllocated}.
 
 :::note
 These are local-container measurements, not Cluster, Sentinel, TLS or remote-network results.

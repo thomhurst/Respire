@@ -11,5 +11,48 @@
     "server": "21.3 μs",
     "stackExchange": "26.8 μs",
     "speedup": "240"
+  },
+  "environment": {
+    "stackExchangeRedis": "4.0.0-rc1",
+    "redis": "8.12.2",
+    "runner": "8 vCPUs (4 physical cores, AMD Ryzen 9 7950X3D)"
+  },
+  "pipelinedGet": {
+    "respire": "0.75 μs",
+    "respirePerSecond": "1,330,000",
+    "stackExchange": "1.31 μs",
+    "stackExchangePerSecond": "761,000"
+  },
+  "concurrentGet": {
+    "respire": "1.43 μs",
+    "respirePerSecond": "701,000",
+    "stackExchange": "2.10 μs",
+    "stackExchangePerSecond": "475,000"
+  },
+  "sequentialGet": {
+    "respire": "21.0 μs",
+    "stackExchange": "25.3 μs",
+    "respireAllocated": "49 B",
+    "stackExchangeAllocated": "209 B"
+  },
+  "sequentialSet": {
+    "respire": "21.7 μs",
+    "stackExchange": "26.2 μs",
+    "respireAllocated": "1 B",
+    "stackExchangeAllocated": "113 B"
+  },
+  "sequential": {
+    "operations": 17,
+    "difference": "11–26% less time"
+  },
+  "zeroAllocation": {
+    "commands": "EXISTS, HSET, INCR, PING, SADD, SET and SISMEMBER",
+    "stackExchangeAllocated": "112–136 B"
+  },
+  "pubSub": {
+    "respire": "32.5 μs",
+    "stackExchange": "36.3 μs",
+    "respireAllocated": "248 B",
+    "stackExchangeAllocated": "603 B"
   }
 }

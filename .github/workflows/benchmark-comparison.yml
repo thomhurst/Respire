@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       stackexchange-version:
-        description: 'StackExchange.Redis version (default is the suite pin, 4.0.0-rc1; repository is the libraries'' stable 3.x dependency)'
+        description: 'StackExchange.Redis version (default is the version the suite pins; repository is the libraries'' stable 3.x dependency)'
         required: false
         default: default
         type: choice

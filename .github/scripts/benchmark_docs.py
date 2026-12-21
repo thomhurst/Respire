@@ -9,6 +9,7 @@ import json
 import math
 from pathlib import Path
 import re
+from typing import NamedTuple
 
 
 ARTIFACT_PREFIX = "comparison-benchmarks-"
@@ -34,6 +35,9 @@ COMMON_OPERATION_CATEGORIES = {
     "LPUSH+LPOP",
     "SET 1KB",
 }
+CONCURRENT_CATEGORIES = {"GET x200 auto-pipelined", "GET x200 batch", "GET x50 concurrent"}
+ALLOCATION_MULTIPLIERS = {"B": 1, "KB": 1_024, "MB": 1_024 * 1_024}
+RIG_FILE = "rig.txt"
 DURATION_MULTIPLIERS_NS = {
     "ns": 1,
     "μs": 1_000,
@@ -41,6 +45,15 @@ DURATION_MULTIPLIERS_NS = {
     "ms": 1_000_000,
     "s": 1_000_000_000,
 }
+
+
+class Measurement(NamedTuple):
+    """One benchmark's mean time and allocation per operation for each client."""
+
+    respire_ns: float
+    respire_bytes: int
+    other_ns: float
+    other_bytes: int
 
 
 ARTIFACT_PATTERN = re.compile(r"^(?P<framework>.+?)(?:-round-(?P<round>\d+))?(?:-seredis-.+)?$")
@@ -391,11 +404,200 @@ def format_speedup(ratio: float) -> str:
     return f"{rounded:,.0f}" if rounded >= 10 else f"{rounded:g}"
 
 
-def build_headlines(reports: list[Path], results_dir: Path, commit: str, generated_at: str) -> dict:
-    """The headline client-cache figures quoted in the README and on the site.
+def format_microseconds(ns: float) -> str:
+    """A duration in μs, with two decimals below 10 μs so nearby per-operation times differ."""
+    microseconds = ns / 1_000
+    return f"{microseconds:.2f} μs" if microseconds < 10 else f"{microseconds:.1f} μs"
 
-    Every figure comes from the run the published client-cache chart uses, so the prose and
-    the chart always agree.
+
+def format_throughput(ns_per_operation: float) -> str:
+    """Operations per second rounded to three significant figures, such as 1,420,000."""
+    per_second = 1_000_000_000 / ns_per_operation
+    digits = 2 - int(math.floor(math.log10(per_second)))
+    return f"{round(per_second, digits):,.0f}"
+
+
+def format_time_difference(ratios: list[float]) -> str:
+    """Respire's mean time relative to the baseline over several ratios, such as "7–14% less time"."""
+    changes = sorted(round((ratio - 1) * 100) for ratio in ratios)
+    lowest, highest = changes[0], changes[-1]
+    if lowest < 0 < highest:
+        return f"between {-lowest}% less and {highest}% more time"
+    direction = "less" if lowest < 0 else "more"
+    near, far = sorted((abs(lowest), abs(highest)))
+    return f"{far}% {direction} time" if near == far else f"{near}–{far}% {direction} time"
+
+
+def _allocated_bytes(value: str) -> int | None:
+    """An Allocated cell in bytes. BenchmarkDotNet prints zero as a dash."""
+    if value == "-":
+        return 0
+    match = re.fullmatch(r"([\d.,]+) (B|KB|MB)", value)
+    if not match:
+        return None
+    return round(float(match.group(1).replace(",", "")) * ALLOCATION_MULTIPLIERS[match.group(2)])
+
+
+def _join_words(words: list[str]) -> str:
+    return words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
+
+
+def _measurements(report: Path) -> dict[str, Measurement]:
+    """Both clients' mean and allocation for each category.
+
+    A failed benchmark has no figures. Leaving its category out would let the text claim more
+    than was measured, for example that every SET size allocates nothing, so it is an error.
+    """
+    baselines: dict[str, tuple[float, int]] = {}
+    respire: dict[str, tuple[float, int]] = {}
+    for row in _table_rows(report.read_text(encoding="utf-8")):
+        method = row.get("Method", "")
+        mean = _duration_ns(row.get("Mean", ""))
+        allocated = _allocated_bytes(row.get("Allocated", ""))
+        is_baseline = _is_baseline(method)
+        if not is_baseline and not method.startswith("Respire_"):
+            continue
+        if mean is None or allocated is None:
+            raise ValueError(f"{method} has no time or allocation result in {_report_name(report)}.")
+        (baselines if is_baseline else respire)[_group_key(row)] = (mean, allocated)
+
+    unpaired = sorted(baselines.keys() ^ respire.keys())
+    if unpaired:
+        raise ValueError(f"Only one client has a '{unpaired[0]}' result in {_report_name(report)}.")
+    return {
+        category: Measurement(*respire[category], *baselines[category]) for category in baselines
+    }
+
+
+def _measurement(measurements: dict[str, Measurement], category: str, report_name: str) -> Measurement:
+    if category not in measurements:
+        raise ValueError(f"No '{category}' result for both clients in {report_name}.")
+    return measurements[category]
+
+
+def _runner(report: str) -> str:
+    match = re.search(
+        r"^(?P<cpu>(?:AMD|Intel|Apple|Ampere|ARM|Neoverse)[^\n,]*),"
+        r".*?(?P<logical>\d+) logical and (?P<physical>\d+) physical cores?",
+        report,
+        re.MULTILINE,
+    )
+    if not match:
+        raise ValueError("The benchmark report does not describe its CPU.")
+    cpu = re.sub(r"(?: CPU)?(?: @)? \d+(?:\.\d+)?GHz.*", "", match.group("cpu"))
+    return f"{match.group('logical')} vCPUs ({match.group('physical')} physical cores, {cpu})"
+
+
+def _rig_value(rig: str, pattern: str, name: str) -> str:
+    match = re.search(pattern, rig, re.MULTILINE)
+    if not match:
+        raise ValueError(f"{RIG_FILE} does not record the {name} version.")
+    return match.group(1)
+
+
+def _environment(report: Path, cache_report: Path) -> dict[str, str]:
+    """Where the quoted runs were measured. Reports sit in results/, next to the rig file."""
+    rig = (report.parent.parent / RIG_FILE).read_text(encoding="utf-8")
+    # The client-cache chart can use a different run, and so a different machine.
+    runners = dict.fromkeys(_runner(path.read_text(encoding="utf-8")) for path in (report, cache_report))
+    return {
+        "stackExchangeRedis": _rig_value(
+            rig, r"^Resolved StackExchange\.Redis: (\S+)", "StackExchange.Redis"
+        ),
+        "redis": _rig_value(rig, r"^Redis server v=(\S+)", "Redis"),
+        "runner": " or ".join(runners),
+    }
+
+
+def _per_operation(measurement: Measurement) -> dict[str, str]:
+    return {
+        "respire": format_microseconds(measurement.respire_ns),
+        "respirePerSecond": format_throughput(measurement.respire_ns),
+        "stackExchange": format_microseconds(measurement.other_ns),
+        "stackExchangePerSecond": format_throughput(measurement.other_ns),
+    }
+
+
+def _latency_and_allocation(measurement: Measurement) -> dict[str, str]:
+    return {
+        "respire": format_microseconds(measurement.respire_ns),
+        "stackExchange": format_microseconds(measurement.other_ns),
+        "respireAllocated": f"{measurement.respire_bytes:,} B",
+        "stackExchangeAllocated": f"{measurement.other_bytes:,} B",
+    }
+
+
+def _zero_allocation(measurements: dict[str, Measurement]) -> dict[str, str]:
+    """The commands whose every single-command benchmark allocates nothing in Respire."""
+    by_command: dict[str, list[Measurement]] = defaultdict(list)
+    for category, measurement in measurements.items():
+        # Looped benchmarks (GET x100 sequential) spread setup allocation over their operations.
+        if not re.search(r" x\d+", category):
+            by_command[category.split()[0]].append(measurement)
+
+    zero = {
+        command: group
+        for command, group in by_command.items()
+        if all(measurement.respire_bytes == 0 for measurement in group)
+    }
+    if not zero:
+        raise ValueError("No command is allocation-free, so the text on the Performance page needs an edit.")
+
+    others = [measurement.other_bytes for group in zero.values() for measurement in group]
+    low, high = min(others), max(others)
+    return {
+        "commands": _join_words(sorted(zero)),
+        "stackExchangeAllocated": f"{low:,} B" if low == high else f"{low:,}–{high:,} B",
+    }
+
+
+def _comparison_headlines(by_report: dict[str, list[tuple[int, Path]]], cache_run: int) -> dict:
+    """The figures the Performance page quotes, all from the run the operation chart uses."""
+    common_runs = by_report.get("CommonOperationsBenchmarks", [])
+    representative = _representative_chart_rows("CommonOperationsBenchmarks", common_runs)
+    if representative is None:
+        raise ValueError("No common operation results.")
+
+    run = representative[0]
+    common_report = dict(common_runs)[run]
+    pub_sub_report = dict(by_report.get("PubSubComparisonBenchmarks", [])).get(run)
+    if pub_sub_report is None:
+        raise ValueError(f"No pub/sub results for run {run}.")
+
+    common = _measurements(common_report)
+    sequential = [
+        measurement.respire_ns / measurement.other_ns
+        for category, measurement in common.items()
+        if category not in CONCURRENT_CATEGORIES
+    ]
+
+    def operation(category: str) -> Measurement:
+        return _measurement(common, category, "CommonOperationsBenchmarks")
+
+    return {
+        "environment": _environment(
+            common_report, dict(by_report["ClientSideCachingBenchmarks"])[cache_run]
+        ),
+        "pipelinedGet": _per_operation(operation("GET x200 auto-pipelined")),
+        "concurrentGet": _per_operation(operation("GET x50 concurrent")),
+        "sequentialGet": _latency_and_allocation(operation("GET x100 sequential")),
+        "sequentialSet": _latency_and_allocation(operation("SET x100 sequential")),
+        "sequential": {
+            "operations": len(sequential),
+            "difference": format_time_difference(sequential),
+        },
+        "zeroAllocation": _zero_allocation(common),
+        "pubSub": _latency_and_allocation(
+            _measurement(_measurements(pub_sub_report), "", "PubSubComparisonBenchmarks")
+        ),
+    }
+
+
+def build_headlines(reports: list[Path], results_dir: Path, commit: str, generated_at: str) -> dict:
+    """The headline figures quoted in the README and on the site.
+
+    Every figure comes from the run its published chart uses, so the prose and the charts
+    always agree.
     """
     grouped = _group(reports, results_dir)
     if not grouped:
@@ -407,7 +609,7 @@ def build_headlines(reports: list[Path], results_dir: Path, commit: str, generat
     if representative is None:
         raise ValueError(f"No client-side caching results for {framework}.")
 
-    _, rows = representative
+    cache_run, rows = representative
     row = next((row for row in rows if row["label"] == HEADLINE_CACHE_CATEGORY), None)
     if row is None:
         raise ValueError(f"No '{HEADLINE_CACHE_CATEGORY}' client-cache result for {framework}.")
@@ -430,6 +632,7 @@ def build_headlines(reports: list[Path], results_dir: Path, commit: str, generat
             "stackExchange": format_duration(stack_exchange_ns),
             "speedup": format_speedup(server_ns / hit_ns),
         },
+        **_comparison_headlines(grouped[framework], cache_run),
     }
 
 
@@ -551,7 +754,7 @@ def main() -> int:
     parser.add_argument(
         "--headlines-output",
         type=Path,
-        help="Write the headline client-cache figures to this JSON file.",
+        help="Write the headline figures the site quotes to this JSON file.",
     )
     parser.add_argument(
         "--readme",
