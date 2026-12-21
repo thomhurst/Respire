@@ -111,7 +111,7 @@ public class ConnectionEstablishmentCleanupTests
             {
             }
         }
-        catch (SocketException error) when (error.SocketErrorCode == SocketError.ConnectionReset)
+        catch (SocketException error) when (error.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted)
         {
             // Disposing with unread TLS records can reset the peer instead of sending FIN.
         }

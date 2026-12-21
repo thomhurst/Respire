@@ -526,28 +526,70 @@ public class RespireConnectionTests
     [Test]
     public async Task FireAndForget_AwaitsWriteBeforeImmediateDisposal()
     {
+        var firstReceived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resumeReads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var server = new FakeRespServer(FakeRespServer.PongReply);
-        server.SuppressReply = _ => true;
-        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port);
+        server.SuppressReply = _ =>
+        {
+            // Hold the next read until disposal has started, so the second command is unread.
+            server.ReadGate = resumeReads.Task;
+            firstReceived.TrySetResult();
+            return true;
+        };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions { DisposeDrainTimeout = TimeSpan.FromSeconds(30) });
 
         var pending = connection.SendAsync(new RawCommand(FakeRespServer.PingFrame)).AsTask();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-
-        while (server.CommandsSeen == 0)
-        {
-            await Task.Delay(10, timeout.Token);
-        }
+        await firstReceived.Task.WaitAsync(TimeSpan.FromSeconds(30));
 
         await connection.SendFireAndForgetAsync(new RawCommand(FakeRespServer.PingFrame));
-        await connection.DisposeAsync();
+        var disposal = connection.DisposeAsync().AsTask();
+        resumeReads.TrySetResult();
+        await disposal;
 
-        while (server.CommandsSeen < 2)
-        {
-            await Task.Delay(10, timeout.Token);
-        }
-
+        // Disposal completes after the server has read both commands and closed.
         await Assert.That(server.CommandsSeen).IsEqualTo(2);
         await Assert.That(async () => await pending).Throws<RespireConnectionException>();
+    }
+
+    [Test]
+    public async Task FireAndForget_RepliesDuringDisposalDoNotDiscardLaterCommands()
+    {
+        const int Commands = 200;
+        var resumeReads = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new FakeRespServer(FakeRespServer.PongReply)
+        {
+            // Reply to each command before reading the next one.
+            MaximumBytesPerRead = FakeRespServer.PingFrame.Length,
+            ReadGate = resumeReads.Task,
+        };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions { DisposeDrainTimeout = TimeSpan.FromSeconds(30) });
+
+        for (var i = 0; i < Commands; i++)
+        {
+            await connection.SendFireAndForgetAsync(new RawCommand(FakeRespServer.PingFrame));
+        }
+
+        var disposal = connection.DisposeAsync().AsTask();
+        resumeReads.TrySetResult();
+        await disposal;
+
+        await Assert.That(server.CommandsSeen).IsEqualTo(Commands);
+    }
+
+    [Test]
+    public async Task FireAndForget_DisposalStopsWaitingForPeerThatNeverReads()
+    {
+        var neverRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new FakeRespServer(FakeRespServer.PongReply) { ReadGate = neverRead.Task };
+        await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
+            new RespireConnectionOptions { DisposeDrainTimeout = TimeSpan.FromMilliseconds(50) });
+
+        await connection.SendFireAndForgetAsync(new RawCommand(FakeRespServer.PingFrame));
+        await connection.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(30));
+
+        await Assert.That(server.CommandsSeen).IsEqualTo(0);
     }
 
     [Test]

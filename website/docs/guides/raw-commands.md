@@ -37,6 +37,12 @@ using RespireResult popped = await redis.ExecuteAsync(
 ordering. The array overload remains available when supplying command flags:
 `ExecuteAsync(command, args, flags, cancellationToken)`.
 
+A fire-and-forget call completes when the command is written, not when the server runs it. If you
+dispose the client while such commands have no reply yet, disposal waits up to 2 seconds for the
+server to read them. A command can still be lost if the server takes longer, if the connection
+fails, or if the connection uses a proxy or a custom `ConnectionFactory`. Await
+`ExecuteAsync` instead when you need to know that the command ran.
+
 Commands that need or change connection state, such as `MULTI`, `WAIT`, `SELECT`, `SUBSCRIBE`, `AUTH`, and `CLIENT TRACKING`, throw `NotSupportedException`, because multiplexing cannot keep their connection affinity. Use transactions, subscription APIs, or `RespireOptions` instead.
 
 ## Finding typed APIs
