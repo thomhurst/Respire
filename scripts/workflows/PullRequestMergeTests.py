@@ -114,16 +114,17 @@ class WorkflowTests(unittest.TestCase):
     """Pull request callers of benchmark-compare.yml measure the resolved merge, not github.sha."""
 
     CALLERS = {
-        "benchmark-performance-gate.yml": ("plan", ["compare", "repeat"]),
-        "benchmark-connection-contention.yml": ("candidate", ["compare"]),
+        # The plan job also reads the pull request's earlier gate runs (EarlierRegressions.py).
+        "benchmark-performance-gate.yml": ("plan", ["compare", "repeat"], {"actions": "read"}),
+        "benchmark-connection-contention.yml": ("candidate", ["compare"], {}),
     }
 
     def test_callers_measure_the_resolved_merge(self):
-        for name, (resolver, callers) in self.CALLERS.items():
+        for name, (resolver, callers, extra) in self.CALLERS.items():
             with self.subTest(workflow=name):
                 text = (ROOT / ".github/workflows" / name).read_text()
                 jobs = yaml.load(text, Loader=yaml.BaseLoader)["jobs"]
-                self.assertEqual(jobs[resolver]["permissions"], {"contents": "read", "pull-requests": "read"})
+                self.assertEqual(jobs[resolver]["permissions"], {"contents": "read", "pull-requests": "read", **extra})
                 self.assertIn("PullRequestMerge.py resolve", text)
                 self.assertEqual(jobs[resolver]["outputs"]["candidate"], "${{ steps.candidate.outputs.candidate }}")
                 for caller in callers:

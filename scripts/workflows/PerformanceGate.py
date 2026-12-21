@@ -22,6 +22,9 @@ Selection rules, applied to every changed file:
   and a regression outside the core set shows up on `main` the next day. Without `fallback-classes`
   the pull request plan also selects every class.
 
+A pull request `plan` with `--earlier` also selects the classes that an earlier gate run of the same
+pull request flagged and no later run has cleared (`EarlierRegressions.py`), whatever files changed.
+
 `plan` writes the selected classes as a GitHub Actions matrix. Each class measures baseline A and
 the candidate, and `second-baseline` then decides whether baseline B is needed. A suspicion needs a
 candidate worse than both baselines, so a class whose candidate already passes against baseline A
@@ -296,18 +299,28 @@ def matrix(catalog, names, prefix=MEASURE_PREFIX):
     return {"include": include}
 
 
-def summary(names, reasons, changed, fallback=(), fallback_classes=None):
+def summary(names, reasons, changed, fallback=(), fallback_classes=None, earlier=None):
+    """Return the plan summary. `earlier` maps the classes that earlier runs flagged to those runs."""
+    earlier = earlier or {}
     lines = ["## Performance gate plan", ""]
+    removed = [f"{name} ([run {run['run']}]({run['url']}))" for name, run in earlier.items() if name not in reasons]
+    if removed:
+        lines += [f"Earlier runs flagged classes that the catalog no longer has, so they are not measured: {', '.join(removed)}.", ""]
     if not names:
         lines.append(f"No benchmark class covers the {len(changed)} changed files, so nothing is measured.")
         return "\n".join(lines) + "\n"
-    lines += [f"{len(names)} benchmark classes selected from {len(changed)} changed files.", "",
+    added = sum(1 for name in names if not reasons[name])
+    also = f" {added} of them only because an earlier run of this pull request flagged them." if added else ""
+    lines += [f"{len(names)} benchmark classes selected from {len(changed)} changed files.{also}", "",
               "| Class | Selected by |", "| --- | --- |"]
     for name in names:
         files = reasons[name]
         shown = ", ".join(f"`{path}`" for path in files[:3])
         if len(files) > 3:
             shown += f" and {len(files) - 3} more"
+        if name in earlier:
+            run = earlier[name]
+            shown += (", " if shown else "") + f"suspected regression in [run {run['run']}]({run['url']})"
         lines.append(f"| {name} | {shown} |")
     if fallback:
         selected = ("the core `fallback-classes` only; the nightly gate measures every class after merge"
@@ -338,8 +351,10 @@ def plan(arguments):
     changed = [line.strip() for line in Path(arguments.changed).read_text(encoding="utf-8").splitlines() if line.strip()]
     base = load_catalog(arguments.base_catalog) if arguments.base_catalog else None
     core = catalog.get("fallback-classes")
-    names, reasons = select(catalog, changed, base, core)
-    text = summary(names, reasons, changed, fallback_files(catalog, changed), core)
+    earlier = json.loads(Path(arguments.earlier).read_text(encoding="utf-8")) if arguments.earlier else {}
+    selected, reasons = select(catalog, changed, base, core)
+    names = [entry["name"] for entry in catalog["classes"] if entry["name"] in selected or entry["name"] in earlier]
+    text = summary(names, reasons, changed, fallback_files(catalog, changed), core, earlier)
     outputs = {"matrix": json.dumps(matrix(catalog, names), separators=(",", ":")),
                "count": str(len(names))}
     write_outputs(outputs, text)
@@ -698,6 +713,8 @@ def main(argv=None):
     plan_parser.add_argument("--catalog", default=str(CATALOG))
     plan_parser.add_argument("--base-catalog", default="",
                              help="the base revision's catalog; a catalog change then selects only the classes it edits")
+    plan_parser.add_argument("--earlier", default="",
+                             help="EarlierRegressions.py output; its classes are selected whatever files changed")
     plan_parser.set_defaults(handler=plan)
     second_parser = commands.add_parser("second-baseline", help="skip baseline B when it cannot change the result")
     second_parser.add_argument("--name", required=True, help="catalog class name")

@@ -10,6 +10,22 @@ from ClaudeFailure import last_result, read_execution_messages
 
 REVIEW_HELPER = Path(__file__).resolve().parents[2] / ".github/scripts/pr-review-comment.sh"
 VERDICT_MARKER = re.compile(r"<!--\s*REVIEW_VERDICT\s*:", re.IGNORECASE)
+SHORT_WORD = re.compile(r"[A-Za-z_-]{1,20}")
+
+
+def rejection(body, verdict):
+    """Return which rule rejects the review, or None. Never include the body: the log is public."""
+    if not isinstance(body, str) or not body.strip():
+        return "the body is missing or empty"
+    if "\0" in body:
+        return "the body contains a NUL character"
+    if VERDICT_MARKER.search(body):
+        return "the body already contains a REVIEW_VERDICT marker"
+    if verdict not in ("CLEAR", "BLOCKING"):
+        # Print only a short plain word, so a misplaced review or a workflow command cannot reach the log.
+        shown = f" ({verdict})" if isinstance(verdict, str) and SHORT_WORD.fullmatch(verdict) else ""
+        return f"the verdict{shown} is not CLEAR or BLOCKING"
+    return None
 
 
 def post_review(execution):
@@ -25,9 +41,9 @@ def post_review(execution):
 
     body = review.get("body")
     verdict = review.get("verdict")
-    if (not isinstance(body, str) or not body.strip() or "\0" in body
-            or VERDICT_MARKER.search(body) or verdict not in ("CLEAR", "BLOCKING")):
-        print("::error::Claude returned an invalid review body or verdict.")
+    reason = rejection(body, verdict)
+    if reason:
+        print(f"::error::Claude returned an invalid review: {reason}.")
         return 1
 
     # Pass the markdown as one argument. Shell syntax inside it is review text.
