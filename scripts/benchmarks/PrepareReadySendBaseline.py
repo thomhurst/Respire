@@ -79,7 +79,8 @@ def prepare(checkout: Path, evidence: Path) -> None:
     git('apply', '--reverse', str(patch))
     if set(git('diff', '--name-only').splitlines()) != paths:
         raise RuntimeError('The control changed an unexpected set of production files.')
-    if any(STRATEGY_ENTRY in (checkout / path).read_text() for path in paths):
+    # A baseline's own older control may delete the strategy file.
+    if any((checkout / path).exists() and STRATEGY_ENTRY in (checkout / path).read_text() for path in paths):
         raise RuntimeError('The control still contains the shared strategy dispatch.')
     git('diff', '--check')
     evidence.write_text(json.dumps({

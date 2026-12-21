@@ -42,6 +42,13 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
         self.assertEqual(declarations, [f'    private ValueTask<TResult> {STRATEGY_ENTRY}('])
 
     def test_uses_the_baselines_own_control_when_candidate_format_differs(self):
+        self.assert_baseline_control_fallback('class ReadySend { /* Raw only */ }\n')
+
+    def test_uses_a_baseline_control_that_deletes_the_strategy_file(self):
+        # Controls committed before the single-patch format moved the helpers and removed the file.
+        self.assert_baseline_control_fallback(None)
+
+    def assert_baseline_control_fallback(self, restored_strategy):
         client = 'src/Respire/RespireClient.cs'
         strategy = 'src/Respire/RespireClient.ReadySend.cs'
         patch_path = 'scripts/benchmarks/ReadySendStrategy.patch'
@@ -64,7 +71,10 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             git('add', '.')
             commit('Baseline strategy')
             (checkout / client).write_text('class Client { /* Direct dispatch */ }\n')
-            (checkout / strategy).write_text('class ReadySend { /* Raw only */ }\n')
+            if restored_strategy is None:
+                (checkout / strategy).unlink()
+            else:
+                (checkout / strategy).write_text(restored_strategy)
             control = git('diff', '--binary', '-R', '--', client, strategy)
             git('restore', '--', client, strategy)
             (checkout / patch_path).write_bytes(control)
@@ -78,7 +88,11 @@ class PrepareReadySendBaselineTests(unittest.TestCase):
             self.assertEqual(recorded['patch_source'], 'baseline')
             self.assertEqual(recorded['patch_sha256'], hashlib.sha256(control).hexdigest())
             self.assertEqual((checkout / client).read_text(), 'class Client { /* Direct dispatch */ }\n')
-            self.assertEqual((checkout / strategy).read_text(), 'class ReadySend { /* Raw only */ }\n')
+            if restored_strategy is None:
+                self.assertFalse((checkout / strategy).exists())
+                self.assertIsNone(recorded['after_sha256'][strategy])
+            else:
+                self.assertEqual((checkout / strategy).read_text(), restored_strategy)
 
     def test_unknown_strategy_drift_fails_without_changing_production(self):
         self.assert_current_production_control(
