@@ -42,10 +42,16 @@ jobs:
           fi
 
           # The event is a snapshot: auto-merge may already be off, for example after a second
-          # push. Fail only when it is still on, or when its state cannot be read.
+          # push. Fail when it is still on, when the state cannot be read, or when the pull
+          # request merged first. GitHub keeps autoMergeRequest set after a merge, so check the
+          # merge before it.
           if ! gh pr merge "$PR" --disable-auto; then
-            armed=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null')
-            if [ "$armed" != false ]; then
+            state=$(gh pr view "$PR" --json state,autoMergeRequest --jq 'if .state == "MERGED" then "merged" elif .autoMergeRequest != null then "armed" else "disarmed" end') || state=
+            if [ "$state" = merged ]; then
+              echo "::error::Head $EVENT_HEAD merged before auto-merge could be turned off, so it may have merged without a review or a passing CI run. Review that commit and check its CI result."
+              exit 1
+            fi
+            if [ "$state" != disarmed ]; then
               echo "::error::Auto-merge is still on for a head that was not reviewed. Turn it off with: gh pr merge $PR --disable-auto"
               exit 1
             fi
