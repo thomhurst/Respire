@@ -7,7 +7,7 @@
        those child projects. -->
   <PropertyGroup>
     <StackExchangeRedisBenchmarkVersion>$(STACKEXCHANGE_REDIS_BENCHMARK_VERSION)</StackExchangeRedisBenchmarkVersion>
-    <StackExchangeRedisBenchmarkVersion Condition="'$(StackExchangeRedisBenchmarkVersion)' == '' Or '$(StackExchangeRedisBenchmarkVersion)' == 'default'">4.0.0-rc1</StackExchangeRedisBenchmarkVersion>
+    <StackExchangeRedisBenchmarkVersion Condition="'$(StackExchangeRedisBenchmarkVersion)' == '' Or '$(StackExchangeRedisBenchmarkVersion)' == 'default'">4.0.0-rc2</StackExchangeRedisBenchmarkVersion>
   </PropertyGroup>
   <ItemGroup Condition="'$(StackExchangeRedisBenchmarkVersion)' != 'repository'">
     <PackageVersion Update="StackExchange.Redis" Version="$(StackExchangeRedisBenchmarkVersion)" />
