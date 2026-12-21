@@ -40,7 +40,7 @@ establish aggregate performance acceptance. The dated numerical records below re
 evidence for their pinned revisions, not measurements of current main. Large non-streamed
 SET issue #976 is also closed and is not reinstated as a blocker.
 
-Use the [per-path targets and decision rule](./command-retries#targets-and-decision-rule):
+Use these per-path targets and this decision rule:
 zero incremental ownership allocation and a prospective 1% latency budget for identical
 operations, with narrow intervals and stable controls. That budget does not retroactively
 clear the original strict zero-cost goal. Error-metrics enabled/disabled are separate
