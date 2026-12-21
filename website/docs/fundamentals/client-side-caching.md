@@ -376,7 +376,7 @@ entries. Delete the hash to invalidate it. All callers must agree on type, facto
 and options. Custom `IRespireClient` implementations and decorators must implement this overload
 too.
 
-On `RespireClient`, `GetProtectedAsync<T>` reads the primary without filling or waiting. With
+`GetProtectedAsync<T>` reads the primary without filling or waiting. With
 `ClientSideCache` enabled, it returns a fresh entry from local memory when one is held
 (see [Local hits](#local-hits-for-protected-entries)).
 `Found` is false for missing keys, pending fills and payloads past their stale window.
@@ -385,6 +385,12 @@ the value, generation and expiry together and clears the lease. An earlier facto
 finish, but cannot publish over the replacement. Direct writes use 1 ms for early-refresh
 calculations. Use `DeleteAsync` to invalidate. `RespireFakeServer` supports these operations
 and protected `GetOrSetAsync` without script registration.
+
+On an `IRespireClient`, including every `With...` view and a failover group's client,
+`GetProtectedAsync` and `SetProtectedAsync` are extension methods backed by the
+`IRespireProtectedCacheClient` interface. A custom `IRespireClient` or decorator that does not
+implement `IRespireProtectedCacheClient` throws `NotSupportedException`; to support them, implement
+the interface and forward to the wrapped client.
 
 - **Single-flight** (enabled by default) elects a factory with `SET NX PX` and a unique token.
   Other callers retry every `RetryDelay` (default 25 ms), returning the published value. A missing
@@ -452,8 +458,7 @@ that expiry. A call goes to Redis when:
 - the key has no local entry, or `KeyPrefixes` does not cover it;
 - the entry's logical expiry or `LocalExpiration` has passed, whichever is first;
 - early refresh elects the call. Local hits take part in the election with the stored duration;
-- the call uses a `WithoutClientCache()` view, which reads Redis every time. Cast the view to
-  `RespireClient` to call `GetProtectedAsync` on it.
+- the call uses a `WithoutClientCache()` view, which reads Redis every time.
 
 Deleting or refreshing the key from any client evicts the local entry when the Redis invalidation
 arrives. Until then, a call can return the previous value, as with every client-side cached read.

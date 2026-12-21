@@ -54,7 +54,9 @@ public class CacheStampedeLocalHitTests
         var before = server.Reads;
         await ReadAsync(view);
         await ReadAsync(view);
-        await Assert.That(server.Reads - before).IsEqualTo(2);
+        await Assert.That((await LookupAsync(view)).Value).IsEqualTo("value");
+        await Assert.That((await LookupAsync(view)).Value).IsEqualTo("value");
+        await Assert.That(server.Reads - before).IsEqualTo(4);
     }
 
     [Test]
@@ -235,7 +237,7 @@ public class CacheStampedeLocalHitTests
         => client.GetOrSetAsync<string>("key", options ?? Options,
             _ => throw new InvalidOperationException("The factory must not run."), Ttl).AsTask().WaitAsync(Limit);
 
-    private static Task<RespireProtectedCacheResult<string>> LookupAsync(RespireClient client)
+    private static Task<RespireProtectedCacheResult<string>> LookupAsync(IRespireClient client)
         => client.GetProtectedAsync<string>("key").AsTask().WaitAsync(Limit);
 
     private sealed class ProtectedServer : IAsyncDisposable

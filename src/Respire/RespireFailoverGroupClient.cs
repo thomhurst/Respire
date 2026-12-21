@@ -12,7 +12,7 @@ namespace Respire;
 /// A view is created once per member and reused until the group switches.
 /// </remarks>
 internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBacklogPolicyClient, IRespireNameResolver,
-    IRespireMemberPinning
+    IRespireMemberPinning, IRespireProtectedCacheClient
 {
     private readonly RespireFailoverGroup _group;
     private readonly Func<IRespireClient, IRespireClient>? _view;
@@ -161,6 +161,19 @@ internal sealed class RespireFailoverGroupClient : IRespireClient, IRespireBackl
     public ValueTask<T?> GetOrSetAsync<T>(RespireKey key, RespireCacheAsideOptions options,
         Func<CancellationToken, ValueTask<T?>> factory, RespireExpiry expiry, CancellationToken cancellationToken = default)
         => Current.GetOrSetAsync(key, options, factory, expiry, cancellationToken);
+
+    /// <inheritdoc/>
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    public ValueTask<RespireProtectedCacheResult<T>> GetProtectedAsync<T>(RespireKey key, CancellationToken cancellationToken = default)
+        => Current.GetProtectedAsync<T>(key, cancellationToken);
+
+    /// <inheritdoc/>
+    [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
+    [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
+    public ValueTask SetProtectedAsync<T>(RespireKey key, T value, RespireCacheAsideOptions options,
+        RespireExpiry expiry, CancellationToken cancellationToken = default)
+        => Current.SetProtectedAsync(key, value, options, expiry, cancellationToken);
 
     /// <inheritdoc/>
     public ValueTask<byte[]?> GetBytesAsync(RespireKey key, CancellationToken cancellationToken = default)

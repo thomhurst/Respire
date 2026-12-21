@@ -335,7 +335,7 @@ public class RedisRateLimiterTests
         using var initial = await limiter.AcquireAsync(1);
         using var cancellation = new CancellationTokenSource();
         var queued = limiter.AcquireAsync(1, cancellation.Token).AsTask();
-        await Task.Delay(100);
+        await WaitForQueuedPermitsAsync(limiter, 1);
         using var rejected = await limiter.AcquireAsync(1);
         await Assert.That(rejected.IsAcquired).IsFalse();
         await Assert.That(rejected.TryGetMetadata(MetadataName.RetryAfter, out _)).IsFalse();

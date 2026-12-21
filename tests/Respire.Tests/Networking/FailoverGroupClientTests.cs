@@ -149,6 +149,25 @@ public class FailoverGroupClientTests
     }
 
     [Test]
+    public async Task ProtectedCacheCallsReachTheActiveMemberThroughViews()
+    {
+        await using var server = Server();
+        server.ReplyOverride = static (_, command) => command == "PING" ? FakeRespServer.PongReply
+            : command.StartsWith("EVAL", StringComparison.Ordinal) ? "*4\r\n$5\r\nvalue\r\n:60000\r\n$1\r\n1\r\n$1\r\nv\r\n"u8.ToArray()
+            : FakeRespServer.OkReply;
+        await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)], FastOptions());
+        var view = group.Client.WithKeyPrefix("app:");
+
+        var entry = await view.GetProtectedAsync<string>("key");
+        await view.SetProtectedAsync("key", "new", new RespireCacheAsideOptions(), TimeSpan.FromMinutes(1));
+
+        await Assert.That(entry.Value).IsEqualTo("value");
+        var scripts = server.ReceivedCommands.Where(static command => command.StartsWith("EVAL", StringComparison.Ordinal)).ToArray();
+        await Assert.That(scripts.Length).IsEqualTo(2);
+        await Assert.That(scripts.All(static command => command.Contains(" app:key ", StringComparison.Ordinal))).IsTrue();
+    }
+
+    [Test]
     public async Task ClientResolvesPhysicalNamesAndSnapshotsBinaryPrefixes()
     {
         await using var server = Server();

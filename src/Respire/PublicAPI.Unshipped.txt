@@ -1602,6 +1602,12 @@ Respire.RespireProtectedCacheResult<T>.IsStale.get -> bool
 Respire.RespireProtectedCacheResult<T>.Value.get -> T?
 Respire.RespireClient.GetProtectedAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireProtectedCacheResult<T>>
 Respire.RespireClient.SetProtectedAsync<T>(Respire.RespireKey key, T value, Respire.RespireCacheAsideOptions! options, Respire.RespireExpiry expiry, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.IRespireProtectedCacheClient
+Respire.IRespireProtectedCacheClient.GetProtectedAsync<T>(Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireProtectedCacheResult<T>>
+Respire.IRespireProtectedCacheClient.SetProtectedAsync<T>(Respire.RespireKey key, T value, Respire.RespireCacheAsideOptions! options, Respire.RespireExpiry expiry, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
+Respire.RespireProtectedCacheExtensions
+static Respire.RespireProtectedCacheExtensions.GetProtectedAsync<T>(this Respire.IRespireClient! client, Respire.RespireKey key, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<Respire.RespireProtectedCacheResult<T>>
+static Respire.RespireProtectedCacheExtensions.SetProtectedAsync<T>(this Respire.IRespireClient! client, Respire.RespireKey key, T value, Respire.RespireCacheAsideOptions! options, Respire.RespireExpiry expiry, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask
 Respire.RespireProtectedCacheResult<T>.Equals(Respire.RespireProtectedCacheResult<T> other) -> bool
 override Respire.RespireProtectedCacheResult<T>.GetHashCode() -> int
 static Respire.RespireProtectedCacheResult<T>.operator !=(Respire.RespireProtectedCacheResult<T> left, Respire.RespireProtectedCacheResult<T> right) -> bool

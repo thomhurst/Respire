@@ -545,7 +545,19 @@ public sealed class GatheredSetTests
             };
         }
 
+        // The setup GET shares the connection with the SET under test but must not race its deadline.
+        // A longer client timeout would let the one-second watchdog end the SET before its deadline.
+        var commandTimeout = typeof(RespireConnection).GetField("_commandTimeoutMilliseconds",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var configuredTimeout = commandTimeout.GetValue(connection);
+
+        if (pausedConsumer && boundary == "deadline")
+        {
+            commandTimeout.SetValue(connection, 10_000L);
+        }
+
         await using var paused = pausedConsumer ? await client.Strings.GetStreamAsync("paused", guard.Token) : null;
+        commandTimeout.SetValue(connection, configuredTimeout);
 
         if (pausedConsumer)
         {

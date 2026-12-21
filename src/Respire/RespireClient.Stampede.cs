@@ -9,7 +9,7 @@ using Respire.Serialization;
 
 namespace Respire;
 
-public sealed partial class RespireClient
+public sealed partial class RespireClient : IRespireProtectedCacheClient
 {
     /// <inheritdoc cref="IRespireClient.GetOrSetAsync{T}(RespireKey, RespireCacheAsideOptions, Func{CancellationToken, ValueTask{T}}, RespireExpiry, CancellationToken)"/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
@@ -21,7 +21,7 @@ public sealed partial class RespireClient
             static (s, observation) => s.Client.GetOrSetProtectedAsync(
                 s.Key, s.Factory, s.Expiry, s.Options, s.Token, observation));
 
-    /// <summary>Read a protected entry from the primary without acquiring a lease or starting a factory.</summary>
+    /// <inheritdoc/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public ValueTask<RespireProtectedCacheResult<T>> GetProtectedAsync<T>(RespireKey key, CancellationToken cancellationToken = default)
@@ -67,8 +67,7 @@ public sealed partial class RespireClient
         return entry[0].IsNull ? default : new(entry[0].As<T>(), entry[1].AsInteger() <= 0);
     }
 
-    /// <summary>Atomically replace a protected entry and its expiry, superseding any pending factory.</summary>
-    /// <remarks>Use a non-null value and the same options as GetOrSetAsync. A past deadline deletes the entry.</remarks>
+    /// <inheritdoc/>
     [RequiresUnreferencedCode(SerializationWarnings.UnreferencedCode)]
     [RequiresDynamicCode(SerializationWarnings.DynamicCode)]
     public ValueTask SetProtectedAsync<T>(RespireKey key, T value, RespireCacheAsideOptions options,
