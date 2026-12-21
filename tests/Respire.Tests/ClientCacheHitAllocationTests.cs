@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Text;
+using Respire.Commands;
 using Respire.Internal;
 using Respire.Protocol;
 using Respire.Tests.Networking;
@@ -443,6 +444,25 @@ public class ClientCacheHitAllocationTests
         await client.DisposeAsync();
         await Assert.That(async () => await client.Hashes.GetStringAsync("hash", "field"))
             .Throws<ObjectDisposedException>();
+    }
+
+    [Test]
+    [Arguments("key", "field")]
+    [Arguments("é😀", "")]
+    public async Task DirectExistsAndHashQueriesEqualTheGenericQueries(string name, string field)
+    {
+        var key = new RespireKey(name).AsValue();
+        await Assert.That(ClientSideCacheCoordinator.TryCreateQueryKey(
+            "EXISTS", new Cmd1(Verbs.Exists, key), out var exists)).IsTrue();
+        await Assert.That(ClientSideCacheCoordinator.TryCreateQueryKey(
+            "HGET", new Cmd2(Verbs.HGet, key, field), out var hashGet)).IsTrue();
+        var directExists = RespireClient.DirectExistsQuery(key);
+        var directHashGet = RespireClient.DirectHashGetQuery(key, field);
+
+        await Assert.That(directExists).IsEqualTo(exists);
+        await Assert.That(directExists.GetHashCode()).IsEqualTo(exists.GetHashCode());
+        await Assert.That(directHashGet).IsEqualTo(hashGet);
+        await Assert.That(directHashGet.GetHashCode()).IsEqualTo(hashGet.GetHashCode());
     }
 
     private static ClientSideCacheCoordinator.QueryRequest HashFieldRequest()

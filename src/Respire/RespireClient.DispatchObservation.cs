@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Respire.Commands;
 using Respire.Infrastructure;
 using Respire.Internal;
@@ -158,21 +159,28 @@ public sealed partial class RespireClient
         out ClientSideCacheCoordinator cache, out ClientCacheCommandKey query)
         where TCommand : struct, IRespCommand
     {
-        var core = _core;
-        cache = core.ClientCache!;
         query = default;
-        return cache is not null && !_bypassClientCache && core.Sentinel is null && !core.Disposed
-            && (_readFrom == RespireReadFrom.Primary || command.ReadKind == ReadCommandKind.None)
+        return CanProbeClientCache(command.ReadKind, out cache)
             && command is not IStreamingRespCommand
             && operation is not ("GET" or "MGET" or "HMGET")
             && ClientSideCacheCoordinator.TryCreateQueryKey(operation, in command, out query);
     }
 
+    // The conditions every unobserved cache probe shares. Add a new guard here, not in a caller,
+    // so the generic and direct probes cannot diverge. Inlined because both callers are hit paths.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool CanProbeClientCache(ReadCommandKind readKind, out ClientSideCacheCoordinator cache)
+    {
+        var core = _core;
+        cache = core.ClientCache!;
+        return cache is not null && !_bypassClientCache && core.Sentinel is null && !core.Disposed
+            && (_readFrom == RespireReadFrom.Primary || readKind == ReadCommandKind.None);
+    }
+
     // EXISTS and HGET hits build their query identity directly. They skip command
     // construction, primary-key extraction and the dependency checks, which these fixed
-    // one-key shapes always pass. Command hooks keep the generic route; the remaining
-    // conditions match TryGetCachedQuery. A miss here goes straight to dispatch, whose owned
-    // route counts it, so the store is probed once.
+    // one-key shapes always pass. Command hooks keep the generic route. A miss here goes
+    // straight to dispatch, whose owned route counts it, so the store is probed once.
     internal ValueTask<bool> CachedExistsAsync(RespireValue key, CancellationToken ct)
     {
         if (!CanProbeDirectQueryHit(Verbs.Exists, out var cache))
@@ -180,7 +188,7 @@ public sealed partial class RespireClient
             return FlagAsync("EXISTS", new Cmd1(Verbs.Exists, key), ct);
         }
 
-        var query = new ClientCacheCommandKey("EXISTS", key);
+        var query = DirectExistsQuery(key);
 
         if (cache.TryGetHit(in query, out var hit))
         {
@@ -197,7 +205,7 @@ public sealed partial class RespireClient
             return StringOrNullAsync("HGET", new Cmd2(Verbs.HGet, key, field), ct);
         }
 
-        var query = new ClientCacheCommandKey("HGET", key, field);
+        var query = DirectHashGetQuery(key, field);
 
         if (cache.TryGetStringHit(in query, out var hit))
         {
@@ -210,14 +218,14 @@ public sealed partial class RespireClient
     private static readonly ResponseConverter<RespireClient, bool> s_flagConverter =
         static (RespireClient _, in RespValue value) => ResponseReader.Flag(in value);
 
+    // These identities must equal the ones the generic probe takes from the commands, or a
+    // direct probe never finds the entry its own miss stored.
+    internal static ClientCacheCommandKey DirectExistsQuery(RespireValue key) => new("EXISTS", key);
+
+    internal static ClientCacheCommandKey DirectHashGetQuery(RespireValue key, RespireValue field) => new("HGET", key, field);
+
     private bool CanProbeDirectQueryHit(Verb verb, out ClientSideCacheCoordinator cache)
-    {
-        var core = _core;
-        cache = core.ClientCache!;
-        return cache is not null && core.Options.CommandHook is null && !_bypassClientCache
-            && core.Sentinel is null && !core.Disposed
-            && (_readFrom == RespireReadFrom.Primary || verb.ReadKind == ReadCommandKind.None);
-    }
+        => CanProbeClientCache(verb.ReadKind, out cache) && !HasCommandHook;
 
     // Converts a borrowed cache value. A conversion failure is the operation's final error,
     // reported once without an endpoint, as the owned route reports it for a cached reply.
