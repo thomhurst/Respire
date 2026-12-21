@@ -56,12 +56,13 @@ public class UserGroupTests(RedisTestContainer fixture)
 
         await adding;
         await removing;
+        await AssertMembersAsync(first, "{room}");
+        await AssertMembersAsync(second, "{room}", bob.Id);
         await first.Manager.SendGroupAsync("{other}", "message", ["other"]);
         await aliceFirst.ExpectAsync("other");
         await aliceSecond.ExpectAsync("other");
         await first.Manager.SendGroupAsync("{room}", "message", ["after-removal"]);
         await bob.ExpectAsync("after-removal");
-        // Bob shares a server and group subscription with alice, so her group write would already have started.
         await first.Manager.SendUserAsync("alice", "message", ["marker"]);
         await aliceFirst.ExpectAsync("marker");
         await aliceSecond.ExpectAsync("marker");
@@ -95,18 +96,32 @@ public class UserGroupTests(RedisTestContainer fixture)
         await groups.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
         await groups.MoveUserBetweenGroupsAsync("alice", Readers, Readers);
 
+        // Each group has its own message handler, so a later message on another channel cannot prove that a
+        // group message was not sent to a connection. Group sends go to exactly these members.
+        await AssertMembersAsync(first, Editors);
+        await AssertMembersAsync(first, Readers, opened.Id);
+        await AssertMembersAsync(second, Editors, editor.Id);
+        await AssertMembersAsync(second, Readers);
+
         await second.Manager.SendGroupAsync(Editors, "message", ["editors"]);
         await editor.ExpectAsync("editors");
         await second.Manager.SendGroupAsync(Readers, "message", ["readers"]);
         await opened.ExpectAsync("readers");
 
-        // The next message each connection receives proves that it missed the other group's.
         await second.Manager.SendAllAsync("message", ["marker"]);
 
         foreach (var peer in new[] { opened, unopened, editor })
         {
             await peer.ExpectAsync("marker");
         }
+    }
+
+    // Checks the local connections that the server sends the group's messages to.
+    private static async Task AssertMembersAsync(BackplaneHost host, string group, params string[] connectionIds)
+    {
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)host.Manager;
+        var members = manager.Groups.GetConnections(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, group));
+        await Assert.That(members.Select(member => member.ConnectionId)).IsEquivalentTo(connectionIds);
     }
 
     [Test]
@@ -201,7 +216,8 @@ public class UserGroupTests(RedisTestContainer fixture)
         await alice.ExpectAsync("still-editor");
 
         await groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
-        await caller.Manager.SendGroupAsync("editors", "message", ["editors"]);
+        await AssertMembersAsync(owner, "editors");
+        await AssertMembersAsync(owner, "readers", alice.Id);
         await caller.Manager.SendGroupAsync("readers", "message", ["readers"]);
         await alice.ExpectAsync("readers");
     }
