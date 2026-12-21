@@ -116,17 +116,17 @@ PR CI evaluates the merge result against the event's base SHA. The **Select test
 summary lists jobs and build roots. The conservative plan follows project references, linked
 sources and evaluated inputs across target frameworks. It keeps complete selected suites,
 including both protocols, listener isolation, test minima and image variants.
-Changes confined to regression workflows or their private scripts run the corresponding
-regression jobs. A source audit can run alongside them as three separate test classes.
+Changes confined to the regression workflow or its private scripts run every regression
+suite. Selected suites share one job per operating system. A source audit can run alongside them as three separate test classes.
 Shared filters and test minima still select the regular suites that consume them.
-Unmapped files can trigger a full plan. Invalid plans fail CI. Main retains full coverage
-runs. Dispatch CI manually for all suites including the extra regression jobs. The Modular
+Unmapped files can trigger a full plan. Invalid plans fail CI. The nightly run on main and
+manual dispatches run all suites, including the regression suites. The Modular
 Pipeline still builds every package and checks the pipeline, templates and documentation.
 
 For a new dependency read at runtime, add a `RepositoryInput` item or link the projects,
 files and test hosts in `tunit.impact.json`. Keep Aspire links explicit when a project is
 launched by path. CI reads active components from the same project plan to select regression
-workflows. Link each deployment component to its test host so it appears in that plan. Register new hosts in the relevant solution filter
+suites. Link each deployment component to its test host so it appears in that plan. Register new hosts in the relevant solution filter
 or job in `scripts/workflows/TestImpact.py` and configure the job to execute them.
 Keep TUnit and the matching Impact beta in sync. Validate representative edits and compare
 with a full run when updating either package.
@@ -217,8 +217,8 @@ Every shipping project enables the SDK's
 in `Directory.Build.props`. Validation runs during `dotnet pack`, including the Modular
 Pipeline's pack step. A successful build alone does not run it. The Modular Pipeline skips draft
 pull requests, so the Package Validation workflow (`.github/workflows/package-validation.yml`)
-packs every project in `RespirePackageProjects` on every pull request push, drafts included, and
-reports validation errors before the PR is marked ready. To check locally, pack from the
+packs every project in `RespirePackageProjects` on every push to a draft and reports validation
+errors before the PR is marked ready. To check locally, pack from the
 repository root, for example:
 
 ```powershell

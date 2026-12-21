@@ -884,8 +884,12 @@
       "retained-memory": true,
       "runner": "windows-latest",
       "paths": [
-        "src/Respire/Networking/*.cs",
-        "src/Respire/Protocol/RespParser.cs"
+        "src/Respire/Networking/AsyncFlushSignal.cs",
+        "src/Respire/Networking/CompletionScheduler.cs",
+        "src/Respire/Networking/GatheredSocketSend.cs",
+        "src/Respire/Networking/ReceiveBuffer.cs",
+        "src/Respire/Networking/RespireConnection.cs",
+        "src/Respire/Networking/WriteBuffer.cs"
       ]
     },
     {

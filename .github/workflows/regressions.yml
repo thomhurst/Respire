@@ -1,0 +1,165 @@
+name: Regressions
+
+# Focused suites that ordinary test jobs do not cover: constrained scheduling, Windows, Debug-only
+# guards, and real Sentinel clients without tracing. ci.yml calls this workflow with the suites that
+# scripts/workflows/TestImpact.py selected. Each operating system builds once and runs its suites in
+# separate processes, because setup and compilation cost far more than the tests.
+
+on:
+  workflow_call:
+    inputs:
+      suites:
+        description: JSON array of the selected suites, named as in tunit.impact.json deployments
+        required: true
+        type: string
+      runners:
+        description: JSON array of the runner labels the selected suites need
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  BUILD_SETTINGS: -p:RunAnalyzers=false -p:GenerateDocumentationFile=false
+
+jobs:
+  regressions:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: Regressions (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.runners) }}
+    defaults:
+      run:
+        # Git Bash on Windows rewrites arguments that start with a slash, such as tree filters.
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+
+      - name: Build Release tests for both frameworks
+        id: release
+        if: >-
+          contains(fromJSON(inputs.suites), 'retirement-regressions')
+          || contains(fromJSON(inputs.suites), 'single-reply-completion')
+          || (runner.os == 'Windows' && contains(fromJSON(inputs.suites), 'standalone-replica-dispatch'))
+          || (runner.os == 'Linux' && contains(fromJSON(inputs.suites), 'sentinel-routing-regressions'))
+        run: dotnet build tests/Respire.Tests -c Release $env:BUILD_SETTINGS.Split(' ')
+
+      - name: Retirement under constrained scheduling (net10.0, net11.0)
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && contains(fromJSON(inputs.suites), 'retirement-regressions') }}
+        env:
+          DOTNET_PROCESSOR_COUNT: 2
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: |
+          $failed = $false
+          foreach ($framework in 'net10.0', 'net11.0') {
+            $results = "$env:GITHUB_WORKSPACE/results/retirement/$framework"
+            dotnet run --project tests/Respire.Tests -c Release -f $framework --no-build -- `
+              --treenode-filter '/*/*/*/*[Category=ConstrainedRetirement]' `
+              --report-trx --results-directory $results
+            if ($LASTEXITCODE -ne 0) { $failed = $true; Write-Output "::error::Retirement failed on $framework"; continue }
+            try { ./scripts/Assert-RetirementResults.ps1 -ResultsDirectory $results }
+            catch { $failed = $true; Write-Output "::error::Retirement coverage on ${framework}: $_" }
+          }
+          if ($failed) { exit 1 }
+
+      # Keeps TUnit's HTML reporter, whose listener makes these commands run instrumented.
+      - name: Completion lifetime, stale epochs, cancellation and stalled delivery (net10.0, net11.0)
+        if: ${{ !cancelled() && steps.release.outcome == 'success' && contains(fromJSON(inputs.suites), 'single-reply-completion') }}
+        run: |
+          $failed = $false
+          foreach ($framework in 'net10.0', 'net11.0') {
+            dotnet run --project tests/Respire.Tests -c Release -f $framework --no-build -- `
+              --treenode-filter '/*/*/(PendingResponseLifetimeTests)|(CompletionSchedulerTests)|(StalledDeliveryTests)|(TransportRetirementTests)|(DeadlinePublicationTests)|(TransactionDeadlineTests)|(CommandTimeoutCancellationTests)|(FakeTransactionTests)|(TransactionTests)|(FunctionCommandTests)|(DeferredStreamCommandTests)|(StreamedSetTests)|(TimeoutDiagnosticsTests)|(TestInspectionArchitectureTests)/*' `
+              --minimum-expected-tests 342 --report-trx --results-directory "$env:GITHUB_WORKSPACE/results/completion-lifetime/$framework"
+            if ($LASTEXITCODE -ne 0) { $failed = $true; Write-Output "::error::Completion lifetime failed on $framework" }
+          }
+          if ($failed) { exit 1 }
+
+      # ci.yml covers both frameworks on Linux. This adds Windows scheduling for the same cases.
+      - name: Standalone replica dispatch (net11.0)
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.release.outcome == 'success' && contains(fromJSON(inputs.suites), 'standalone-replica-dispatch') }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: >-
+          dotnet run --project tests/Respire.Tests -c Release -f net11.0 --no-build --
+          --treenode-filter (Get-Content .github/standalone-replica-filter.txt -Raw).Trim()
+          --minimum-expected-tests (Get-Content .github/standalone-replica-minimum-tests.txt -Raw).Trim()
+          --report-trx --results-directory "$env:GITHUB_WORKSPACE/results/standalone-replica"
+
+      # The net11.0 networking shards already run these classes in Release without the HTML reporter.
+      - name: Sentinel routing, retirement and cancellation (net10.0)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.release.outcome == 'success' && contains(fromJSON(inputs.suites), 'sentinel-routing-regressions') }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: >-
+          dotnet run --project tests/Respire.Tests -c Release -f net10.0 --no-build --
+          --treenode-filter '/*/*/Sentinel*Tests/*' --minimum-expected-tests 16
+          --report-trx --results-directory "$env:GITHUB_WORKSPACE/results/sentinel-unit"
+
+      # ci.yml runs these classes only with the HTML reporter's listener. TUNIT_DISABLE_HTML_REPORTER
+      # leaves the direct reply sources uninstrumented here.
+      - name: Real Sentinel clients and failover (net10.0, net11.0)
+        if: ${{ !cancelled() && runner.os == 'Linux' && contains(fromJSON(inputs.suites), 'sentinel-routing-regressions') }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: |
+          dotnet build tests/Respire.IntegrationTests -c Release $env:BUILD_SETTINGS.Split(' ')
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $failed = $false
+          foreach ($framework in 'net10.0', 'net11.0') {
+            dotnet run --project tests/Respire.IntegrationTests -c Release -f $framework --no-build -- `
+              --treenode-filter '/*/*/Sentinel*IntegrationTests/*' --minimum-expected-tests 6 --maximum-parallel-tests 2 `
+              --report-trx --results-directory "$env:GITHUB_WORKSPACE/results/sentinel-integration/$framework"
+            if ($LASTEXITCODE -ne 0) { $failed = $true; Write-Output "::error::Real Sentinel failover failed on $framework" }
+          }
+          if ($failed) { exit 1 }
+
+      # Publication guards, scalar progress counters and connection inspection fields exist only in Debug.
+      - name: Build Debug tests (net11.0)
+        id: debug
+        if: >-
+          !cancelled() && (contains(fromJSON(inputs.suites), 'writer-invariants')
+          || (runner.os == 'Linux' && contains(fromJSON(inputs.suites), 'aggregate-progress')))
+        run: dotnet build tests/Respire.Tests -c Debug -f net11.0 $env:BUILD_SETTINGS.Split(' ')
+
+      - name: Reserved writer invariants (Debug, net11.0)
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' && contains(fromJSON(inputs.suites), 'writer-invariants') }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: >-
+          dotnet run --project tests/Respire.Tests -c Debug -f net11.0 --no-build --
+          --treenode-filter (Get-Content -LiteralPath .github/writer-invariants-filter.txt -Raw).Trim()
+          --minimum-expected-tests ([int](Get-Content -LiteralPath .github/writer-invariants-minimum.txt))
+          --report-trx --results-directory "$env:GITHUB_WORKSPACE/results/writer-invariants"
+
+      - name: Aggregate progress, framing and payload ownership (Debug, net11.0)
+        if: ${{ !cancelled() && runner.os == 'Linux' && steps.debug.outcome == 'success' && contains(fromJSON(inputs.suites), 'aggregate-progress') }}
+        env:
+          TUNIT_DISABLE_HTML_REPORTER: 'true'
+        run: |
+          $failed = $false
+          dotnet run --project tests/Respire.Tests -c Debug -f net11.0 --no-build -- `
+            --treenode-filter '/*/*/(AggregateProgressTransferTests)|(AggregateProgressWireTests)/*' `
+            --minimum-expected-tests 42
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          dotnet run --project tests/Respire.Tests -c Debug -f net11.0 --no-build -- `
+            --treenode-filter '/*/*/(AggregatePayloadTests)|(AggregateStorageTests)|(RespParseStateTests)|(RespParserTests)|(ParserContextTests)/*'
+          if ($LASTEXITCODE -ne 0) { $failed = $true }
+          if ($failed) { exit 1 }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: regressions-${{ matrix.os }}
+          path: results/
+          if-no-files-found: ignore

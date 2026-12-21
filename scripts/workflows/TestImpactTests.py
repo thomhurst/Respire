@@ -33,18 +33,32 @@ class ImpactTests(unittest.TestCase):
                     hosts.add(path.stem)
         self.assertEqual(hosts - impact.ALL, {"Respire.Pipeline.Tests"})
         self.assertIn("Respire.VectorData.Conformance.Tests", impact.ALL)
-        for job in impact.GROUPS.keys() | impact.REGRESSIONS | {"source-contracts"}:
+        for job in impact.GROUPS.keys() | {"regressions", "source-contracts"}:
             self.assertEqual(self.jobs[job]["needs"], "impact")
             self.assertIn(f"'{job}'", self.jobs[job]["if"])
             self.assertIn(job, self.jobs["ci-passed"]["needs"])
-        for job, links in impact.CONFIG["deployments"].items():
+        for links in impact.CONFIG["deployments"].values():
             for component in links:
                 self.assertTrue(impact.CONFIG["components"][component]["tests"], component)
-            self.assertEqual(self.jobs[job]["uses"], f"./.github/workflows/{job}.yml")
+
+    def test_regression_suites_share_one_job_per_runner(self):
+        self.assertEqual(impact.RUNNERS.keys(), impact.REGRESSIONS)
+        steps = yaml.load((impact.ROOT / ".github/workflows/regressions.yml").read_text(),
+                          Loader=yaml.BaseLoader)["jobs"]["regressions"]["steps"]
+        conditions = [step.get("if", "") for step in steps if "treenode-filter" in step.get("run", "")]
+        for suite in impact.REGRESSIONS:
+            self.assertTrue(any(f"'{suite}'" in condition for condition in conditions), suite)
+        self.assertEqual(impact.outputs({"net11-unit"} | impact.REGRESSIONS, {"Respire.Tests"}), {
+            "jobs": {"net11-unit", "regressions"}, "projects": {"Respire.Tests"},
+            "regressions": impact.REGRESSIONS, "runners": {"ubuntu-latest", "windows-latest"}})
+        self.assertEqual(impact.outputs({"aggregate-progress"}, set())["runners"], {"ubuntu-latest"})
+        self.assertEqual(impact.outputs({"net10-smoke"}, set()),
+                         {"jobs": {"net10-smoke"}, "projects": set(), "regressions": set(), "runners": set()})
 
     def test_protocols_aspire_and_shared_suites(self):
         for project, expected in [
-            ("Respire.IntegrationTests", {"net11-integration", "integration-tests-resp2"}),
+            ("Respire.IntegrationTests", {"net11-integration"}),
+            ("Respire.Analyzers.Tests", {"net11-components"}),
             ("Respire.Aspire.IntegrationTests", {"samples"}),
             ("Respire.Aspire.Tests", {"net10-smoke", "net11-components"}),
             ("Respire.Gcp.Tests", {"net11-components"}),
@@ -60,27 +74,22 @@ class ImpactTests(unittest.TestCase):
             self.assertEqual(impact.plan("pull_request", [entry])[0], {"net11-unit", "net10-smoke"})
 
     def test_workflow_inputs_only_start_their_own_regressions(self):
-        for job in impact.REGRESSIONS:
-            component = f"{job}-workflow"
-            entry = row("Respire.Tests", "declared", [component], run_all=False)
-            self.assertEqual(impact.plan("pull_request", [entry]), ({job}, set()))
-            self.assertIn(f".github/workflows/{job}.yml", impact.CONFIG["components"][component]["files"])
-        sentinel = ["sentinel-routing-regressions-workflow"]
-        hosts = [row(name, "declared", sentinel, run_all=False)
+        component = "regressions-workflow"
+        self.assertIn(".github/workflows/regressions.yml", impact.CONFIG["components"][component]["files"])
+        hosts = [row(name, "declared", [component], run_all=False)
                  for name in ("Respire.Tests", "Respire.IntegrationTests")]
-        self.assertEqual(impact.plan("pull_request", hosts), ({"sentinel-routing-regressions"}, set()))
-        entries = [row("Respire.Tests", "declared", ["source-contracts", "retirement-regressions-workflow",
-                                                    "writer-invariants-workflow"], run_all=False)]
+        self.assertEqual(impact.plan("pull_request", hosts), (impact.REGRESSIONS, set()))
+        entries = [row("Respire.Tests", "declared", ["source-contracts", component], run_all=False)]
         self.assertEqual(impact.plan("pull_request", entries),
-                         ({"source-contracts", "retirement-regressions", "writer-invariants"}, set()))
+                         ({"source-contracts"} | impact.REGRESSIONS, set()))
 
     def test_shared_inputs_and_project_changes_keep_regular_shards(self):
-        workflow = "retirement-regressions-workflow"
+        workflow = "regressions-workflow"
         for entry in [row("Respire.Tests", "declared", [workflow], run_all=True),
                       row("Respire.Tests", "project", [workflow], run_all=False),
                       row("Respire.Tests", "declared", [workflow, "retirement-regressions"], run_all=False)]:
             self.assertEqual(impact.plan("pull_request", [entry]),
-                             ({"net10-smoke", "net11-unit", "retirement-regressions"}, {"Respire.Tests"}))
+                             ({"net10-smoke", "net11-unit"} | impact.REGRESSIONS, {"Respire.Tests"}))
 
     def test_mixed_regressions_survive_full_project_selection(self):
         entry = row("Respire.Tests", active=["source-contracts", "writer-invariants", "aggregate-progress"])
@@ -89,8 +98,8 @@ class ImpactTests(unittest.TestCase):
 
     def test_empty_full_and_invalid(self):
         self.assertEqual(impact.plan("pull_request", []), (set(), set()))
-        self.assertEqual(impact.plan("push"), (set(impact.GROUPS), impact.ALL))
         full = impact.plan("workflow_dispatch")
+        self.assertEqual(impact.plan("schedule"), full)
         self.assertEqual(full, (set(impact.GROUPS) | impact.REGRESSIONS, impact.ALL))
         self.assertEqual(impact.plan("pull_request", [row("Respire.Tests", "fallback")]), full)
         for entries in (None, [row("Missing")], [row("Respire.Tests", "inferred")],
@@ -100,12 +109,12 @@ class ImpactTests(unittest.TestCase):
 
     def test_gate_rejects_unplanned_skips_and_failures(self):
         needs = {job: {"result": "skipped"} for job in self.jobs["ci-passed"]["needs"]}
-        for job in ["impact", "benchmark-policy", "repository-tooling", "net11-unit"]:
+        for job in ["impact", "repository-tooling", "net11-unit"]:
             needs[job]["result"] = "success"
         needs["impact"]["outputs"] = {"jobs": '["net11-unit"]'}
         impact.verify(needs)
         for job, result in [("impact", "failure"), ("net11-unit", "skipped"), ("net11-unit", "cancelled"),
-                            ("net11-analyzers", "failure"), ("benchmark-policy", "skipped")]:
+                            ("regressions", "failure"), ("repository-tooling", "skipped")]:
             with self.assertRaises(ValueError):
                 impact.verify({**needs, job: {"result": result}})
 

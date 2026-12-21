@@ -85,9 +85,9 @@ jobs:
     if: needs.plan.outputs.count != '0'
     strategy:
       fail-fast: false
-      # Several pull requests share the account's runner pool with CI; six per run keeps one gate
+      # Several pull requests share the account's runner pool with CI; three per run keeps one gate
       # from holding most of it.
-      max-parallel: 6
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     uses: ./.github/workflows/benchmark-compare.yml
     with:
@@ -149,9 +149,9 @@ jobs:
     if: needs.assess.outputs.count != '0'
     strategy:
       fail-fast: false
-      # Several pull requests share the account's runner pool with CI; six per run keeps one gate
+      # Several pull requests share the account's runner pool with CI; three per run keeps one gate
       # from holding most of it.
-      max-parallel: 6
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.assess.outputs.matrix) }}
     uses: ./.github/workflows/benchmark-compare.yml
     with:

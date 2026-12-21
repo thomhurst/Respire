@@ -9,6 +9,15 @@ ROOT = Path(__file__).resolve().parents[2]
 FILTERS = ROOT / ".github/ci"
 CONFIG = json.loads((ROOT / "tunit.impact.json").read_text())
 REGRESSIONS = set(CONFIG["deployments"])
+# Regression suites run in one `regressions` job per operating system; this is where each one runs.
+RUNNERS = {
+    "aggregate-progress": {"ubuntu-latest"},
+    "retirement-regressions": {"ubuntu-latest", "windows-latest"},
+    "sentinel-routing-regressions": {"ubuntu-latest"},
+    "single-reply-completion": {"ubuntu-latest", "windows-latest"},
+    "standalone-replica-dispatch": {"windows-latest"},
+    "writer-invariants": {"ubuntu-latest", "windows-latest"},
+}
 WORKFLOW_INPUTS = {link for links in CONFIG["deployments"].values() for link in links if link.endswith("-workflow")}
 
 
@@ -20,8 +29,6 @@ def filter_projects(job):
 GROUPS = {
     "net11-unit": {"Respire.Tests"},
     "net11-integration": {"Respire.IntegrationTests"},
-    "integration-tests-resp2": {"Respire.IntegrationTests"},
-    "net11-analyzers": {"Respire.Analyzers.Tests"},
     "stackexchange-interop": {"Respire.StackExchangeCompat.Tests", "Respire.Hangfire.Acceptance.Tests",
                               "Respire.Orleans.Acceptance.Tests"},
     "native-aot": {"Respire.VectorData.Tests", "Respire.VectorData.Conformance.Tests", "Respire.AI.Tests",
@@ -34,9 +41,7 @@ ALL = set.union(*GROUPS.values())
 
 
 def plan(event, rows=None):
-    if event == "push":
-        return set(GROUPS), ALL
-    if event == "workflow_dispatch":
+    if event in ("schedule", "workflow_dispatch"):
         return set(GROUPS) | REGRESSIONS, ALL
     if event != "pull_request" or not isinstance(rows, list):
         raise ValueError("Missing Impact selection")
@@ -72,11 +77,22 @@ def plan(event, rows=None):
     return {job for job, group in GROUPS.items() if group & projects} | targets | source_checks, projects
 
 
+def outputs(jobs, projects):
+    """Return the job outputs, replacing the selected regression suites with the job that runs them."""
+    suites = jobs & REGRESSIONS
+    return {
+        "jobs": (jobs - REGRESSIONS) | ({"regressions"} if suites else set()),
+        "projects": projects,
+        "regressions": suites,
+        "runners": set().union(*(RUNNERS[suite] for suite in suites)),
+    }
+
+
 def verify(needs):
     if needs["impact"]["result"] != "success":
         raise ValueError("Impact planning did not succeed")
     selected = set(json.loads(needs["impact"]["outputs"]["jobs"]))
-    optional = set(GROUPS) | REGRESSIONS | {"source-contracts"}
+    optional = set(GROUPS) | {"regressions", "source-contracts"}
     if not selected <= optional or not optional <= needs.keys():
         raise ValueError("CI job inventory differs from the plan")
     for job, state in needs.items():
@@ -103,6 +119,6 @@ if __name__ == "__main__":
     else:
         jobs, projects = plan(os.environ["GITHUB_EVENT_NAME"], *(json.loads(Path(p).read_text()) for p in sys.argv[2:]))
         with open(os.environ["GITHUB_OUTPUT"], "a") as output, open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-            for key, values in (("jobs", jobs), ("projects", projects)):
+            for key, values in outputs(jobs, projects).items():
                 print(f"{key}={json.dumps(sorted(values))}", file=output)
                 print(f"**Selected {key}** ({len(values)})\n\n{', '.join(sorted(values)) or 'None'}\n", file=summary)

@@ -168,81 +168,41 @@
         "tests/Respire.Tests/Respire.Tests.csproj"
       ]
     },
-    "aggregate-progress-workflow": {
+    "regressions-workflow": {
       "files": [
-        ".github/workflows/aggregate-progress.yml"
-      ],
-      "tests": [
-        "tests/Respire.Tests/Respire.Tests.csproj"
-      ]
-    },
-    "retirement-regressions-workflow": {
-      "files": [
-        ".github/workflows/retirement-regressions.yml",
+        ".github/workflows/regressions.yml",
         "scripts/Assert-RetirementResults.ps1"
-      ],
-      "tests": [
-        "tests/Respire.Tests/Respire.Tests.csproj"
-      ]
-    },
-    "sentinel-routing-regressions-workflow": {
-      "files": [
-        ".github/workflows/sentinel-routing-regressions.yml"
       ],
       "tests": [
         "tests/Respire.Tests/Respire.Tests.csproj",
         "tests/Respire.IntegrationTests/Respire.IntegrationTests.csproj"
-      ]
-    },
-    "single-reply-completion-workflow": {
-      "files": [
-        ".github/workflows/single-reply-completion.yml"
-      ],
-      "tests": [
-        "tests/Respire.Tests/Respire.Tests.csproj"
-      ]
-    },
-    "standalone-replica-dispatch-workflow": {
-      "files": [
-        ".github/workflows/standalone-replica-dispatch.yml"
-      ],
-      "tests": [
-        "tests/Respire.Tests/Respire.Tests.csproj"
-      ]
-    },
-    "writer-invariants-workflow": {
-      "files": [
-        ".github/workflows/writer-invariants.yml"
-      ],
-      "tests": [
-        "tests/Respire.Tests/Respire.Tests.csproj"
       ]
     }
   },
   "deployments": {
     "aggregate-progress": [
       "aggregate-progress",
-      "aggregate-progress-workflow"
+      "regressions-workflow"
     ],
     "retirement-regressions": [
       "retirement-regressions",
-      "retirement-regressions-workflow"
+      "regressions-workflow"
     ],
     "sentinel-routing-regressions": [
       "sentinel-routing-regressions",
-      "sentinel-routing-regressions-workflow"
+      "regressions-workflow"
     ],
     "single-reply-completion": [
       "single-reply-completion",
-      "single-reply-completion-workflow"
+      "regressions-workflow"
     ],
     "standalone-replica-dispatch": [
       "standalone-replica-dispatch",
-      "standalone-replica-dispatch-workflow"
+      "regressions-workflow"
     ],
     "writer-invariants": [
       "writer-invariants",
-      "writer-invariants-workflow"
+      "regressions-workflow"
     ]
   }
 }
