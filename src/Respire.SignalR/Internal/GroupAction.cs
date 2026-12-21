@@ -11,4 +11,8 @@ internal enum GroupAction : byte
     // when adding new items to this enum. 0 is intentionally omitted
     Add = 1,
     Remove = 2,
+
+    // Respire extension, sent only on the user group channel. Servers without it reject the command and
+    // do not acknowledge it, so the caller times out instead of reporting a move they did not apply.
+    Move = 3,
 }

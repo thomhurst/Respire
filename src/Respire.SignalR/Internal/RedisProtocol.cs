@@ -65,13 +65,21 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
 
     internal static byte[] WriteGroupCommand(RedisGroupCommand command)
     {
+        bool moves = command.Action == GroupAction.Move;
+        Debug.Assert(moves == command.DestinationGroupName is not null, "Only a move has a destination group.");
         using var writer = new EnvelopeWriter();
-        writer.WriteArrayHeader(5);
+        writer.WriteArrayHeader(moves ? 6 : 5);
         writer.WriteInt32(command.Id);
         writer.WriteString(command.ServerName);
         writer.WriteInt32((byte)command.Action);
         writer.WriteString(command.GroupName);
         writer.WriteString(command.Target);
+
+        if (moves)
+        {
+            writer.WriteString(command.DestinationGroupName!);
+        }
+
         return writer.ToArray();
     }
 
@@ -154,17 +162,30 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
     internal static RedisGroupCommand ReadGroupCommand(ReadOnlyMemory<byte> data)
     {
         var reader = new EnvelopeReader(data);
-        ReadEnvelope(ref reader, 5);
+        var count = ReadEnvelope(ref reader, 5);
         var id = reader.ReadInt32();
         var server = reader.ReadString();
         var action = reader.ReadInt32();
 
-        if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove))
+        if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove or (int)GroupAction.Move))
         {
             throw new InvalidDataException("Invalid group action.");
         }
 
-        return new(id, server, (GroupAction)action, reader.ReadString(), reader.ReadString());
+        var group = reader.ReadString();
+        var target = reader.ReadString();
+
+        if (action != (int)GroupAction.Move)
+        {
+            return new(id, server, (GroupAction)action, group, target);
+        }
+
+        if (count < 6)
+        {
+            throw new InvalidDataException("A group move needs a destination group.");
+        }
+
+        return new(id, server, GroupAction.Move, group, target, reader.ReadString());
     }
 
     internal static int ReadAck(ReadOnlyMemory<byte> data)

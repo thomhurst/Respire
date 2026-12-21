@@ -414,31 +414,37 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private async Task AddGroupAsyncCore(HubConnectionContext connection, string groupName)
     {
         var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
-        var groupNames = feature.Groups;
-
         await feature.GroupLock.WaitAsync().ConfigureAwait(false);
 
         try
         {
-            if (groupNames.Contains(groupName) || connection.ConnectionAborted.IsCancellationRequested)
-            {
-                return;
-            }
-
-            var groupChannel = _channels.Group(groupName);
-            await _groups.AddSubscriptionAsync(groupChannel, connection, SubscribeToGroupAsync).ConfigureAwait(false);
-
-            if (connection.ConnectionAborted.IsCancellationRequested)
-            {
-                await _groups.RemoveSubscriptionAsync(groupChannel, connection, _bus,
-                    static (state, name) => ((RespirePubSub)state).UnsubscribeAsync(name)).ConfigureAwait(false);
-            }
-            else
-            {
-                groupNames.Add(groupName);
-            }
+            await AddGroupLockedAsync(connection, feature, groupName).ConfigureAwait(false);
         }
         finally { feature.GroupLock.Release(); }
+    }
+
+    // The caller holds the connection's GroupLock.
+    private async Task AddGroupLockedAsync(HubConnectionContext connection, IRedisFeature feature, string groupName)
+    {
+        var groupNames = feature.Groups;
+
+        if (groupNames.Contains(groupName) || connection.ConnectionAborted.IsCancellationRequested)
+        {
+            return;
+        }
+
+        var groupChannel = _channels.Group(groupName);
+        await _groups.AddSubscriptionAsync(groupChannel, connection, SubscribeToGroupAsync).ConfigureAwait(false);
+
+        if (connection.ConnectionAborted.IsCancellationRequested)
+        {
+            await _groups.RemoveSubscriptionAsync(groupChannel, connection, _bus,
+                static (state, name) => ((RespirePubSub)state).UnsubscribeAsync(name)).ConfigureAwait(false);
+        }
+        else
+        {
+            groupNames.Add(groupName);
+        }
     }
 
     /// <summary>
@@ -447,22 +453,47 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     /// </summary>
     private async Task RemoveGroupAsyncCore(HubConnectionContext connection, string groupName)
     {
-        var groupChannel = _channels.Group(groupName);
         var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
         await feature.GroupLock.WaitAsync().ConfigureAwait(false);
 
         try
         {
-            // Local membership is removed even if the last Redis unsubscribe fails.
-            feature.Groups.Remove(groupName);
-
-            await _groups.RemoveSubscriptionAsync(groupChannel, connection, this, static (state, channelName) =>
-                ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName)).ConfigureAwait(false);
+            await RemoveGroupLockedAsync(connection, feature, groupName).ConfigureAwait(false);
         }
         finally
         {
             feature.GroupLock.Release();
         }
+    }
+
+    // The caller holds the connection's GroupLock.
+    private Task RemoveGroupLockedAsync(HubConnectionContext connection, IRedisFeature feature, string groupName)
+    {
+        // Local membership is removed even if the last Redis unsubscribe fails.
+        feature.Groups.Remove(groupName);
+
+        return _groups.RemoveSubscriptionAsync(_channels.Group(groupName), connection, this, static (state, channelName) =>
+            ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName));
+    }
+
+    private async Task MoveGroupAsyncCore(HubConnectionContext connection, string sourceGroup, string destinationGroup)
+    {
+        var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
+        // One hold covers the membership check and both changes, so a leave runs wholly before or after the move.
+        await feature.GroupLock.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            if (!feature.Groups.Contains(sourceGroup) || string.Equals(sourceGroup, destinationGroup, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            // Join first: if the subscribe fails, the connection is still in the source group and a retry moves it.
+            await AddGroupLockedAsync(connection, feature, destinationGroup).ConfigureAwait(false);
+            await RemoveGroupLockedAsync(connection, feature, sourceGroup).ConfigureAwait(false);
+        }
+        finally { feature.GroupLock.Release(); }
     }
 
     private async Task SendGroupActionAndWaitForAck(string connectionId, string groupName, GroupAction action,
@@ -481,8 +512,17 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         finally { _ackHandler.RemoveAck(id); }
     }
 
-    internal async Task SendUserGroupActionAndWaitForAcks(string userId, string groupName, GroupAction action,
+    internal Task MoveUserBetweenGroupsAsync(string userId, string sourceGroup, string destinationGroup,
         CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(userId);
+        ArgumentNullException.ThrowIfNull(sourceGroup);
+        ArgumentNullException.ThrowIfNull(destinationGroup);
+        return SendUserGroupActionAndWaitForAcks(userId, sourceGroup, GroupAction.Move, cancellationToken, destinationGroup);
+    }
+
+    internal async Task SendUserGroupActionAndWaitForAcks(string userId, string groupName, GroupAction action,
+        CancellationToken cancellationToken, string? destinationGroup = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(userId);
         ArgumentNullException.ThrowIfNull(groupName);
@@ -508,7 +548,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         // Every Respire server, including this one, applies the command and acknowledges it. The
         // receiver count is known only after publishing, so count acknowledgements that arrive first.
         var ack = _ackHandler.CreateAck(id, expected: null);
-        var message = RedisProtocol.WriteGroupCommand(new RedisGroupCommand(id, _serverName, action, groupName, userId));
+        var message = RedisProtocol.WriteGroupCommand(new RedisGroupCommand(id, _serverName, action, groupName, userId, destinationGroup));
 
         try
         {
@@ -1042,14 +1082,12 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
                 foreach (var connection in _users.GetConnections(_channels.User(command.Target)))
                 {
-                    if (command.Action == GroupAction.Add)
+                    await (command.Action switch
                     {
-                        await AddGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        await RemoveGroupAsyncCore(connection, command.GroupName).ConfigureAwait(false);
-                    }
+                        GroupAction.Add => AddGroupAsyncCore(connection, command.GroupName),
+                        GroupAction.Move => MoveGroupAsyncCore(connection, command.GroupName, command.DestinationGroupName!),
+                        _ => RemoveGroupAsyncCore(connection, command.GroupName),
+                    }).ConfigureAwait(false);
                 }
 
                 // Redis counted this subscription once. If another manager here shares it, one

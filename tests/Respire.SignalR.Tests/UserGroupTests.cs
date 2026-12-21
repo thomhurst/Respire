@@ -70,6 +70,145 @@ public class UserGroupTests(RedisTestContainer fixture)
     [Test]
     [Arguments(false)]
     [Arguments(true)]
+    public async Task MoveChangesOnlyConnectionsInTheSourceGroup(bool sharded)
+        => await AssertUserMoveAsync(fixture.ConnectionString, fixture.ConnectionString, sharded, cluster: false);
+
+    internal static async Task AssertUserMoveAsync(string firstEndpoint, string secondEndpoint, bool sharded, bool cluster)
+    {
+        const string Editors = "{document}:editors";
+        const string Readers = "{document}:readers";
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        var ackTimeout = TimeSpan.FromSeconds(5);
+        await using var first = await BackplaneHost.StartAsync(firstEndpoint, prefix, false, sharded, ackTimeout, cluster);
+        await using var second = await BackplaneHost.StartAsync(secondEndpoint, prefix, false, sharded, ackTimeout,
+            cluster && sharded);
+        await using var opened = await first.ConnectAsync("alice", false);
+        await using var unopened = await second.ConnectAsync("alice", false);
+        await using var editor = await second.ConnectAsync("bob", false);
+        await first.Manager.AddToGroupAsync(opened.Id, Editors);
+        await second.Manager.AddToGroupAsync(editor.Id, Editors);
+        // The caller holds none of the connections that move.
+        var groups = second.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+
+        // A completed move is harmless to repeat, and so is a move to the same group.
+        await groups.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
+        await groups.MoveUserBetweenGroupsAsync("alice", Editors, Readers);
+        await groups.MoveUserBetweenGroupsAsync("alice", Readers, Readers);
+
+        await second.Manager.SendGroupAsync(Editors, "message", ["editors"]);
+        await editor.ExpectAsync("editors");
+        await second.Manager.SendGroupAsync(Readers, "message", ["readers"]);
+        await opened.ExpectAsync("readers");
+
+        // The next message each connection receives proves that it missed the other group's.
+        await second.Manager.SendAllAsync("message", ["marker"]);
+
+        foreach (var peer in new[] { opened, unopened, editor })
+        {
+            await peer.ExpectAsync("marker");
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task LeavingBothGroupsDuringMoveLeavesNoSubscription(bool leaveFirst)
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await owner.Manager.AddToGroupAsync(alice.Id, "editors");
+        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+        var subscribers = caller.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)owner.Manager;
+
+        // Hold changes to one group on the owner, so the first operation stops while it holds the connection.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holding = manager.Groups.RunLockedAsync(
+            RedisChannels.Group(typeof(BackplaneTestHub).FullName!, leaveFirst ? "editors" : "readers"), _ =>
+            {
+                entered.TrySetResult();
+                return held.Task;
+            });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task moving;
+        Task leaving;
+
+        try
+        {
+            if (leaveFirst)
+            {
+                leaving = LeaveAsync();
+                moving = groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+            }
+            else
+            {
+                moving = groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+                await WaitForSubscriptionWaiterAsync();
+                leaving = LeaveAsync();
+            }
+
+            await Task.WhenAny(moving, leaving, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Assert.That(moving.IsCompleted).IsFalse();
+            await Assert.That(leaving.IsCompleted).IsFalse();
+        }
+        finally { held.TrySetResult(true); }
+
+        await holding;
+        await moving.WaitAsync(TimeSpan.FromSeconds(10));
+        await leaving.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["editors", "readers"])).IsEmpty();
+        await Assert.That(manager.Groups.Ids).IsEmpty();
+
+        async Task LeaveAsync()
+        {
+            await owner.Manager.RemoveFromGroupAsync(alice.Id, "editors");
+            await owner.Manager.RemoveFromGroupAsync(alice.Id, "readers");
+        }
+
+        // The holder and the move's own join both use the destination group's lock.
+        async Task WaitForSubscriptionWaiterAsync()
+        {
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            while (manager.Groups.LockUsers(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, "readers")) < 2)
+            {
+                await Task.Delay(10, deadline.Token);
+            }
+        }
+    }
+
+    [Test]
+    public async Task FailedMoveKeepsSourceMembershipForRetry()
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        var reject = new RejectCommands("SUBSCRIBE");
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            TimeSpan.FromSeconds(1));
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: reject);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await owner.Manager.AddToGroupAsync(alice.Id, "editors");
+        var groups = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
+
+        reject.Armed = true;
+        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers"))
+            .ThrowsExactly<TimeoutException>();
+        reject.Armed = false;
+        await caller.Manager.SendGroupAsync("editors", "message", ["still-editor"]);
+        await alice.ExpectAsync("still-editor");
+
+        await groups.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
+        await caller.Manager.SendGroupAsync("editors", "message", ["editors"]);
+        await caller.Manager.SendGroupAsync("readers", "message", ["readers"]);
+        await alice.ExpectAsync("readers");
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     public async Task PendingRemoteGroupChangeDelaysOnlyItsOwnTarget(bool byUser)
     {
         var prefix = Guid.NewGuid().ToString("N") + ":";
@@ -171,7 +310,7 @@ public class UserGroupTests(RedisTestContainer fixture)
     public async Task ManagerStoppingWithRejectedUnsubscribeStillReleasesSharedSubscription()
     {
         var prefix = Guid.NewGuid().ToString("N") + ":";
-        var reject = new RejectUnsubscribes();
+        var reject = new RejectCommands("UNSUBSCRIBE");
         await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(fixture.ConnectionString) with
         {
             CommandHook = reject,
@@ -197,7 +336,7 @@ public class UserGroupTests(RedisTestContainer fixture)
         await alice.ExpectAsync("joined");
     }
 
-    private sealed class RejectUnsubscribes : RespireCommandHook
+    private sealed class RejectCommands(string command) : RespireCommandHook
     {
         private volatile bool _armed;
 
@@ -208,8 +347,8 @@ public class UserGroupTests(RedisTestContainer fixture)
         }
 
         public override object? OnExecuting(RespireCommandContext context)
-            => _armed && context.Command == "UNSUBSCRIBE"
-                ? throw new InvalidOperationException("Reject subscription teardown.")
+            => _armed && context.Command == command
+                ? throw new InvalidOperationException($"Reject {command}.")
                 : null;
 
         public override void OnCompleted(RespireCommandContext context, object? state, RespireCommandOutcome outcome,
@@ -275,6 +414,11 @@ public class UserGroupTests(RedisTestContainer fixture)
         await groups.RemoveUserFromGroupAsync("nobody", "room");
         await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["room"])).IsEmpty();
         await Assert.That(async () => await groups.AddUserToGroupAsync("", "room")).ThrowsExactly<ArgumentException>();
+        await groups.MoveUserBetweenGroupsAsync("nobody", "room", "other");
+        await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["room", "other"])).IsEmpty();
+        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("", "room", "other")).ThrowsExactly<ArgumentException>();
+        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("bob", null!, "other")).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await groups.MoveUserBetweenGroupsAsync("bob", "room", null!)).ThrowsExactly<ArgumentNullException>();
         using var canceled = new CancellationTokenSource();
         canceled.Cancel();
         await Assert.That(async () => await groups.RemoveUserFromGroupAsync("bob", "room", canceled.Token))

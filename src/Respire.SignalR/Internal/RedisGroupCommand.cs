@@ -30,7 +30,7 @@ internal readonly struct RedisGroupCommand
     }
 
     /// <summary>
-    /// Gets the group on which the action is performed.
+    /// Gets the group on which the action is performed, or the source group of a move.
     /// </summary>
     public string GroupName
     {
@@ -45,12 +45,22 @@ internal readonly struct RedisGroupCommand
         get;
     }
 
-    public RedisGroupCommand(int id, string serverName, GroupAction action, string groupName, string target)
+    /// <summary>
+    /// Gets the group that a move adds connections to, or null for every other action.
+    /// </summary>
+    public string? DestinationGroupName
+    {
+        get;
+    }
+
+    public RedisGroupCommand(int id, string serverName, GroupAction action, string groupName, string target,
+        string? destinationGroupName = null)
     {
         Id = id;
         ServerName = serverName;
         Action = action;
         GroupName = groupName;
         Target = target;
+        DestinationGroupName = destinationGroupName;
     }
 }
