@@ -443,23 +443,29 @@ def _join_words(words: list[str]) -> str:
 
 
 def _measurements(report: Path) -> dict[str, Measurement]:
-    """Both clients' mean and allocation for each category in a report that has both."""
+    """Both clients' mean and allocation for each category.
+
+    A failed benchmark has no figures. Leaving its category out would let the text claim more
+    than was measured, for example that every SET size allocates nothing, so it is an error.
+    """
     baselines: dict[str, tuple[float, int]] = {}
     respire: dict[str, tuple[float, int]] = {}
     for row in _table_rows(report.read_text(encoding="utf-8")):
         method = row.get("Method", "")
         mean = _duration_ns(row.get("Mean", ""))
         allocated = _allocated_bytes(row.get("Allocated", ""))
-        if mean is None or allocated is None:
+        is_baseline = _is_baseline(method)
+        if not is_baseline and not method.startswith("Respire_"):
             continue
-        if _is_baseline(method):
-            baselines[_group_key(row)] = (mean, allocated)
-        elif method.startswith("Respire_"):
-            respire[_group_key(row)] = (mean, allocated)
+        if mean is None or allocated is None:
+            raise ValueError(f"{method} has no time or allocation result in {_report_name(report)}.")
+        (baselines if is_baseline else respire)[_group_key(row)] = (mean, allocated)
+
+    unpaired = sorted(baselines.keys() ^ respire.keys())
+    if unpaired:
+        raise ValueError(f"Only one client has a '{unpaired[0]}' result in {_report_name(report)}.")
     return {
-        category: Measurement(*respire[category], *baselines[category])
-        for category in baselines
-        if category in respire
+        category: Measurement(*respire[category], *baselines[category]) for category in baselines
     }
 
 

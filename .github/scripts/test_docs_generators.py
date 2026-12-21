@@ -423,6 +423,30 @@ class BenchmarkHeadlineTests(unittest.TestCase):
             with self.subTest(category), self.assertRaisesRegex(ValueError, f"No '{category}' result"):
                 self.comparison_headlines(rows=[row for row in COMPARISON_ROWS if row[0] != category])
 
+    def test_rejects_failed_benchmarks(self) -> None:
+        # Category, StackExchange.Redis mean and allocation, Respire mean and allocation
+        cases = {
+            "Respire_Op": ("SET 10KB", "20.0 μs", "112 B", "NA", "NA"),
+            "StackExchange_Op": ("SET 10KB", "NA", "NA", "18.0 μs", "-"),
+        }
+        for method, failed in cases.items():
+            with self.subTest(method), self.assertRaisesRegex(
+                ValueError, f"^{method} has no time or allocation result in CommonOperationsBenchmarks"
+            ):
+                self.comparison_headlines(rows=[*COMPARISON_ROWS, failed])
+
+    def test_rejects_a_category_with_one_client(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "Respire.Benchmarks.CommonOperationsBenchmarks-report-github.md"
+            report.write_text(
+                "| Method | Categories | Mean | Allocated |\n|---|---|---:|---:|\n"
+                "| StackExchange_Set_10KB | SET 10KB | 20.0 μs | 112 B |\n",
+                encoding="utf-8",
+            )
+
+            with self.assertRaisesRegex(ValueError, "Only one client has a 'SET 10KB' result"):
+                benchmark_docs._measurements(report)
+
     def test_performance_page_quotes_only_generated_figures(self) -> None:
         headlines = json.loads(
             (REPOSITORY_ROOT / "website/src/data/benchmark-headlines.json").read_text(encoding="utf-8")
