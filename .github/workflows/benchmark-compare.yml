@@ -51,6 +51,10 @@ on:
         description: Keep two Medium launches because the caller gates on confidence intervals
         default: false
         type: boolean
+      gate-class:
+        description: Performance gate class name; skips baseline B when baseline A already clears the candidate by that class's rules. Empty always measures both
+        default: ''
+        type: string
       runtime-environment:
         description: Space-separated NAME=value runtime settings for every measured benchmark process, such as DOTNET_JitAlignLoops=0
         default: ''
@@ -148,6 +152,8 @@ jobs:
       ZERO_ALLOCATION_METHODS: ${{ inputs.zero-allocation-methods }}
       IMPROVEMENT_METHODS: ${{ inputs.improvement-methods }}
       INTERVAL_GATE: ${{ inputs.interval-gate }}
+      GATE_CLASS: ${{ inputs.gate-class }}
+      EVENTPIPE_TRACES: ${{ inputs.require-eventpipe-traces }}
       RUNTIME_ENVIRONMENT: ${{ inputs.runtime-environment }}
       FRAMEWORK: ${{ matrix.framework }}
       RETAINED_MEMORY: ${{ inputs.retained-memory }}
@@ -390,7 +396,7 @@ jobs:
       - name: Validate and measure against bracketing controls
         shell: python
         run: |
-          import os, re, subprocess
+          import os, re, subprocess, sys
           from pathlib import Path
           workspace = Path(os.environ['GITHUB_WORKSPACE'])
           # BenchmarkDotNet sets these in each benchmark process, so both sources and every
@@ -406,7 +412,16 @@ jobs:
           # needs the narrower confidence interval that the extra samples give.
           gated = os.environ['IMPROVEMENT_METHODS'] or os.environ.get('INTERVAL_GATE') == 'true'
           launches = ['--launchCount', '2' if gated else '1']
+          # The performance gate suspects only a candidate that is worse than both baselines, so its
+          # script can skip baseline B. Improvement gates and profiles need every phase.
+          gate_class = os.environ.get('GATE_CLASS', '')
+          skippable = gate_class and not os.environ['IMPROVEMENT_METHODS'] and os.environ.get('EVENTPIPE_TRACES') != 'true'
           for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
+              if phase == 'baseline-b' and skippable:
+                  subprocess.run([sys.executable, 'candidate/scripts/workflows/PerformanceGate.py', 'second-baseline',
+                                  '--name', gate_class, '--results', str(workspace)], check=True)
+                  if Path('results/baseline-b-skipped').is_file():
+                      break
               source = 'candidate' if phase.startswith('candidate') else 'baseline'
               job = 'Dry' if phase.endswith('validation') else os.environ['BENCH_JOB']
               with Path(f'{phase}.log').open('w') as log:
@@ -470,7 +485,10 @@ jobs:
           expected_count = int(os.environ['EXPECTED_COUNT'])
           assert expected_count >= len(expected)
           phases = {}
-          for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
+          skipped = Path('results/baseline-b-skipped').is_file()
+          measured = ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate',
+                      *(() if skipped else ('baseline-b',)))
+          for phase in measured:
               expected_sha = os.environ['HEAD_SHA' if phase.startswith('candidate') else 'BASE_SHA']
               assert Path(f'{phase}.log').read_text().splitlines()[0] == expected_sha, f'Wrong source: {phase}'
               cases = []
@@ -516,7 +534,7 @@ jobs:
           baseline_ceilings = {}
           if zero_allocation:
               samples = raw_samples('candidate')
-              for phase in ('baseline-a', 'baseline-b'):
+              for phase in ('baseline-a', 'baseline-b')[:1 if skipped else 2]:
                   for display, pair in raw_samples(phase).items():
                       if len(pair) == 2 and all(count > 0 for _, count in pair):
                           ceiling = max(size for size, _ in pair)
@@ -548,13 +566,15 @@ jobs:
                    'Review latency, confidence intervals, allocations, and drift before merging. A green job validates measurements, not performance acceptance.', '',
                    '| Case | A ns [interval] | Candidate ns [interval] | B ns [interval] | Candidate/A | Candidate/B | B/A drift | Allocated B (A/candidate/B) |',
                    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+          if skipped:
+              lines[4] += ' Baseline B was not measured: every case already passes the performance gate against baseline A, and B cannot change that.'
           if zero_allocation:
               lines[4] += f' Zero-allocation cases must stay below 24 B/op. If rounded B/op implies more than {stray_allocation_budget} bytes per iteration, at least one of two launches must fit that budget, or the largest raw launch sample of the same case in either baseline.'
           if improvement:
               lines[4] += ' Required improvement: candidate upper latency bound must be below both baseline lower bounds for ' + ', '.join(sorted(improvement)) + '.'
           for identity in sorted(phases['candidate']):
-              cases = [phases[phase][identity] for phase in ('baseline-a', 'candidate', 'baseline-b')]
-              a, candidate, b = [case['Statistics']['Mean'] for case in cases]
+              cases = [phases[phase][identity] for phase in measured[2:]]
+              a, candidate, *second = [case['Statistics']['Mean'] for case in cases]
               times = []
               for case in cases:
                   stats = case['Statistics']
@@ -562,7 +582,13 @@ jobs:
                   times.append(f"{stats['Mean']:.3f} [{interval['Lower']:.3f}, {interval['Upper']:.3f}]")
               allocated = '/'.join(str(case['Memory']['BytesAllocatedPerOperation']) for case in cases)
               label = cases[1]['Method'] + (' ' + identity[1] if identity[1] else '')
-              lines.append(f"| {label} | {' | '.join(times)} | {100*(candidate/a-1):+.2f}% | {100*(candidate/b-1):+.2f}% | {100*(b/a-1):+.2f}% | {allocated} |")
+              if second:
+                  b, = second
+                  against_b = f'{100*(candidate/b-1):+.2f}% | {100*(b/a-1):+.2f}%'
+              else:
+                  times.append('not measured')
+                  against_b = '- | -'
+              lines.append(f"| {label} | {' | '.join(times)} | {100*(candidate/a-1):+.2f}% | {against_b} | {allocated} |")
               if cases[1]['Method'] in improvement:
                   intervals = [case['Statistics']['ConfidenceInterval'] for case in cases]
                   if not intervals[1]['Upper'] < min(intervals[0]['Lower'], intervals[2]['Lower']):
@@ -584,7 +610,7 @@ jobs:
                             'Full-GC snapshots describe the benchmark process; see the identical fixture for its clients, pools, and peer scope. POH size includes fragmentation; medians across fixture processes are descriptive. Working-set variation requires manual review.', '',
                             f'| Phase |{group_header} Stage | Samples | Managed bytes | POH bytes | POH fragmented bytes | Working-set bytes |',
                             '| --- |' + (' --- |' if groups else '') + ' --- | ---: | ---: | ---: | ---: | ---: |'])
-              for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
+              for phase in measured:
                   snapshots = [json.loads(line.removeprefix('RECEIVE_MEMORY '))
                                for line in Path(f'{phase}.log').read_text().splitlines()
                                if line.startswith('RECEIVE_MEMORY ')]
@@ -611,7 +637,7 @@ jobs:
                                 '| Phase | Stage | Parameters | Samples | Managed bytes | POH bytes | POH fragmented bytes | Working-set bytes |',
                                 '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |'])
                   expected_scopes = None
-                  for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
+                  for phase in measured:
                       snapshots = [json.loads(line.removeprefix('RECEIVE_MEMORY '))
                                    for line in Path(f'{phase}.log').read_text().splitlines()
                                    if line.startswith('RECEIVE_MEMORY ')]
@@ -637,7 +663,7 @@ jobs:
                             'Each fixture process sends 64 public 5 MiB SET commands between the connected and after-sustained snapshots. Counts exclude forced snapshot collections. Review every raw sample and retention stage before accepting performance.', '',
                             '| Phase | Samples | Gen2 collections (min / median / max) | Allocated bytes (min / median / max) |',
                             '| --- | ---: | ---: | ---: |'])
-              for phase in ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidate', 'baseline-b'):
+              for phase in measured:
                   samples = [json.loads(line.removeprefix('LARGE_SET_STRESS '))
                              for line in Path(f'{phase}.log').read_text().splitlines()
                              if line.startswith('LARGE_SET_STRESS ')]

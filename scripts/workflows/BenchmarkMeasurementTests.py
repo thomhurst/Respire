@@ -14,7 +14,8 @@ PHASES = ('baseline-validation', 'candidate-validation', 'baseline-a', 'candidat
 
 
 class BenchmarkMeasurementTests(unittest.TestCase):
-    def run_step(self, name, job='Medium', improvement='', interval_gate='false', returncodes=None, runtime_environment=''):
+    def run_step(self, name, job='Medium', improvement='', interval_gate='false', returncodes=None, runtime_environment='',
+                 gate_class='', traces='false', skip=False):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         document = yaml.load(workflow.read_text(), Loader=yaml.BaseLoader)
         step = next(step for step in document['jobs']['compare']['steps'] if step.get('name') == name)
@@ -22,6 +23,9 @@ class BenchmarkMeasurementTests(unittest.TestCase):
 
         def run(arguments, **options):
             commands.append((options.get('cwd'), arguments))
+            if 'second-baseline' in arguments and skip:
+                Path('results').mkdir()
+                Path('results/baseline-b-skipped').touch()
 
         class Process:
             def __init__(self, arguments, **options):
@@ -34,7 +38,8 @@ class BenchmarkMeasurementTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             variables = dict(GITHUB_WORKSPACE=directory, FRAMEWORK='net11.0', BENCH_FILTER='*Fixture*',
                              BENCH_JOB=job, IMPROVEMENT_METHODS=improvement, INTERVAL_GATE=interval_gate,
-                             RUNTIME_ENVIRONMENT=runtime_environment)
+                             RUNTIME_ENVIRONMENT=runtime_environment, GATE_CLASS=gate_class,
+                             EVENTPIPE_TRACES=traces)
             previous = Path.cwd()
             try:
                 os.chdir(directory)
@@ -54,6 +59,23 @@ class BenchmarkMeasurementTests(unittest.TestCase):
     @staticmethod
     def launches(arguments):
         return arguments[arguments.index('--launchCount') + 1] if '--launchCount' in arguments else None
+
+    def test_a_gate_class_can_skip_only_baseline_b(self):
+        name = 'Validate and measure against bracketing controls'
+        for skip in (False, True):
+            with self.subTest(skip=skip):
+                commands = [arguments for _, arguments in self.run_step(name, gate_class='parser', skip=skip)]
+                decision = next(index for index, arguments in enumerate(commands) if 'second-baseline' in arguments)
+                self.assertEqual(commands[decision][-3:-1], ['parser', '--results'])
+                measured = [arguments[:2] == ['dotnet', 'run'] for arguments in commands]
+                self.assertEqual((sum(measured[:decision]), sum(measured[decision:])), (4, 0 if skip else 1))
+
+    def test_improvement_gates_and_profiles_always_measure_both_baselines(self):
+        for options in ({}, {'gate_class': 'parser', 'improvement': 'SetAsync'}, {'gate_class': 'parser', 'traces': 'true'}):
+            with self.subTest(options=options):
+                commands = self.run_step('Validate and measure against bracketing controls', skip=True, **options)
+                self.assertFalse(any('second-baseline' in arguments for _, arguments in commands))
+                self.measurements(**options)
 
     def test_every_phase_runs_the_prebuilt_source(self):
         for phase, (source, arguments) in self.measurements().items():

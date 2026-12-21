@@ -22,7 +22,11 @@ Selection rules, applied to every changed file:
   and a regression outside the core set shows up on `main` the next day. Without `fallback-classes`
   the pull request plan also selects every class.
 
-`plan` writes the selected classes as a GitHub Actions matrix. `assess` reads each class's
+`plan` writes the selected classes as a GitHub Actions matrix. Each class measures baseline A and
+the candidate, and `second-baseline` then decides whether baseline B is needed. A suspicion needs a
+candidate worse than both baselines, so a class whose candidate already passes against baseline A
+cannot become suspected, and skipping baseline B saves about a quarter of the measurement time.
+`assess` reads each class's
 baseline A / candidate / baseline B results and lists suspected regressions: a case whose candidate
 confidence interval sits above both baseline intervals and whose mean is slower than the slower
 baseline by more than the class's `regression-threshold` percent, or whose allocation per
@@ -52,7 +56,8 @@ Windows and Linux; `CodeLayoutPadding.cs` records the measured shift of each cou
 alignment alone left loop-free cases where they were. At the new layout a slowdown in the code
 itself still repeats, while a placement effect is an independent draw. `verdict` turns the job
 results into one pass or fail, and fails on a suspected regression only when the repeat
-measurement shows it again.
+measurement shows it again. With `--confirmed-report` it writes confirmed regressions to a file and
+passes, because the nightly gate reports them as issues instead.
 """
 
 import argparse
@@ -103,6 +108,11 @@ GATE_KEYS = {"regression-threshold": DEFAULT_THRESHOLD, "regression-threshold-me
 METHOD_LIST = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(,[A-Za-z_][A-Za-z0-9_]*)*")
 PARAMETER_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=[^,&=]+")
 PHASES = ("baseline-a", "candidate", "baseline-b")
+# `second-baseline` writes this file in place of baseline B's results when it skips the phase.
+SKIPPED_BASELINE = "results/baseline-b-skipped"
+# benchmark-compare.yml lets a zero-allocation case allocate this much per iteration as background
+# noise, or as much as the noisiest launch of either baseline.
+STRAY_ALLOCATION_BUDGET = 16 * 1024
 MEASURE_PREFIX = "performance-measure-"
 REPEAT_PREFIX = "performance-repeat-"
 # The repeat jobs pass this to benchmark-compare.yml as their runtime-environment input.
@@ -402,9 +412,15 @@ def load_cases(directory):
 
     When the artifact has the phase's log (`<phase>.log`), each case whose launches all printed an
     allocation sample also gets them under `LaunchAllocations`, for `detect`.
+
+    When `second-baseline` skipped baseline B, baseline A stands in for it.
     """
+    skipped = (Path(directory) / SKIPPED_BASELINE).is_file()
     phases = {}
     for phase in PHASES:
+        if skipped and phase == "baseline-b":
+            phases[phase] = phases["baseline-a"]
+            continue
         reports = sorted(Path(directory).glob(f"results/{phase}/results/*-report-full-compressed.json"))
         if not reports:
             raise ValueError(f"{directory}: no {phase} results")
@@ -525,6 +541,38 @@ def detect(phases, threshold_percent, allocation_tolerance=DEFAULT_ALLOCATION_TO
     return findings
 
 
+def needs_second_baseline(phases, catalog, name):
+    """Return whether baseline B can change the class's result, given baseline A and the candidate.
+
+    `detect` compares the candidate with the worse of the two baselines and adds their spread, so
+    baseline B can only raise its limits: a case that passes with A in both places also passes with
+    any B. The zero-allocation check works the same way, except that it runs in
+    benchmark-compare.yml, so a case above its fixed budget keeps baseline B.
+    """
+    if detect({**phases, "baseline-b": phases["baseline-a"]}, *limits(catalog, name)):
+        return True
+    entry = next(entry for entry in catalog["classes"] if entry["name"] == name)
+    zero = set(filter(None, entry.get("zero-allocation-methods", "").split(",")))
+    return any(case["Memory"]["BytesAllocatedPerOperation"] * case["Memory"]["TotalOperations"] > STRAY_ALLOCATION_BUDGET
+               for case in phases["candidate"].values() if case["Method"] in zero)
+
+
+def second_baseline(arguments):
+    """Write the skip marker when the class does not need baseline B. Any error fails the comparison."""
+    marker = Path(arguments.results) / SKIPPED_BASELINE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("The candidate passes against baseline A alone.\n", encoding="utf-8")
+    try:
+        needed = needs_second_baseline(load_cases(arguments.results), load_catalog(arguments.catalog), arguments.name)
+    except Exception:
+        marker.unlink()
+        raise
+    if needed:
+        marker.unlink()
+    print(f"{arguments.name}: baseline B is " + ("needed." if needed else "skipped; it cannot change the result."))
+    return 0
+
+
 def launch_text(values):
     return "/".join(f"{value:.1f}" for value in values)
 
@@ -628,6 +676,13 @@ def verdict(arguments):
                   "They do not fail the gate:", ""] + findings_table(new) + [""]
     text = "\n".join(lines)
     write_outputs({}, text)
+    if confirmed and arguments.confirmed_report:
+        report = {}
+        for name, finding in confirmed:
+            report.setdefault(name, []).append(finding)
+        Path(arguments.confirmed_report).write_text(json.dumps(report), encoding="utf-8")
+        print(f"::warning::{len(confirmed)} benchmark regressions were confirmed by a repeat measurement; see the summary.")
+        return 0
     if confirmed:
         print(f"::error::{len(confirmed)} benchmark regressions were confirmed by a repeat measurement; see the summary.")
         return 1
@@ -644,6 +699,11 @@ def main(argv=None):
     plan_parser.add_argument("--base-catalog", default="",
                              help="the base revision's catalog; a catalog change then selects only the classes it edits")
     plan_parser.set_defaults(handler=plan)
+    second_parser = commands.add_parser("second-baseline", help="skip baseline B when it cannot change the result")
+    second_parser.add_argument("--name", required=True, help="catalog class name")
+    second_parser.add_argument("--results", required=True, help="directory holding results/ and the phase logs")
+    second_parser.add_argument("--catalog", default=str(CATALOG))
+    second_parser.set_defaults(handler=second_baseline)
     assess_parser = commands.add_parser("assess", help="list suspected regressions and the classes to repeat")
     assess_parser.add_argument("--matrix", required=True, help="the plan job's matrix output")
     assess_parser.add_argument("--results", required=True, help="directory holding the downloaded comparison artifacts")
@@ -658,6 +718,8 @@ def main(argv=None):
     verdict_parser.add_argument("--suspected", default="", help="the assess job's suspected output")
     verdict_parser.add_argument("--results", default="repeats", help="directory holding the downloaded repeat artifacts")
     verdict_parser.add_argument("--catalog", default=str(CATALOG))
+    verdict_parser.add_argument("--confirmed-report", default="",
+                                help="write confirmed regressions to this JSON file and pass, instead of failing")
     verdict_parser.set_defaults(handler=verdict)
     arguments = parser.parse_args(argv)
     return arguments.handler(arguments)

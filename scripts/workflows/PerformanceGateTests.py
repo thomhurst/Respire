@@ -12,7 +12,7 @@ import yaml
 
 from PerformanceGate import (CATALOG_PATH, DEFAULT_ALLOCATION_TOLERANCE, DEFAULTS, MEASURE_PREFIX, REPEAT_PREFIX,
                              REPEAT_RUNTIME_ENVIRONMENT, ROOT,
-                             LAUNCH_ALLOCATIONS, changed_classes, confirm, detect, fallback_files, identity, judge,
+                             LAUNCH_ALLOCATIONS, SKIPPED_BASELINE, changed_classes, confirm, detect, fallback_files, identity, judge,
                              launch_allocations, limits, load_cases, load_catalog, main, matrix, select, summary, validate)
 
 
@@ -762,6 +762,60 @@ class LaunchAllocationTests(unittest.TestCase):
         self.assertEqual(self.kinds(a, with_launches(case(100, 98, 102, 56), 32, 32), case(100, 98, 102, 32)),
                          ["allocation"])
 
+
+class SecondBaselineTests(unittest.TestCase):
+    def decide(self, a, candidate, name="parser", b=None):
+        """Run the command on two or three measured phases. Return whether it skipped baseline B, and the loaded phases."""
+        with TemporaryDirectory() as directory, mock.patch("builtins.print"):
+            root = Path(directory)
+            (root / "catalog.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
+            for phase, value in (("baseline-a", a), ("candidate", candidate)):
+                reports = root / "results" / phase / "results"
+                reports.mkdir(parents=True)
+                (reports / "Bench-report-full-compressed.json").write_text(json.dumps({"Benchmarks": [value]}), encoding="utf-8")
+            self.assertEqual(main(["second-baseline", "--name", name, "--results", str(root),
+                                   "--catalog", str(root / "catalog.json")]), 0)
+            skipped = (root / SKIPPED_BASELINE).is_file()
+            return skipped, load_cases(root) if skipped else None
+
+    def test_a_candidate_that_passes_against_a_skips_b_and_is_not_suspected(self):
+        skipped, loaded = self.decide(BASE, launched(case(101, 99, 103), 100, 102))
+        self.assertTrue(skipped)
+        self.assertEqual(loaded["baseline-b"], loaded["baseline-a"])
+        self.assertEqual(detect(loaded, *limits(SAMPLE, "parser")), [])
+
+    def test_a_slower_or_larger_candidate_measures_b(self):
+        self.assertFalse(self.decide(BASE, SLOWER)[0])
+        self.assertFalse(self.decide(BASE, launched(case(100, 98, 102, 24), 99, 101))[0])
+
+    def test_a_zero_allocation_case_over_its_fixed_budget_measures_b(self):
+        def hit(allocated, operations):
+            value = case(100, 98, 102, allocated, method="Hit")
+            value["Memory"]["TotalOperations"] = operations
+            return value
+
+        self.assertTrue(self.decide(hit(0, 32768), hit(1, 8192), "cache")[0])
+        self.assertFalse(self.decide(hit(0, 32768), hit(1, 32768), "cache")[0])
+
+    def test_no_baseline_b_can_turn_a_passing_candidate_into_a_suspicion(self):
+        scoped = limits(SAMPLE, "parser")
+        for mean, allocated in ((90, 0), (100, 200), (110, 400), (150, 1000)):
+            for candidate in (launched(case(104, 102, 106, 300), 103, 105), launched(case(99, 97, 101, 210), 98, 100)):
+                a = launched(case(100, 98, 102, 280), 99, 101)
+                self.assertEqual(detect(phases(a, candidate, a), *scoped), [])
+                b = launched(case(mean, mean - 2, mean + 2, allocated), mean - 1, mean + 1)
+                self.assertEqual(detect(phases(a, candidate, b), *scoped), [])
+
+    def test_a_missing_baseline_b_without_the_marker_still_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            write_artifact(root, "parser", BASE, BASE, BASE, flat=True)
+            for report in (root / "results/baseline-b/results").iterdir():
+                report.unlink()
+            with self.assertRaisesRegex(ValueError, "no baseline-b results"):
+                load_cases(root)
+
+
 class AssessTests(unittest.TestCase):
     def run_assess(self, root, artifacts, names, flat=False):
         (root / "catalog.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
@@ -835,7 +889,7 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(main(["verdict", "--plan-result", "success", "--compare-result", "success", "--count", "4",
                                    "--assess-result", "success", "--suspected", "{}"]), 0)
 
-    def run_verdict(self, root, repeat):
+    def run_verdict(self, root, repeat, *options):
         (root / "catalog.json").write_text(json.dumps(SAMPLE), encoding="utf-8")
         write_artifact(root / "repeats", REPEAT_PREFIX + "parser", *repeat, flat=True)
         suspected = {"parser": detect(phases(BASE, SLOWER, BASE), 5.0)}
@@ -843,8 +897,20 @@ class VerdictTests(unittest.TestCase):
             code = main(["verdict", "--plan-result", "success", "--compare-result", "success", "--count", "2",
                          "--assess-result", "success", "--repeat-result", "success",
                          "--suspected", json.dumps(suspected), "--results", str(root / "repeats"),
-                         "--catalog", str(root / "catalog.json")])
+                         "--catalog", str(root / "catalog.json"), *options])
         return code, (root / "summary").read_text()
+
+    def test_a_confirmed_report_replaces_the_failure(self):
+        with TemporaryDirectory() as directory:
+            report = Path(directory) / "confirmed.json"
+            code, text = self.run_verdict(Path(directory), (BASE, SLOWER, BASE), "--confirmed-report", str(report))
+            self.assertEqual(code, 0)
+            self.assertIn("1 regressions confirmed", text)
+            self.assertEqual([finding["kind"] for finding in json.loads(report.read_text())["parser"]], ["latency"])
+        with TemporaryDirectory() as directory:
+            report = Path(directory) / "confirmed.json"
+            self.assertEqual(self.run_verdict(Path(directory), (BASE, BASE, BASE), "--confirmed-report", str(report))[0], 0)
+            self.assertFalse(report.exists())
 
     def test_a_regression_the_repeat_shows_again_fails(self):
         with TemporaryDirectory() as directory:
@@ -921,11 +987,11 @@ class WorkflowTests(unittest.TestCase):
         inputs = self.compare["on"]["workflow_call"]["inputs"]
         passed = self.workflow["jobs"]["compare"]["with"]
         self.assertLessEqual(set(passed), set(inputs))
-        fields = set(matrix(load_catalog(), [entry["name"] for entry in load_catalog()["classes"]])["include"][0]) - {"name"}
+        fields = set(matrix(load_catalog(), [entry["name"] for entry in load_catalog()["classes"]])["include"][0])
         referenced = {match for value in passed.values() for match in re.findall(r"matrix\.([a-z_]+)", value)}
         self.assertEqual(referenced, fields)
         for key in fields:
-            self.assertIn(f"${{{{ matrix.{key} }}}}", passed[key.replace("_", "-")])
+            self.assertIn(f"${{{{ matrix.{key} }}}}", passed["gate-class" if key == "name" else key.replace("_", "-")])
 
     def test_defaults_match_benchmark_compare(self):
         inputs = self.compare["on"]["workflow_call"]["inputs"]

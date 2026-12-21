@@ -291,11 +291,19 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(repeat["with"]["runtime-environment"],
                          self.pr_workflow["jobs"]["repeat"]["with"]["runtime-environment"])
 
-    def test_verdict_fails_on_a_regression_the_repeat_confirms(self):
+    def test_verdict_reports_a_regression_the_repeat_confirms_as_an_issue(self):
         verdict, pr_verdict = self.workflow["jobs"]["verdict"], self.pr_workflow["jobs"]["verdict"]
         self.assertEqual(verdict["needs"], ["plan", "compare", "assess", "repeat"])
         self.assertEqual(verdict["if"], "always() && github.ref == 'refs/heads/main'")
-        self.assertEqual(verdict["steps"], pr_verdict["steps"])
+        checkout, download, combine, issues = verdict["steps"]
+        pr_checkout, pr_download, pr_combine = pr_verdict["steps"]
+        self.assertEqual((checkout["uses"], download), (pr_checkout["uses"], pr_download))
+        self.assertIn("scripts/workflows/RegressionIssues.py", checkout["with"]["sparse-checkout"])
+        self.assertEqual(combine, {**pr_combine, "run": pr_combine["run"] + " --confirmed-report confirmed.json"})
+        # A failure to open the issues fails the run, which keeps the control in place.
+        self.assertEqual(issues["if"], "hashFiles('confirmed.json') != ''")
+        self.assertNotIn("continue-on-error", issues)
+        self.assertEqual(verdict["permissions"], {"contents": "read", "issues": "write"})
         self.assertTrue(any(re.search(r"PerformanceGate\.py verdict", step.get("run", ""))
                             for step in verdict["steps"]))
 

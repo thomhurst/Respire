@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -17,7 +18,7 @@ class BenchmarkRetentionTests(unittest.TestCase):
                     missing_stress=None, invalid_stress=None, dimensions=(),
                     missing_dimension=None, scope_drift=None, collapse_scopes=False,
                     group_field='', group_values=(), collapse_methods=False, allocation=None, launches=(),
-                    baseline_launches=()):
+                    baseline_launches=(), skip_baseline_b=False):
         workflow = Path(__file__).resolve().parents[2] / '.github/workflows/benchmark-compare.yml'
         section = workflow.read_text().split('      - name: Require complete results and summarize both controls\n')[1]
         script = section.split('        run: |\n')[1].split('\n      - ')[0]
@@ -83,6 +84,10 @@ class BenchmarkRetentionTests(unittest.TestCase):
                 (report / 'Publication-report-full-compressed.json').write_text(json.dumps({'Benchmarks': cases}))
                 (root / f'{phase}.log').write_text(('c' if candidate else 'b') * 40 + '\n'
                                                  + '\n'.join(snapshots) + '\n')
+            if skip_baseline_b:
+                shutil.rmtree(root / 'results' / 'baseline-b')
+                (root / 'baseline-b.log').unlink()
+                (root / 'results' / 'baseline-b-skipped').touch()
             environment = dict(os.environ, EXPECTED_METHODS=','.join(methods), EXPECTED_COUNT='6',
                                ZERO_ALLOCATION_METHODS='WarmStringHit', IMPROVEMENT_METHODS='',
                                HEAD_SHA='c' * 40, BASE_SHA='b' * 40, EXPECTED_HEAD_SHA='h' * 40,
@@ -96,6 +101,13 @@ class BenchmarkRetentionTests(unittest.TestCase):
                                     capture_output=True, text=True)
             summary = root / 'comparison.md'
             return result, summary.read_text() if summary.exists() else ''
+
+    def test_a_skipped_baseline_b_is_reported_as_not_measured(self):
+        result, summary = self.run_summary(stress=True, dimensions=('owner', 'policy'), skip_baseline_b=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('Baseline B was not measured', summary)
+        self.assertIn('| not measured | +0.00% | - | - | 0/0 |', summary)
+        self.assertNotIn('| baseline-b |', summary)
 
     def test_one_noisy_launch_does_not_fail_the_case(self):
         result, summary = self.run_summary(allocation=(1, 32768), launches=((7680, 32768), (18856, 32768)))

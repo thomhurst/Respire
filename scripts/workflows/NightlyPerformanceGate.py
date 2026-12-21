@@ -3,11 +3,11 @@
 The nightly run measures the current `main` head against the head that the last successful
 nightly run before it saw. A run succeeds when every comparison job passes or when it has nothing
 to measure, so a failed or cancelled run leaves the previous head in place: the next night
-measures the failed range again. The run fails on a measurement or infrastructure problem, and
-on a regression that the pull request gate's assessment suspects and a repeat measurement
-confirms (`PerformanceGate.py assess` and `verdict`). A confirmed regression therefore keeps the
-control where it was until someone fixes the regression or moves the control. A manual run can
-name the control commit instead, for example to measure a range again or to accept a regression.
+measures the failed range again. The run fails on a measurement or infrastructure problem. A
+regression that the pull request gate's assessment suspects and a repeat measurement confirms
+(`PerformanceGate.py assess` and `verdict`) opens an issue instead (`RegressionIssues.py`), so it is
+reported once and does not make every later night measure a growing range. A manual run can name
+the control commit instead, for example to measure a range again.
 
 Only runs with a lower run number count as earlier, so a rerun of an older run measures the same
 range it measured the first time. When the previous head is not an ancestor of the current head,

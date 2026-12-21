@@ -112,6 +112,7 @@ jobs:
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true
+      gate-class: ${{ matrix.name }}
       artifact-prefix: ${{ matrix.artifact_prefix }}
 
   assess:
@@ -176,6 +177,7 @@ jobs:
       job: ${{ matrix.job }}
       runner: ${{ matrix.runner }}
       interval-gate: true
+      gate-class: ${{ matrix.name }}
       # Turning off the JIT's loop alignment padding, and compiling unused padding methods before any
       # benchmark code (benchmarks/Respire.Benchmarks/CodeLayoutPadding.cs), moves the measured code
       # to other addresses in both sources. A slowdown caused only by one build's code placement is
