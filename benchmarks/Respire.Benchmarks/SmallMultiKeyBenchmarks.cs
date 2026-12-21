@@ -3,7 +3,7 @@ using DotNet.Testcontainers.Containers;
 
 namespace Respire.Benchmarks;
 
-/// <summary>Small standalone MGET, HMGET, HDEL, MSET and HSET calls through the public facets.</summary>
+/// <summary>Small standalone MGET, HMGET, HDEL, MSET and HSET calls, plus ten-field HMGET and HDEL, through the public facets.</summary>
 [MemoryDiagnoser]
 public class SmallMultiKeyBenchmarks
 {
@@ -16,6 +16,9 @@ public class SmallMultiKeyBenchmarks
     private readonly RespireKey _hash = "small-multi:hash";
     private readonly string[] _fields = ["one", "two"];
     private readonly string[] _missingFields = ["absent-one", "absent-two"];
+    private readonly string[] _tenFields = [.. Enumerable.Range(0, 10).Select(index => $"field-{index}")];
+    private readonly string[] _tenMissingFields = [.. Enumerable.Range(0, 10).Select(index => $"absent-{index}")];
+    private readonly RespireKey _tenFieldHash = "small-multi:hash-ten";
     private (RespireKey Key, RespireValue Value)[] _pairs = null!;
     private (string Field, RespireValue Value)[] _fieldPairs = null!;
 
@@ -45,13 +48,15 @@ public class SmallMultiKeyBenchmarks
         _fieldPairs = [(_fields[0], Value), (_fields[1], Value)];
 
         if (!await SetManyTwo() || await HashSetTwo() < 0
-            || !await _client.Strings.SetManyAsync([(_fourKeys[2], Value), (_fourKeys[3], Value)]))
+            || !await _client.Strings.SetManyAsync([(_fourKeys[2], Value), (_fourKeys[3], Value)])
+            || await _client.Hashes.SetAsync(_tenFieldHash, [.. _tenFields.Select(field => (field, (RespireValue)Value))]) < 0)
         {
             throw new InvalidOperationException("Seed writes failed.");
         }
 
         if ((await GetManyTwo()).Any(value => value != Value) || (await GetManyFour()).Any(value => value != Value)
-            || (await HashGetManyTwo()).Any(value => value != Value) || await HashRemoveTwoMissing() != 0)
+            || (await HashGetManyTwo()).Any(value => value != Value) || await HashRemoveTwoMissing() != 0
+            || (await HashGetManyTen()).Any(value => value != Value) || await HashRemoveTenMissing() != 0)
         {
             throw new InvalidOperationException("Small multi-key fixture did not preserve all replies.");
         }
@@ -75,6 +80,13 @@ public class SmallMultiKeyBenchmarks
 
     [Benchmark]
     public ValueTask<long> HashSetTwo() => _client.Hashes.SetAsync(_hash, _fieldPairs);
+
+    // Five or more fields leave the fixed-arity frames.
+    [Benchmark]
+    public ValueTask<string?[]> HashGetManyTen() => _client.Hashes.GetManyAsync(_tenFieldHash, _tenFields);
+
+    [Benchmark]
+    public ValueTask<long> HashRemoveTenMissing() => _client.Hashes.RemoveAsync(_tenFieldHash, _tenMissingFields);
 
     [GlobalCleanup]
     public async Task Cleanup()
