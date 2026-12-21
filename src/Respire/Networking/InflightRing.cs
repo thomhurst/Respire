@@ -243,6 +243,26 @@ internal sealed class InflightRing
         return true;
     }
 
+    /// <summary>
+    /// Whether a discarded reply is still outstanding. Lock-free: a slot that the consumer
+    /// dequeues during the scan reads null, which means that its reply arrived.
+    /// </summary>
+    internal bool HasUnansweredDiscard()
+    {
+        var head = Volatile.Read(ref _positions.Head);
+        var tail = Volatile.Read(ref _positions.Tail);
+
+        for (var position = head; position < tail; position++)
+        {
+            if (ReferenceEquals(Volatile.Read(ref _slots[position & _mask].Source), DiscardSentinel))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     internal bool HasOtherIncompleteCommand(string commandName)
     {
         var head = Volatile.Read(ref _positions.Head);

@@ -96,6 +96,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     private readonly Action<RespireConnection>? _unexpectedConnectionClosed;
     private readonly Task _receiveTask;
     private readonly Task _flushTask;
+    private readonly TimeSpan _disposeDrainTimeout;
+    // Written once by disposal, before the peer can answer the half-close.
+    private volatile bool _halfClosed;
     private readonly Task? _watchdogTask;
     private readonly Task? _deadlineSweepTask;
     // Completes when disposal may stop waiting for the stall watcher. Teardown releases it
@@ -475,6 +478,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         _watchdogCancellation = new CancellationTokenSource();
+        _disposeDrainTimeout = options.DisposeDrainTimeout;
 
         // Not Task.Run: its proxy task only links to the loop's task once the delegate returns,
         // and the loop can first suspend inside a reply continuation it delivers inline (see
@@ -3942,7 +3946,16 @@ internal sealed partial class RespireConnection : IAsyncDisposable
                             // Publish the active stream before dequeuing it so retirement drain
                             // never observes an empty ring while the payload is still being read.
                             Volatile.Write(ref _activeBulkStreamPosition, _inflight.ConsumerPosition);
-                            Volatile.Write(ref _activeBulkStreamSource, streamSource);
+                            // Full fence: this loop or Abort sees the other's write, so no stream misses the abort.
+                            Interlocked.Exchange(ref _activeBulkStreamSource, streamSource);
+
+                            if (IsDead)
+                            {
+                                // Disposal can still be receiving. An unread payload would block this
+                                // loop, and closing the socket does not release that wait.
+                                streamSource.AbortPayload(Volatile.Read(ref _abortReason)
+                                    ?? new RespireConnectionException($"Connection to {Host}:{Port} closed.") { Endpoint = new(Host, Port) });
+                            }
 
                             try
                             {
@@ -4205,7 +4218,8 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
                 if (received == 0)
                 {
-                    fault = new RespireConnectionException($"Connection to {Host}:{Port} closed by remote peer.");
+                    // A half-closed disposal expects this close, so it is not the peer's fault.
+                    fault = _halfClosed ? null : new RespireConnectionException($"Connection to {Host}:{Port} closed by remote peer.");
                     Volatile.Write(ref _peerClosed, true);
                     break;
                 }
@@ -5598,22 +5612,9 @@ internal sealed partial class RespireConnection : IAsyncDisposable
 
         Volatile.Read(ref _activeBulkStreamSource)?.AbortPayload(writeFailure);
 
-        try
+        if (reason is not null || !TryHalfClose())
         {
-            _stream?.Dispose();
-        }
-        catch
-        {
-            // Already closed or faulted.
-        }
-
-        try
-        {
-            _socket?.Close(0);
-        }
-        catch
-        {
-            // Already closed.
+            CloseTransport();
         }
 
         // A receive loop delivering ahead of its next receive must still observe the close.
@@ -5633,6 +5634,55 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// Sends the end of the stream but keeps receiving, when a fire-and-forget command has no
+    /// reply yet. Its caller was told that the write completed, but the peer may not have read
+    /// it, and a reset discards unread bytes. A full close also resets when a receive is pending
+    /// on Windows, or when a reply arrives later, so disposal waits for the peer to close first.
+    /// </summary>
+    private bool TryHalfClose()
+    {
+        if (_socket is null || !_inflight.HasUnansweredDiscard())
+        {
+            return false;
+        }
+
+        _halfClosed = true;
+
+        try
+        {
+            _socket.Shutdown(SocketShutdown.Send);
+            return true;
+        }
+        catch (Exception error) when (error is SocketException or ObjectDisposedException)
+        {
+            // The peer already reset the connection.
+            _halfClosed = false;
+            return false;
+        }
+    }
+
+    private void CloseTransport()
+    {
+        try
+        {
+            _stream?.Dispose();
+        }
+        catch
+        {
+            // Already closed or faulted.
+        }
+
+        try
+        {
+            _socket?.Close(0);
+        }
+        catch
+        {
+            // Already closed.
+        }
     }
 
     /// <summary>
@@ -5883,6 +5933,13 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     {
         try
         {
+            if (_halfClosed)
+            {
+                // The receive loop ends when the peer has read everything and closes.
+                await _receiveTask.WaitAsync(_disposeDrainTimeout).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                CloseTransport();
+            }
+
             await _receiveTask.ConfigureAwait(false);
             await _flushTask.ConfigureAwait(false);
 
@@ -5971,6 +6028,14 @@ internal sealed record RespireConnectionOptions
     {
         get; init;
     } = TimeProvider.System;
+
+    /// <summary>
+    /// How long disposal waits for the peer to read fire-and-forget commands that have no reply yet.
+    /// </summary>
+    internal TimeSpan DisposeDrainTimeout
+    {
+        get; init;
+    } = TimeSpan.FromSeconds(2);
 
     internal bool AdvertiseReplicaRedirects
     {
