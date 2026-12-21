@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -248,11 +249,14 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 CACHE_REPORT = "Respire.Benchmarks.ClientSideCachingBenchmarks-report-github.md"
 
 
-def write_cache_report(root: Path, artifact: str, hit: str, server: str, other: str) -> Path:
+def write_cache_report(
+    root: Path, artifact: str, hit: str, server: str, other: str, cpu: str = "AMD Ryzen 9 7950X3D 4.19GHz"
+) -> Path:
     report = root / artifact / "results" / CACHE_REPORT
     report.parent.mkdir(parents=True)
     report.write_text(
-        "| Method | Categories | Mean | Ratio |\n"
+        REPORT_HEADER.format(cpu=cpu)
+        + "| Method | Categories | Mean | Ratio |\n"
         "|---|---|---:|---:|\n"
         f"| StackExchange_Get_ServerRead | GET hot | {other} | 1.00 |\n"
         f"| Respire_Get_ServerRead | GET hot | {server} | 0.90 |\n"
@@ -265,7 +269,179 @@ def write_cache_report(root: Path, artifact: str, hit: str, server: str, other: 
     return report
 
 
+REPORT_HEADER = """```
+BenchmarkDotNet v0.16.0, Linux Ubuntu 24.04.5 LTS (Noble Numbat)
+{cpu}, 1 CPU, 8 logical and 4 physical cores
+```
+"""
+COMPARISON_ROWS = (
+    # Category, StackExchange.Redis mean and allocation, Respire mean and allocation
+    ("EXISTS", "20.0 μs", "112 B", "18.0 μs", "-"),
+    ("GET", "20.0 μs", "320 B", "17.0 μs", "176 B"),
+    ("GET x100 sequential", "20.12 μs", "1,209 B", "18.24 μs", "49 B"),
+    ("GET x200 auto-pipelined", "980.0 ns", "469 B", "704.2 ns", "49 B"),
+    ("GET x50 concurrent", "1,680.0 ns", "307 B", "1,280.0 ns", "50 B"),
+    ("PING", "20.0 μs", "136 B", "18.6 μs", "-"),
+    ("SET 13B", "20.0 μs", "112 B", "18.0 μs", "-"),
+    ("SET 1KB", "20.0 μs", "112 B", "18.0 μs", "-"),
+    ("SET x100 sequential", "20.3 μs", "113 B", "18.9 μs", "1 B"),
+)
+
+
+def write_comparison_reports(artifact: Path, rows=COMPARISON_ROWS, cpu: str = "AMD Ryzen 9 7950X3D 4.19GHz") -> list[Path]:
+    """Every report of one run except the client cache ones, and the rig file next to them."""
+    results = artifact / "results"
+    results.mkdir(parents=True, exist_ok=True)
+    header = REPORT_HEADER.format(cpu=cpu)
+    common = results / "Respire.Benchmarks.CommonOperationsBenchmarks-report-github.md"
+    common.write_text(
+        header
+        + "| Method | Categories | Mean | Allocated |\n|---|---|---:|---:|\n"
+        + "".join(
+            f"| StackExchange_Op | {category} | {other} | {other_bytes} |\n"
+            f"| Respire_Op | {category} | {respire} | {respire_bytes} |\n"
+            f"| StackExchange_Op_ValueTaskApi | {category} | 1 ns | 1 B |\n"
+            for category, other, other_bytes, respire, respire_bytes in rows
+        ),
+        encoding="utf-8",
+    )
+    pub_sub = results / "Respire.Benchmarks.PubSubComparisonBenchmarks-report-github.md"
+    pub_sub.write_text(
+        header
+        + "| Method | Mean | Allocated |\n|---|---:|---:|\n"
+        "| StackExchange_PublishAndConsume | 30.8 μs | 606 B |\n"
+        "| Respire_PublishAndConsume | 26.5 μs | 336 B |\n",
+        encoding="utf-8",
+    )
+    (artifact / "rig.txt").write_text(
+        "Requested StackExchange.Redis: default\n"
+        "Resolved StackExchange.Redis: 4.0.0-rc1\n"
+        "Redis image: example.test/redis:8.12\n"
+        "Redis server v=8.12.2 sha=00000000:1 malloc=jemalloc-5.3.0 bits=64\n",
+        encoding="utf-8",
+    )
+    return [common, pub_sub]
+
+
 class BenchmarkHeadlineTests(unittest.TestCase):
+    def comparison_headlines(self, **options) -> dict:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            artifact = "comparison-benchmarks-net11.0"
+            cache = write_cache_report(root, artifact, "100 ns", "20 μs", "21 μs")
+            reports = [cache, *write_comparison_reports(root / artifact, **options)]
+            return benchmark_docs.build_headlines(reports, root, "abc", "now")
+
+    def test_reads_every_performance_page_figure(self) -> None:
+        headlines = self.comparison_headlines()
+
+        self.assertEqual(
+            {
+                "environment": {
+                    "stackExchangeRedis": "4.0.0-rc1",
+                    "redis": "8.12.2",
+                    "runner": "8 vCPUs (4 physical cores, AMD Ryzen 9 7950X3D)",
+                },
+                "pipelinedGet": {
+                    "respire": "0.70 μs",
+                    "respirePerSecond": "1,420,000",
+                    "stackExchange": "0.98 μs",
+                    "stackExchangePerSecond": "1,020,000",
+                },
+                "concurrentGet": {
+                    "respire": "1.28 μs",
+                    "respirePerSecond": "781,000",
+                    "stackExchange": "1.68 μs",
+                    "stackExchangePerSecond": "595,000",
+                },
+                "sequentialGet": {
+                    "respire": "18.2 μs",
+                    "stackExchange": "20.1 μs",
+                    "respireAllocated": "49 B",
+                    "stackExchangeAllocated": "1,209 B",
+                },
+                "sequentialSet": {
+                    "respire": "18.9 μs",
+                    "stackExchange": "20.3 μs",
+                    "respireAllocated": "1 B",
+                    "stackExchangeAllocated": "113 B",
+                },
+                "sequential": {"operations": 7, "difference": "7–15% less time"},
+                "zeroAllocation": {
+                    "commands": "EXISTS, PING and SET",
+                    "stackExchangeAllocated": "112–136 B",
+                },
+                "pubSub": {
+                    "respire": "26.5 μs",
+                    "stackExchange": "30.8 μs",
+                    "respireAllocated": "336 B",
+                    "stackExchangeAllocated": "606 B",
+                },
+            },
+            {
+                key: value
+                for key, value in headlines.items()
+                if key not in {"framework", "runtime", "commit", "generatedAt", "cacheGet"}
+            },
+        )
+
+    def test_command_is_allocation_free_only_when_every_variant_is(self) -> None:
+        rows = [
+            (category, other, other_bytes, respire, "24 B" if category == "SET 1KB" else respire_bytes)
+            for category, other, other_bytes, respire, respire_bytes in COMPARISON_ROWS
+        ]
+
+        self.assertEqual("EXISTS and PING", self.comparison_headlines(rows=rows)["zeroAllocation"]["commands"])
+
+    def test_describes_time_differences_in_either_direction(self) -> None:
+        cases = {
+            "7–14% less time": [0.93, 0.86, 0.9],
+            "10% less time": [0.9, 0.9],
+            "between 12% less and 3% more time": [0.88, 1.03],
+            "0–5% less time": [0.95, 1.0],
+            "2–4% more time": [1.04, 1.02],
+        }
+        for expected, ratios in cases.items():
+            with self.subTest(expected):
+                self.assertEqual(expected, benchmark_docs.format_time_difference(ratios))
+
+    def test_reads_cpu_names_without_clock_speeds(self) -> None:
+        cases = {
+            "AMD EPYC 9V74 3.69GHz": "AMD EPYC 9V74",
+            "Intel Xeon Platinum 8370C CPU 2.80GHz (Max: 3.39GHz)": "Intel Xeon Platinum 8370C",
+            "Neoverse-N2": "Neoverse-N2",
+        }
+        for cpu, expected in cases.items():
+            with self.subTest(cpu):
+                self.assertEqual(
+                    f"8 vCPUs (4 physical cores, {expected})",
+                    benchmark_docs._runner(REPORT_HEADER.format(cpu=cpu)),
+                )
+
+    def test_rejects_results_without_a_quoted_figure(self) -> None:
+        for category in ("GET x200 auto-pipelined", "SET x100 sequential"):
+            with self.subTest(category), self.assertRaisesRegex(ValueError, f"No '{category}' result"):
+                self.comparison_headlines(rows=[row for row in COMPARISON_ROWS if row[0] != category])
+
+    def test_performance_page_quotes_only_generated_figures(self) -> None:
+        headlines = json.loads(
+            (REPOSITORY_ROOT / "website/src/data/benchmark-headlines.json").read_text(encoding="utf-8")
+        )
+        page = (REPOSITORY_ROOT / "website/docs/performance.md").read_text(encoding="utf-8")
+        section = page.split("## Results against StackExchange.Redis")[1].split("\n## ")[0]
+
+        references = re.findall(r"\{benchmarks\.([\w.]+)\}", section)
+        self.assertTrue(references)
+        for reference in references:
+            with self.subTest(reference):
+                value = headlines
+                for key in reference.split("."):
+                    value = value[key]
+                self.assertIsInstance(value, (str, int))
+
+        prose = re.sub(r"\{benchmarks\.[\w.]+\}", "", section)
+        self.assertEqual([], re.findall(r"\d[\d.,]*\s*(?:ns|μs|ms|B|%|vCPUs?)(?!\w)|\b\d+\.\d+", prose))
+
     def test_formats_durations_for_prose(self) -> None:
         self.assertEqual("93 ns", benchmark_docs.format_duration(92.86))
         self.assertEqual("62.1 μs", benchmark_docs.format_duration(62_089.61))
@@ -283,6 +459,7 @@ class BenchmarkHeadlineTests(unittest.TestCase):
             reports = [
                 write_cache_report(root, "comparison-benchmarks-net10.0", "500 ns", "100 μs", "110 μs"),
                 write_cache_report(root, "comparison-benchmarks-net11.0", "92.86 ns", "62,089.61 ns", "68.14247 μs"),
+                *write_comparison_reports(root / "comparison-benchmarks-net11.0"),
             ]
 
             headlines = benchmark_docs.build_headlines(reports, root, "0123456789abcdef", "now")
@@ -303,8 +480,11 @@ class BenchmarkHeadlineTests(unittest.TestCase):
             reports = [
                 write_cache_report(root, "comparison-benchmarks-net11.0-round-1", "100 ns", "50 μs", "60 μs"),
                 write_cache_report(root, "comparison-benchmarks-net11.0-round-2", "200 ns", "70 μs", "100 μs"),
-                write_cache_report(root, "comparison-benchmarks-net11.0-round-3", "150 ns", "65 μs", "80 μs"),
+                write_cache_report(root, "comparison-benchmarks-net11.0-round-3", "150 ns", "65 μs", "80 μs", "AMD EPYC 7763 2.45GHz"),
             ]
+            # The operation chart uses run 1, which ran on another machine than cache run 3.
+            for run, cpu in ((1, "AMD EPYC 9V74 3.69GHz"), (2, "AMD EPYC 7763 2.45GHz"), (3, "AMD EPYC 7763 2.45GHz")):
+                reports.extend(write_comparison_reports(root / f"comparison-benchmarks-net11.0-round-{run}", cpu=cpu))
 
             headlines = benchmark_docs.build_headlines(reports, root, "abc", "now")
             document = benchmark_docs.build_document(reports, root, "abc", "now", "run")
@@ -312,6 +492,10 @@ class BenchmarkHeadlineTests(unittest.TestCase):
         cache = headlines["cacheGet"]
         self.assertIn("Run 3.", document)
         self.assertEqual((150.0, 65_000.0, 80_000.0), (cache["hitNs"], cache["serverNs"], cache["stackExchangeNs"]))
+        self.assertEqual(
+            "8 vCPUs (4 physical cores, AMD EPYC 9V74) or 8 vCPUs (4 physical cores, AMD EPYC 7763)",
+            headlines["environment"]["runner"],
+        )
 
     def test_rejects_results_without_a_cache_get(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -4,8 +4,8 @@ The `benchmark-comparison.yml` workflow runs on `ubicloud-standard-8` (8 vCPUs /
 4 physical AMD EPYC cores) with .NET 11 and a pinned Redis 8.12 container on
 `127.0.0.1:6379` (`--network host`, persistence disabled, pinned to a dedicated
 physical core while the client runs on the remaining cores). The suite measures
-StackExchange.Redis 4.0.0-rc1 by default, pinned in this directory's
-`Directory.Packages.props`; the libraries keep the stable 3.x version from the
+the StackExchange.Redis version pinned in this directory's
+`Directory.Packages.props` by default; the libraries keep the stable 3.x version from the
 repository's central `Directory.Packages.props`. The weekly run uses the suite's
 version and BenchmarkDotNet's `default` job. Manual runs can select the
 repository's 3.x version instead:
@@ -68,7 +68,7 @@ To measure another version locally, set `STACKEXCHANGE_REDIS_BENCHMARK_VERSION` 
 package version, or to `repository` for the central 3.x dependency, before **both**
 building and running. It is inherited by BenchmarkDotNet's generated builds. The
 override lives in this benchmark directory and does not upgrade library packages.
-Omit the variable (or set `default`) to use the suite's 4.0.0-rc1 pin.
+Omit the variable (or set `default`) to use the version the suite pins.
 
 ```sh
 dotnet build benchmarks/Respire.ComparisonBenchmarks -c Release -f net11.0
