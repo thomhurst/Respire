@@ -7,6 +7,7 @@ using Respire.Commands;
 using Respire.Json;
 using Respire.Protocol;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -513,6 +514,43 @@ public partial class RespireJsonClientTests
     {
         await Assert.That(() => new RespireJsonGetOptions { Paths = [] }).Throws<ArgumentException>();
         await Assert.That(() => new RespireJsonGetOptions { Paths = null! }).Throws<ArgumentNullException>();
+    }
+
+    [Test]
+    public async Task GetJsonSendsEveryFormattingOptionBeforeThePaths()
+    {
+        await using var server = new FakeRespServer(Bulk("{}"));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        // Each option has a distinct value, so a swapped value cannot match.
+        var json = await client.Json.GetJsonAsync("profile", new RespireJsonGetOptions
+        {
+            Indent = "\t",
+            NewLine = "\n",
+            Space = " ",
+            NoEscape = true,
+            Paths = ["$.first", ".second"],
+        });
+
+        await Assert.That(json).IsEqualTo("{}");
+        await Assert.That(server.ReceivedArguments[^1].Select(Encoding.UTF8.GetString)).IsEquivalentTo(
+            ["JSON.GET", "profile", "INDENT", "\t", "NEWLINE", "\n", "SPACE", " ", "NOESCAPE", "$.first", ".second"],
+            CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task GetJsonSendsNothingForUnsetFormattingOptions()
+    {
+        await using var server = new FakeRespServer(Bulk("{}"));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        await client.Json.GetJsonAsync("profile", new RespireJsonGetOptions { Paths = ["$.first", ".second"] });
+        await Assert.That(server.ReceivedArguments[^1].Select(Encoding.UTF8.GetString)).IsEquivalentTo(
+            ["JSON.GET", "profile", "$.first", ".second"], CollectionOrdering.Matching);
+
+        await client.Json.GetJsonAsync("profile", new RespireJsonGetOptions());
+        await Assert.That(server.ReceivedArguments[^1].Select(Encoding.UTF8.GetString)).IsEquivalentTo(
+            ["JSON.GET", "profile", "."], CollectionOrdering.Matching);
     }
 
     /// <summary>

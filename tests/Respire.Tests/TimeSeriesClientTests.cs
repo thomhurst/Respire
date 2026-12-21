@@ -530,6 +530,38 @@ public class TimeSeriesClientTests
     }
 
     [Test]
+    [Arguments("*18\r\n", "$4\r\n10.5\r\n")]
+    [Arguments("%9\r\n", ",10.5\r\n")]
+    public async Task Info_MapsEveryNumericFieldToItsOwnProperty(string header, string maximumValueDifference)
+    {
+        // Every value is distinct, so a field read into the wrong property fails.
+        await using var server = new FakeRespServer(Frame(
+            header +
+            "$12\r\ntotalSamples\r\n:1\r\n" +
+            "$11\r\nmemoryUsage\r\n:2\r\n" +
+            "$14\r\nfirstTimestamp\r\n:3\r\n" +
+            "$13\r\nlastTimestamp\r\n:4\r\n" +
+            "$13\r\nretentionTime\r\n:5\r\n" +
+            "$10\r\nchunkCount\r\n:6\r\n" +
+            "$9\r\nchunkSize\r\n:7\r\n" +
+            "$17\r\nignoreMaxTimeDiff\r\n:8\r\n" +
+            "$16\r\nignoreMaxValDiff\r\n" + maximumValueDifference));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var info = await client.TimeSeries.GetInfoAsync("series");
+
+        await Assert.That(info.TotalSamples).IsEqualTo(1);
+        await Assert.That(info.MemoryUsageBytes).IsEqualTo(2);
+        await Assert.That(info.FirstTimestamp).IsEqualTo(3);
+        await Assert.That(info.LastTimestamp).IsEqualTo(4);
+        await Assert.That(info.RetentionMilliseconds).IsEqualTo(5);
+        await Assert.That(info.ChunkCount).IsEqualTo(6);
+        await Assert.That(info.ChunkSizeBytes).IsEqualTo(7);
+        await Assert.That(info.IgnoreMaxTimeDifference).IsEqualTo(8);
+        await Assert.That(info.IgnoreMaxValueDifference).IsEqualTo(10.5);
+    }
+
+    [Test]
     [Arguments("*2\r\n+labels\r\n:1\r\n")]
     [Arguments("*2\r\n+rules\r\n:1\r\n")]
     [Arguments("%1\r\n+labels\r\n~0\r\n")]
