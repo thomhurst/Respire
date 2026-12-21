@@ -152,7 +152,6 @@ public class WriteBufferTests
         await using var server = new FakeRespServer(FakeRespServer.OkReply);
         await using var connection = await RespireConnection.ConnectAsync("127.0.0.1", server.Port,
             new RespireConnectionOptions(), cancellationToken: deadline.Token);
-        var initialCapacity = connection.WriteBufferCapacity;
         var value = new string('v', SpikeLength);
         var frame = Encoding.ASCII.GetBytes($"*3\r\n$3\r\nSET\r\n$1\r\nk\r\n${value.Length}\r\n{value}\r\n");
 
@@ -172,7 +171,9 @@ public class WriteBufferTests
             await Assert.That(response.AsString()).IsEqualTo("OK");
         }
 
-        await Assert.That(connection.WriteBufferCapacity).IsEqualTo(initialCapacity);
+        // An unpinned buffer rents from a pool shared with parallel tests. When the bucket for its
+        // size is empty, the pool returns the next size up, so exact equality would be flaky.
+        await Assert.That(connection.WriteBufferCapacity).IsLessThan(OversizedBufferTrim.MinimumOversizedLength);
     }
 
     [Test]
