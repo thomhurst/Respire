@@ -1419,4 +1419,22 @@ foreach ($case in $dependencyAuthorCases) {
     if ([bool]$reason -eq $case.Skip) { throw "Dependency author '$($case.Login)' stale findings were handled incorrectly" }
 }
 
-Write-Host "OK review heuristic tests passed ($($cases.Count) body cases, $($staleReviewCases.Count) stale review cases, $($claudeCommentCases.Count) Claude comment cases, $($headCases.Count) head cases, $($reviewRequirementCases.Count) review requirement cases, $($skippedReviewCases.Count) skipped review cases, $($dependencyAuthorCases.Count) dependency author cases, 1 manual review recovery case)."
+$optionalReview = [pscustomobject]@{ author = [pscustomobject]@{ login = 'greptile-apps' }; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }
+$optionalRest = [pscustomobject]@{ id = 42; login = 'greptile-apps[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }
+$optionalDisposition = New-TestComment 'thomhurst' '2026-10-01T10:30:00Z' "Disposition of https://github.com/o/r/pull/1#pullrequestreview-42`n<!-- REVIEW_DISPOSITION -->"
+$optionalReviewCases = @(
+    @{ Name = 'linked Greptile review clears'; Rest = @($optionalRest); Comments = @($optionalDisposition); Clears = $true },
+    @{ Name = 'app login prefix clears'; Review = [pscustomobject]@{ author = [pscustomobject]@{ login = 'app/greptile-apps' }; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }; Rest = @($optionalRest); Comments = @($optionalDisposition); Clears = $true },
+    @{ Name = 'longer review id does not match'; Rest = @($optionalRest); Comments = @(New-TestComment 'thomhurst' '2026-10-01T10:30:00Z' "See #pullrequestreview-420`n<!-- REVIEW_DISPOSITION -->"); Clears = $false },
+    @{ Name = 'ambiguous REST match fails closed'; Rest = @($optionalRest, [pscustomobject]@{ id = 43; login = 'greptile-apps[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }); Comments = @($optionalDisposition); Clears = $false },
+    @{ Name = 'review at another time does not match'; Rest = @([pscustomobject]@{ id = 42; login = 'greptile-apps[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-10-01T09:00:00Z' }); Comments = @($optionalDisposition); Clears = $false },
+    @{ Name = 'unauthorized login does not clear'; Rest = @($optionalRest); Comments = @(New-TestComment 'contributor' '2026-10-01T10:30:00Z' "#pullrequestreview-42`n<!-- REVIEW_DISPOSITION -->"); Clears = $false },
+    @{ Name = 'Claude review is not optional'; Review = [pscustomobject]@{ author = [pscustomobject]@{ login = 'claude' }; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }; Rest = @([pscustomobject]@{ id = 42; login = 'claude[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-10-01T10:00:00Z' }); Comments = @($optionalDisposition); Clears = $false }
+)
+foreach ($case in $optionalReviewCases) {
+    $review = if ($case.Review) { $case.Review } else { $optionalReview }
+    $cleared = Test-OptionalBotReviewDispositioned -Review $review -RestReviews $case.Rest -Comments $case.Comments -AuthorizedLogins @('thomhurst')
+    if ($cleared -ne $case.Clears) { throw "Optional bot review case '$($case.Name)' expected Clears=$($case.Clears), got $cleared" }
+}
+
+Write-Host "OK review heuristic tests passed ($($cases.Count) body cases, $($staleReviewCases.Count) stale review cases, $($claudeCommentCases.Count) Claude comment cases, $($headCases.Count) head cases, $($reviewRequirementCases.Count) review requirement cases, $($skippedReviewCases.Count) skipped review cases, $($dependencyAuthorCases.Count) dependency author cases, $($optionalReviewCases.Count) optional bot review cases, 1 manual review recovery case)."

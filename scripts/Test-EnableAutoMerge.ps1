@@ -3,6 +3,7 @@
 # GitHub responses: arming must wait for nothing but the review, and must refuse drafts,
 # failures, a missing or running review, a blocking review, and conflicts. A failed
 # Performance gate verdict passes only when a writer applied the acceptance label after it.
+# A CodeRabbit review with a finding heading passes only once a writer's marked comment links it.
 $ErrorActionPreference = 'Stop'
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "enable-auto-merge-$([guid]::NewGuid().ToString('N'))"
 $pwshPath = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
@@ -20,7 +21,7 @@ function global:gh {
         return @{
             headRefOid = $data.Head; state = 'OPEN'; isDraft = $data.IsDraft
             mergeable = $data.Mergeable; mergeStateStatus = $data.MergeState
-            statusCheckRollup = $data.Checks; latestReviews = @(); commits = @()
+            statusCheckRollup = $data.Checks; latestReviews = @($data.LatestReviews | Where-Object { $_ }); commits = @()
             author = @{ login = 'maintainer' }
             labels = @($data.Labels | ForEach-Object { @{ name = $_ } }); body = $data.Body
         } | ConvertTo-Json -Depth 6 -Compress
@@ -39,9 +40,13 @@ function global:gh {
     if ($args[0] -eq 'api' -and $args[1] -eq 'graphql') {
         return '{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}'
     }
+    if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/pulls/*/reviews*') {
+        return @($data.RestReviews | Where-Object { $_ } | ForEach-Object { $_ | ConvertTo-Json -Compress })
+    }
     if ($args[0] -eq 'api' -and $args[1] -like 'repos/*/issues/*/comments*') {
-        if (-not $data.ReviewBody) { return }
-        return @(@{ login = 'github-actions[bot]'; createdAt = '2026-01-01T00:00:00Z'; body = $data.ReviewBody } | ConvertTo-Json -Compress)
+        $comments = @($data.Comments | Where-Object { $_ })
+        if ($data.ReviewBody) { $comments = @(@{ login = 'github-actions[bot]'; createdAt = '2026-01-01T00:00:00Z'; body = $data.ReviewBody }) + $comments }
+        return @($comments | ForEach-Object { $_ | ConvertTo-Json -Compress })
     }
     if ($args[0] -eq 'pr' -and $args[1] -eq 'merge') {
         Set-Content -LiteralPath $data.Armed -Value ($args -join ' ')
@@ -103,6 +108,20 @@ exit $LASTEXITCODE
         foreach ($key in $Overrides.Keys) { $scenario[$key] = $Overrides[$key] }
         $scenario
     }
+    # CodeRabbit is not a required reviewer. Its top-level review with a finding heading
+    # blocks until a writer's REVIEW_DISPOSITION comment, posted after it, links the review.
+    $rabbitBody = "**Actionable comments posted: 0**`n`n#### Architecture Findings`n`n- Repeat layout split (trivial)."
+    $rabbitLatest = @(@{ author = @{ login = 'coderabbitai' }; state = 'COMMENTED'; submittedAt = '2026-01-01T10:00:00Z'; body = $rabbitBody })
+    $rabbitRest = @(@{ id = 6432629231; login = 'coderabbitai[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-01-01T10:00:00Z' })
+    $rabbitLink = 'https://github.com/fixture/repo/pull/1#pullrequestreview-6432629231'
+    function New-Disposition([string]$Login = 'maintainer', [string]$CreatedAt = '2026-01-01T11:00:00Z', [string]$Link = $rabbitLink, [string]$Marker = '<!-- REVIEW_DISPOSITION -->') {
+        @{ login = $Login; createdAt = $CreatedAt; body = "<!-- issue-pr-loop -->`n$Marker`nDisposition of the [CodeRabbit review]($Link): declined, non-blocking." }
+    }
+    function New-Rabbit([hashtable]$Overrides = @{}) {
+        $scenario = @{ LatestReviews = $rabbitLatest; RestReviews = $rabbitRest; Writers = @('maintainer'); Comments = @(New-Disposition) }
+        foreach ($key in $Overrides.Keys) { $scenario[$key] = $Overrides[$key] }
+        $scenario
+    }
     $base = @{ IsDraft = $false; Mergeable = 'MERGEABLE'; MergeState = 'BLOCKED'; Checks = @($reviewDone, $ciPending); Verdict = 'CLEAR' }
 
     $scenarios = [ordered]@{
@@ -128,6 +147,14 @@ exit $LASTEXITCODE
         'acceptance label removed' = New-Accepted @{ Labels = @() }
         'acceptance without reason' = New-Accepted @{ Body = 'Pads hot fields.' }
         'acceptance covers verdict only' = New-Accepted @{ Checks = @($reviewDone, $ciPending, (New-GateVerdict 'Repeat connection-establishment / Compare (net11.0)')) }
+        'undispositioned CodeRabbit review' = New-Rabbit @{ Comments = @() }
+        'linked CodeRabbit disposition arms' = New-Rabbit @{ Arms = $true }
+        'disposition without review link' = New-Rabbit @{ Comments = @(New-Disposition -Link 'https://github.com/fixture/repo/pull/1#pullrequestreview-64326292310') }
+        'unmarked disposition' = New-Rabbit @{ Comments = @(New-Disposition -Marker '') }
+        'disposition by reader' = New-Rabbit @{ Comments = @(New-Disposition -Login 'contributor') }
+        'disposition before review' = New-Rabbit @{ Comments = @(New-Disposition -CreatedAt '2026-01-01T09:00:00Z') }
+        'review by human named like the bot' = New-Rabbit @{ RestReviews = @(@{ id = 6432629231; login = 'coderabbitai'; type = 'User'; state = 'COMMENTED'; submittedAt = '2026-01-01T10:00:00Z' }) }
+        'Codex review is not optional' = New-Rabbit @{ LatestReviews = @(@{ author = @{ login = 'chatgpt-codex-connector' }; state = 'COMMENTED'; submittedAt = '2026-01-01T10:00:00Z'; body = $rabbitBody }); RestReviews = @(@{ id = 6432629231; login = 'chatgpt-codex-connector[bot]'; type = 'Bot'; state = 'COMMENTED'; submittedAt = '2026-01-01T10:00:00Z' }) }
     }
     foreach ($name in $scenarios.Keys) {
         $scenario = $base.Clone()
@@ -139,6 +166,7 @@ exit $LASTEXITCODE
             Head = $head; IsDraft = $scenario.IsDraft; Mergeable = $scenario.Mergeable; MergeState = $scenario.MergeState
             Checks = $scenario.Checks; Armed = $armed; ManualRuns = @($scenario.ManualRuns)
             Labels = @($scenario.Labels); Body = $scenario.Body; LabelEvents = @($scenario.LabelEvents); Writers = @($scenario.Writers)
+            LatestReviews = @($scenario.LatestReviews); RestReviews = @($scenario.RestReviews); Comments = @($scenario.Comments)
             ReviewBody = if ($scenario.Verdict) { New-Review $scenario.Verdict }
         } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $dataPath
 
