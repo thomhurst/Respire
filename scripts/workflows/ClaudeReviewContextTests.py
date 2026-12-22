@@ -127,19 +127,38 @@ class ClaudeReviewResolveTests(unittest.TestCase):
 
 
 class PosixBashTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.launcher = self.create_bash(self.root / "System32")
+        self.git = self.create_bash(self.root / "Git" / "bin")
+
+    def create_bash(self, directory):
+        directory.mkdir(parents=True)
+        path = directory / ("bash.exe" if os.name == "nt" else "bash")
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+        return path
+
+    def change_directory(self, directory):
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(directory)
+
+    @unittest.skipUnless(os.name == "nt", "WSL launchers exist only on Windows")
     def test_wsl_launcher_on_the_path_is_skipped(self):
-        # On Windows, shutil.which only matches names with a PATHEXT extension, so the fake bash needs one.
-        name = "bash.EXE" if os.name == "nt" else "bash"
-        with TemporaryDirectory() as root:
-            launcher = Path(root) / "System32"
-            git = Path(root) / "Git" / "bin"
-            for directory in (launcher, git):
-                directory.mkdir(parents=True)
-                script = directory / name
-                script.write_text("#!/bin/sh\n", encoding="utf-8")
-                script.chmod(0o755)
-            search_path = os.pathsep.join([str(launcher), str(git)])
-            expected = shutil.which("bash", path=str(git))
-            self.assertIsNotNone(expected)
-            self.assertEqual(posix_bash(search_path), expected)
-            self.assertIsNone(posix_bash(str(launcher)))
+        search_path = os.pathsep.join([str(self.launcher.parent), str(self.git.parent)])
+        self.assertEqual(posix_bash(search_path), str(self.git))
+        self.assertIsNone(posix_bash(str(self.launcher.parent)))
+
+    @unittest.skipIf(os.name == "nt", "System32 holds a WSL launcher on Windows")
+    def test_directory_named_like_a_launcher_is_searched_outside_windows(self):
+        self.assertEqual(posix_bash(str(self.launcher.parent)), str(self.launcher))
+
+    def test_bash_in_the_current_directory_is_not_used(self):
+        self.change_directory(self.launcher.parent)
+        self.assertEqual(posix_bash(str(self.git.parent)), str(self.git))
+
+    def test_relative_path_entry_gives_an_absolute_path(self):
+        self.change_directory(self.root)
+        self.assertEqual(posix_bash(os.path.join("Git", "bin")), str(self.git))
