@@ -35,8 +35,8 @@ public interface IRespireHubUserGroups<THub> where THub : Hub
         IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken = default);
 }
 
-internal sealed class RespireHubUserGroups<THub>(HubLifetimeManager<THub> manager) : IRespireHubUserGroups<THub>
-    where THub : Hub
+internal sealed class RespireHubUserGroups<THub>(HubLifetimeManager<THub> manager)
+    : IRespireHubUserGroups<THub>, IRespireHubUserGroupMoves<THub> where THub : Hub
 {
     private RespireHubLifetimeManager<THub> Manager => manager as RespireHubLifetimeManager<THub>
         ?? throw new InvalidOperationException(
@@ -47,6 +47,10 @@ internal sealed class RespireHubUserGroups<THub>(HubLifetimeManager<THub> manage
 
     public Task RemoveUserFromGroupAsync(string userId, string groupName, CancellationToken cancellationToken = default)
         => Manager.SendUserGroupActionAndWaitForAcks(userId, groupName, GroupAction.Remove, cancellationToken);
+
+    public Task MoveUserBetweenGroupsAsync(string userId, string sourceGroup, string destinationGroup,
+        CancellationToken cancellationToken = default)
+        => Manager.MoveUserBetweenGroupsAsync(userId, sourceGroup, destinationGroup, cancellationToken);
 
     public Task SendGroupExceptUsersAsync(string groupName, string methodName, object?[] args,
         IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken = default)

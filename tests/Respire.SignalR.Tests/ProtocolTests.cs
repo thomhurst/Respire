@@ -216,6 +216,19 @@ public class ProtocolTests
     }
 
     [Test]
+    public async Task GroupMoveCarriesItsDestination()
+    {
+        var data = RedisProtocol.WriteGroupCommand(new(1, "s", GroupAction.Move, "g", "c", "d"));
+        await Assert.That(Convert.ToHexString(data)).IsEqualTo("9601A17303A167A163A164");
+
+        var decoded = RedisProtocol.ReadGroupCommand(data);
+        await Assert.That(decoded.Action).IsEqualTo(GroupAction.Move);
+        await Assert.That(decoded.GroupName).IsEqualTo("g");
+        await Assert.That(decoded.Target).IsEqualTo("c");
+        await Assert.That(decoded.DestinationGroupName).IsEqualTo("d");
+    }
+
+    [Test]
     [Arguments("91cc05", 5)]
     [Arguments("91cd0005", 5)]
     [Arguments("91ce00000005", 5)]
@@ -260,6 +273,8 @@ public class ProtocolTests
     [Test]
     [Arguments("9501a17300a167a163")]
     [Arguments("9501a173cd0101a167a163")] // 257 must not wrap to Add
+    [Arguments("9601a17304a167a163a164")]
+    [Arguments("9501a17303a167a163")] // Move without a destination group
     public async Task UnknownGroupActionIsRejected(string hex)
         => await Assert.That(() => RedisProtocol.ReadGroupCommand(Convert.FromHexString(hex))).ThrowsExactly<InvalidDataException>();
 
@@ -272,6 +287,8 @@ public class ProtocolTests
         await AssertTruncationsRejected(protocol.WriteInvocation("event", [new string('x', 300)], "id", ["excluded"], "return", true),
             data => RedisProtocol.ReadInvocation(data));
         await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", GroupAction.Add, "group", "connection")),
+            data => RedisProtocol.ReadGroupCommand(data));
+        await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", GroupAction.Move, "group", "user", "other")),
             data => RedisProtocol.ReadGroupCommand(data));
         await AssertTruncationsRejected(RedisProtocol.WriteCompletionMessage(new byte[300], "json"),
             data => RedisProtocol.ReadCompletion(data));

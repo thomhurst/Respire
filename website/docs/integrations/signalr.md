@@ -249,8 +249,9 @@ client key prefix applies to these keys.
 A common way to reach a large audience is one group per resource, such as a document or a room:
 each authorized connection joins when it opens the resource, and each change is sent once to the
 group. Revoking access then means removing a user's connections from the group, wherever they are
-connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, so you do
-not need to track connection IDs yourself.
+connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, and
+`IRespireHubUserGroupMoves<THub>` for moving a user between groups, so you do not need to track
+connection IDs yourself.
 
 ```csharp
 using Microsoft.AspNetCore.SignalR;
@@ -265,6 +266,15 @@ async Task RevokeAsync<THub>(IRespireHubUserGroups<THub> userGroups, IHubContext
     await hub.Clients.Group(group).SendAsync("memberRemoved", userId, cancellationToken);
 }
 
+async Task DemoteAsync<THub>(IRespireHubUserGroupMoves<THub> userGroupMoves, string userId, string document,
+    CancellationToken cancellationToken)
+    where THub : Hub
+{
+    // Only connections that have this document open are in its editors group, so only they move.
+    await userGroupMoves.MoveUserBetweenGroupsAsync(userId, $"{document}:editors", $"{document}:readers",
+        cancellationToken);
+}
+
 Task CommentAsync<THub>(IRespireHubUserGroups<THub> userGroups, string group, string comment,
     IReadOnlyList<string> usersWhoBlockedAuthor, CancellationToken cancellationToken)
     where THub : Hub
@@ -275,11 +285,12 @@ Task CommentAsync<THub>(IRespireHubUserGroups<THub> userGroups, string group, st
 | --- | --- |
 | `AddUserToGroupAsync` | Adds each of the user's current connections, on every server, to the group |
 | `RemoveUserFromGroupAsync` | Removes each of the user's current connections, on every server, from the group |
+| `MoveUserBetweenGroupsAsync` | Moves the user's connections that are in the source group, on every server, to the destination group |
 | `SendGroupExceptUsersAsync` | Sends to the group, skipping every connection of the listed users |
 
 User IDs are the values from SignalR's `IUserIdProvider`, compared ordinally.
 
-`AddUserToGroupAsync` and `RemoveUserFromGroupAsync` complete when every server has applied the
+The membership changes (add, remove and move) complete when every server has applied the
 change to its own connections, including servers where the user has none. A send to the group
 after the call returns reaches the added connections and skips the removed ones. If a server does
 not acknowledge within `GroupAckTimeout`, the call throws `TimeoutException`. The change can then
@@ -289,6 +300,21 @@ or stops during the call can also cause a timeout.
 These calls change only connections that exist when each server processes them. A connection the
 user opens afterwards does not inherit the change, so keep the access check in your hub's join
 path, where each new connection joins the group.
+
+Use `IRespireHubUserGroupMoves<THub>.MoveUserBetweenGroupsAsync` when a user's role changes within a
+resource. Removing the user from one group and adding them to the other would also add connections
+that never opened the resource. A move changes only connections in the source group:
+
+- Each connection joins the destination before it leaves the source. A send during the move can reach
+  it through both groups, and a failed join leaves it in the source group, where a repeated call finds it.
+- Repeating a completed move does nothing.
+- A connection's move never interleaves with its other membership changes. When a connection closes the
+  resource, leave the source group first and then the destination group, awaiting each call. It then
+  ends in neither group, wherever the move falls.
+- If moves can run in both directions, no leave order covers both. A move that lands between the two
+  leaves can put the connection back in the group it left first. Do not start a role change for a
+  resource while the connection is closing it, or close the connection instead, which
+  leaves every group.
 
 `SendGroupExceptUsersAsync` sends one message; each server skips its own connections of the
 excluded users. With an empty exclusion list it is an ordinary group send.
@@ -300,8 +326,8 @@ changes for different users at the same time, up to 512 at once, and buffers up 
 Each operation takes one broadcast to every server of the hub, and each server acknowledges a
 membership change. The caller waits for as many acknowledgements as the broadcast reached, which
 needs an exact receiver count. Standalone and sharded pub/sub report one. Regular Cluster
-pub/sub counts only node-local receivers, so on Cluster, `AddUserToGroupAsync` and
-`RemoveUserFromGroupAsync` need `UseShardedPubSub` and otherwise throw `NotSupportedException`.
+pub/sub counts only node-local receivers, so on Cluster, the membership
+changes need `UseShardedPubSub` and otherwise throw `NotSupportedException`.
 `SendGroupExceptUsersAsync` works in every mode.
 
 Outside Cluster, every server must subscribe on the writable primary for these membership changes,
@@ -321,6 +347,9 @@ Every server must run a Respire backplane that supports these operations:
 
 - Microsoft's backplane and older Respire servers ignore membership changes by user, and the caller
   does not wait for them, so their connections keep their memberships.
+- Respire servers that support adding and removing users but not moves reject a move without
+  acknowledging it, so `MoveUserBetweenGroupsAsync` throws `TimeoutException`. Upgrade every server
+  before you use it.
 - They cannot apply a user exclusion, so they drop a `SendGroupExceptUsersAsync` message with a
   non-empty exclusion list, and log an error, rather than deliver it to excluded users. Their
   other group members miss that message.

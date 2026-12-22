@@ -19,6 +19,15 @@ internal sealed class ChannelLocks
         }
     }
 
+    // The number of operations that hold or await the channel's lock.
+    internal int Users(string channel)
+    {
+        lock (_entries)
+        {
+            return _entries.TryGetValue(channel, out var entry) ? entry.Users : 0;
+        }
+    }
+
     internal async ValueTask<Holder> AcquireAsync(string channel, CancellationToken cancellationToken = default)
     {
         Entry? entry;

@@ -13,6 +13,9 @@ internal sealed class RedisSubscriptionManager
 
     public ICollection<string> Ids => _subscriptions.Keys;
 
+    // The number of operations that hold or await the id's lock.
+    internal int LockUsers(string id) => _locks.Users(id);
+
     // Runs an action ordered with the id's subscription changes, given the id's current local connection count.
     public async Task<T> RunLockedAsync<T>(string id, Func<int, Task<T>> action)
     {
