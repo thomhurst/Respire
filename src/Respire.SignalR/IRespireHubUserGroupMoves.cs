@@ -14,8 +14,8 @@ public interface IRespireHubUserGroupMoves<THub> where THub : Hub
     /// destination before it leaves the source, so a send during the move can reach it through both.
     /// Repeating a completed move does nothing, and so does a move to the same group.
     /// <para>A connection's move never interleaves with its other membership changes. To leave both groups
-    /// while a move can run, leave the source group first: a move that runs after that leave does nothing,
-    /// and one that ran before it is undone by leaving the destination group.</para>
+    /// while a move can run, use <see cref="IRespireHubConnectionGroups{THub}.RemoveFromGroupsAsync"/>: a move
+    /// between two separate leaves can put the connection back in the group it left first.</para>
     /// Throws <see cref="TimeoutException"/> if a server does not acknowledge within
     /// <see cref="RespireSignalROptions.GroupAckTimeout"/>, which includes Respire servers too old to
     /// support moves; the change can then be partly applied, and the call can be repeated.</remarks>

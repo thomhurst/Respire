@@ -251,7 +251,8 @@ each authorized connection joins when it opens the resource, and each change is 
 group. Revoking access then means removing a user's connections from the group, wherever they are
 connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, and
 `IRespireHubUserGroupMoves<THub>` for moving a user between groups, so you do not need to track
-connection IDs yourself.
+connection IDs yourself. It also registers `IRespireHubConnectionGroups<THub>`, which takes one
+connection [out of several groups together](#leave-several-groups-together).
 
 ```csharp
 using Microsoft.AspNetCore.SignalR;
@@ -309,12 +310,7 @@ that never opened the resource. A move changes only connections in the source gr
   it through both groups, and a failed join leaves it in the source group, where a repeated call finds it.
 - Repeating a completed move does nothing.
 - A connection's move never interleaves with its other membership changes. When a connection closes the
-  resource, leave the source group first and then the destination group, awaiting each call. It then
-  ends in neither group, wherever the move falls.
-- If moves can run in both directions, no leave order covers both. A move that lands between the two
-  leaves can put the connection back in the group it left first. Do not start a role change for a
-  resource while the connection is closing it, or close the connection instead, which
-  leaves every group.
+  resource, [leave all of its groups together](#leave-several-groups-together).
 
 `SendGroupExceptUsersAsync` sends one message; each server skips its own connections of the
 excluded users. With an empty exclusion list it is an ordinary group send.
@@ -353,6 +349,35 @@ Every server must run a Respire backplane that supports these operations:
 - They cannot apply a user exclusion, so they drop a `SendGroupExceptUsersAsync` message with a
   non-empty exclusion list, and log an error, rather than deliver it to excluded users. Their
   other group members miss that message.
+
+### Leave several groups together
+
+When a connection closes a resource that has several groups, remove it from all of them with one
+`RemoveFromGroupsAsync` call. With separate `RemoveFromGroupAsync` calls, a move that lands between
+them can put the connection back in a group it already left.
+
+```csharp
+using Microsoft.AspNetCore.SignalR;
+using Respire.SignalR;
+
+public sealed class DocumentHub(IRespireHubConnectionGroups<DocumentHub> connectionGroups) : Hub
+{
+    public Task CloseDocument(string document)
+        => connectionGroups.RemoveFromGroupsAsync(Context.ConnectionId,
+            [$"{document}:editors", $"{document}:readers"], Context.ConnectionAborted);
+}
+```
+
+A move between two of the listed groups, in either direction, runs wholly before or after the call,
+so the connection ends in neither group. A message sent to one of the groups during the call can still
+arrive. Groups that the connection is not in are ignored.
+
+If a Redis unsubscribe fails, the connection still leaves every listed group and the call reports the
+failure. The connection can be on any server, and this call works in every pub/sub mode. A call for a
+connection on another server throws `TimeoutException` if that server does not acknowledge within
+`GroupAckTimeout`, for example because the connection has closed. Servers that run Microsoft's
+backplane or an older Respire version do not support this operation: they leave the groups unchanged
+and the call times out. Upgrade every server before you use it for remote connections.
 
 ## Migrate from Microsoft's Redis backplane
 

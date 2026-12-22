@@ -72,7 +72,21 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         writer.WriteInt32(command.Id);
         writer.WriteString(command.ServerName);
         writer.WriteInt32((byte)command.Action);
-        writer.WriteString(command.GroupName);
+
+        if (command.Action == GroupAction.RemoveMany)
+        {
+            writer.WriteArrayHeader(command.GroupNames!.Length);
+
+            foreach (var name in command.GroupNames)
+            {
+                writer.WriteString(name);
+            }
+        }
+        else
+        {
+            writer.WriteString(command.GroupName);
+        }
+
         writer.WriteString(command.Target);
 
         if (moves)
@@ -166,6 +180,18 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         var id = reader.ReadInt32();
         var server = reader.ReadString();
         var action = reader.ReadInt32();
+
+        if (action == (int)GroupAction.RemoveMany)
+        {
+            var groups = new string[reader.ReadArrayHeader()];
+
+            for (var i = 0; i < groups.Length; i++)
+            {
+                groups[i] = reader.ReadString();
+            }
+
+            return new(id, server, groups, reader.ReadString());
+        }
 
         if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove or (int)GroupAction.Move))
         {
