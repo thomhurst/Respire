@@ -110,6 +110,29 @@ public class ProbabilisticIntegrationTests(ModernRedisTestContainer fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task InsertWithNoCreateFailsWithoutCreatingAMissingFilter(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        string key = $"probabilistic:{Guid.NewGuid():N}:missing";
+        var probabilistic = client.Probabilistic;
+
+        Func<Task>[] inserts =
+        [
+            () => probabilistic.BloomInsertAsync(key, ["item"], new() { NoCreate = true }).AsTask(),
+            () => probabilistic.CuckooInsertAsync(key, ["item"], new() { NoCreate = true }).AsTask(),
+            () => probabilistic.CuckooInsertIfAbsentAsync(key, ["item"], new() { NoCreate = true }).AsTask(),
+        ];
+
+        foreach (var insert in inserts)
+        {
+            (await insert.Should().ThrowAsync<RespireServerException>()).Which.Message.Should().Contain("not found");
+            (await client.Keys.ExistsAsync(key)).Should().BeFalse();
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task TopKIncrementRejectsAnOversizedDeltaBeforeApplyingTheBatch(int protocol)
     {
         await using var client = await ConnectAsync(protocol);

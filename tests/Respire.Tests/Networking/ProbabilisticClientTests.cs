@@ -113,6 +113,34 @@ public class ProbabilisticClientTests
     }
 
     [Test]
+    [Arguments("BF.INSERT")]
+    [Arguments("CF.INSERT")]
+    [Arguments("CF.INSERTNX")]
+    public async Task InsertWithNoCreateSendsTheOptionBeforeItems(string command)
+    {
+        await using var server = new FakeRespServer("*2\r\n:1\r\n:1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var probabilistic = client.Probabilistic;
+        RespireValue[] items = ["one", "two"];
+
+        switch (command)
+        {
+            case "BF.INSERT":
+                await probabilistic.BloomInsertAsync("filter", items, new() { NoCreate = true });
+                break;
+            case "CF.INSERT":
+                await probabilistic.CuckooInsertAsync("filter", items, new() { NoCreate = true });
+                break;
+            default:
+                await probabilistic.CuckooInsertIfAbsentAsync("filter", items, new() { NoCreate = true });
+                break;
+        }
+
+        await Assert.That(server.ReceivedArguments[^1].Select(Encoding.UTF8.GetString)).IsEquivalentTo(
+            [command, "filter", "NOCREATE", "ITEMS", "one", "two"], CollectionOrdering.Matching);
+    }
+
+    [Test]
     public async Task CountMinMergeRejectsNonPositiveWeightsBeforeSending()
     {
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
