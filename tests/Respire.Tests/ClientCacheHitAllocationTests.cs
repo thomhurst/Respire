@@ -449,20 +449,32 @@ public class ClientCacheHitAllocationTests
     [Test]
     [Arguments("key", "field")]
     [Arguments("é😀", "")]
-    public async Task DirectExistsAndHashQueriesEqualTheGenericQueries(string name, string field)
+    public async Task DirectExistsAndHashProbesFindEntriesStoredUnderTheGenericKeys(string name, string field)
     {
-        var key = new RespireKey(name).AsValue();
+        var cache = new ClientSideCacheCoordinator(new());
+        var primary = new RespireKey(name);
+        var key = primary.AsValue();
         await Assert.That(ClientSideCacheCoordinator.TryCreateQueryKey(
             "EXISTS", new Cmd1(Verbs.Exists, key), out var exists)).IsTrue();
         await Assert.That(ClientSideCacheCoordinator.TryCreateQueryKey(
             "HGET", new Cmd2(Verbs.HGet, key, field), out var hashGet)).IsTrue();
-        var directExists = RespireClient.DirectExistsQuery(key);
-        var directHashGet = RespireClient.DirectHashGetQuery(key, field);
 
-        await Assert.That(directExists).IsEqualTo(exists);
-        await Assert.That(directExists.GetHashCode()).IsEqualTo(exists.GetHashCode());
-        await Assert.That(directHashGet).IsEqualTo(hashGet);
-        await Assert.That(directHashGet.GetHashCode()).IsEqualTo(hashGet.GetHashCode());
+        await Assert.That(RespireClient.TryGetDirectExistsHit(cache, key, out _)).IsFalse();
+        await Assert.That(RespireClient.TryGetDirectHashGetHit(cache, key, field, out _)).IsFalse();
+        Publish(cache, "EXISTS", new(exists, primary), RespValue.Integer(1));
+        Publish(cache, "HGET", new(hashGet, primary), RespValue.BulkString("value"u8.ToArray()));
+
+        await Assert.That(RespireClient.TryGetDirectExistsHit(cache, key, out var flag)).IsTrue();
+        await Assert.That(flag.AsInteger()).IsEqualTo(1);
+        await Assert.That(RespireClient.TryGetDirectHashGetHit(cache, key, field, out var text)).IsTrue();
+        await Assert.That(text).IsEqualTo("value");
+    }
+
+    private static void Publish(ClientSideCacheCoordinator cache, string operation,
+        ClientSideCacheCoordinator.QueryRequest request, RespValue response)
+    {
+        var token = cache.BeginRead(operation, in request);
+        cache.CompleteRead(in token, in response, allowInsert: true);
     }
 
     private static ClientSideCacheCoordinator.QueryRequest HashFieldRequest()

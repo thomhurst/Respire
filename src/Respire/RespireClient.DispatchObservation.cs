@@ -188,9 +188,7 @@ public sealed partial class RespireClient
             return FlagAsync("EXISTS", new Cmd1(Verbs.Exists, key), ct);
         }
 
-        var query = DirectExistsQuery(key);
-
-        if (cache.TryGetHit(in query, out var hit))
+        if (TryGetDirectExistsHit(cache, key, out var hit))
         {
             return ConvertCachedHit(this, s_flagConverter, in hit);
         }
@@ -205,9 +203,7 @@ public sealed partial class RespireClient
             return StringOrNullAsync("HGET", new Cmd2(Verbs.HGet, key, field), ct);
         }
 
-        var query = DirectHashGetQuery(key, field);
-
-        if (cache.TryGetStringHit(in query, out var hit))
+        if (TryGetDirectHashGetHit(cache, key, field, out var hit))
         {
             return new ValueTask<string?>(hit);
         }
@@ -219,10 +215,22 @@ public sealed partial class RespireClient
         static (RespireClient _, in RespValue value) => ResponseReader.Flag(in value);
 
     // These identities must equal the ones the generic probe takes from the commands, or a
-    // direct probe never finds the entry its own miss stored.
-    internal static ClientCacheCommandKey DirectExistsQuery(RespireValue key) => new("EXISTS", key);
+    // direct probe never finds the entry its own miss stored. The key is built where it is
+    // used because returning the large struct from a helper adds a full copy to every hit.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool TryGetDirectExistsHit(ClientSideCacheCoordinator cache, RespireValue key, out RespValue hit)
+    {
+        var query = new ClientCacheCommandKey("EXISTS", key);
+        return cache.TryGetHit(in query, out hit);
+    }
 
-    internal static ClientCacheCommandKey DirectHashGetQuery(RespireValue key, RespireValue field) => new("HGET", key, field);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal static bool TryGetDirectHashGetHit(
+        ClientSideCacheCoordinator cache, RespireValue key, RespireValue field, out string? hit)
+    {
+        var query = new ClientCacheCommandKey("HGET", key, field);
+        return cache.TryGetStringHit(in query, out hit);
+    }
 
     private bool CanProbeDirectQueryHit(Verb verb, out ClientSideCacheCoordinator cache)
         => CanProbeClientCache(verb.ReadKind, out cache) && !HasCommandHook;
