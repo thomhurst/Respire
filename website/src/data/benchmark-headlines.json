@@ -1,58 +1,58 @@
 {
   "framework": "net11.0",
   "runtime": ".NET 11",
-  "commit": "3219c89ecff8",
-  "generatedAt": "2026-12-21 01:09 UTC",
+  "commit": "6c636e499b6f",
+  "generatedAt": "2026-12-22 13:32 UTC",
   "cacheGet": {
-    "hitNs": 87.74,
-    "serverNs": 21296.4,
-    "stackExchangeNs": 26787.61,
-    "hit": "88 ns",
-    "server": "21.3 μs",
-    "stackExchange": "26.8 μs",
-    "speedup": "240"
+    "hitNs": 88.81,
+    "serverNs": 25285.18,
+    "stackExchangeNs": 27723.29,
+    "hit": "89 ns",
+    "server": "25.3 μs",
+    "stackExchange": "27.7 μs",
+    "speedup": "280"
   },
   "environment": {
-    "stackExchangeRedis": "4.0.0-rc1",
+    "stackExchangeRedis": "4.0.0-rc2",
     "redis": "8.12.2",
     "runner": "8 vCPUs (4 physical cores, AMD Ryzen 9 7950X3D)"
   },
   "pipelinedGet": {
-    "respire": "0.75 μs",
-    "respirePerSecond": "1,330,000",
-    "stackExchange": "1.31 μs",
-    "stackExchangePerSecond": "761,000"
+    "respire": "0.76 μs",
+    "respirePerSecond": "1,320,000",
+    "stackExchange": "1.29 μs",
+    "stackExchangePerSecond": "774,000"
   },
   "concurrentGet": {
-    "respire": "1.43 μs",
-    "respirePerSecond": "701,000",
-    "stackExchange": "2.10 μs",
-    "stackExchangePerSecond": "475,000"
+    "respire": "1.48 μs",
+    "respirePerSecond": "675,000",
+    "stackExchange": "2.07 μs",
+    "stackExchangePerSecond": "484,000"
   },
   "sequentialGet": {
-    "respire": "21.0 μs",
-    "stackExchange": "25.3 μs",
+    "respire": "22.3 μs",
+    "stackExchange": "26.0 μs",
     "respireAllocated": "49 B",
     "stackExchangeAllocated": "209 B"
   },
   "sequentialSet": {
-    "respire": "21.7 μs",
-    "stackExchange": "26.2 μs",
+    "respire": "21.3 μs",
+    "stackExchange": "25.4 μs",
     "respireAllocated": "1 B",
     "stackExchangeAllocated": "113 B"
   },
   "sequential": {
     "operations": 17,
-    "difference": "11–26% less time"
+    "difference": "11–25% less time"
   },
   "zeroAllocation": {
     "commands": "EXISTS, HSET, INCR, PING, SADD, SET and SISMEMBER",
     "stackExchangeAllocated": "112–136 B"
   },
   "pubSub": {
-    "respire": "32.5 μs",
-    "stackExchange": "36.3 μs",
+    "respire": "32.2 μs",
+    "stackExchange": "36.6 μs",
     "respireAllocated": "248 B",
-    "stackExchangeAllocated": "603 B"
+    "stackExchangeAllocated": "599 B"
   }
 }
