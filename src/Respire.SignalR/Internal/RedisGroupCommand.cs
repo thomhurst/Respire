@@ -30,7 +30,8 @@ internal readonly struct RedisGroupCommand
     }
 
     /// <summary>
-    /// Gets the group on which the action is performed, or the source group of a move.
+    /// Gets the group on which the action is performed, or the source group of a move. Empty for
+    /// <see cref="GroupAction.RemoveMany"/>, which uses <see cref="GroupNames"/>.
     /// </summary>
     public string GroupName
     {
@@ -53,6 +54,15 @@ internal readonly struct RedisGroupCommand
         get;
     }
 
+    /// <summary>
+    /// Gets the groups that <see cref="GroupAction.RemoveMany"/> removes the connection from, or null for every
+    /// other action.
+    /// </summary>
+    public string[]? GroupNames
+    {
+        get;
+    }
+
     public RedisGroupCommand(int id, string serverName, GroupAction action, string groupName, string target,
         string? destinationGroupName = null)
     {
@@ -62,5 +72,14 @@ internal readonly struct RedisGroupCommand
         GroupName = groupName;
         Target = target;
         DestinationGroupName = destinationGroupName;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="GroupAction.RemoveMany"/> command.
+    /// </summary>
+    public RedisGroupCommand(int id, string serverName, string[] groupNames, string connectionId)
+        : this(id, serverName, GroupAction.RemoveMany, string.Empty, connectionId)
+    {
+        GroupNames = groupNames;
     }
 }

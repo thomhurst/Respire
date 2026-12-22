@@ -229,6 +229,30 @@ public class ProtocolTests
     }
 
     [Test]
+    public async Task GroupLeaveCarriesEveryGroupInOneCommand()
+    {
+        var data = RedisProtocol.WriteGroupCommand(new(1, "s", ["g", "h"], "c"));
+        await Assert.That(Convert.ToHexString(data)).IsEqualTo("9501A1730492A167A168A163");
+
+        var decoded = RedisProtocol.ReadGroupCommand(data);
+        await Assert.That(decoded.Action).IsEqualTo(GroupAction.RemoveMany);
+        await Assert.That(decoded.GroupNames!.SequenceEqual(["g", "h"])).IsTrue();
+        await Assert.That(decoded.Target).IsEqualTo("c");
+    }
+
+    // Microsoft's backplane acknowledges any group command it can read, even one it does not apply.
+    [Test]
+    public async Task MicrosoftReaderRejectsGroupLeaveInsteadOfAcknowledgingIt()
+    {
+        var read = MicrosoftProtocol.GetMethod("ReadGroupCommand")!;
+        ReadOnlyMemory<byte> known = RedisProtocol.WriteGroupCommand(new(1, "s", GroupAction.Remove, "g", "c"));
+        ReadOnlyMemory<byte> leave = RedisProtocol.WriteGroupCommand(new(1, "s", ["g", "h"], "c"));
+
+        await Assert.That(read.Invoke(null, [known])).IsNotNull();
+        await Assert.That(() => read.Invoke(null, [leave])).ThrowsExactly<System.Reflection.TargetInvocationException>();
+    }
+
+    [Test]
     [Arguments("91cc05", 5)]
     [Arguments("91cd0005", 5)]
     [Arguments("91ce00000005", 5)]
@@ -273,7 +297,8 @@ public class ProtocolTests
     [Test]
     [Arguments("9501a17300a167a163")]
     [Arguments("9501a173cd0101a167a163")] // 257 must not wrap to Add
-    [Arguments("9601a17304a167a163a164")]
+    [Arguments("9601a17305a167a163a164")]
+    [Arguments("9501a17304a167a163")] // Leaving several groups without an array of names
     [Arguments("9501a17303a167a163")] // Move without a destination group
     public async Task UnknownGroupActionIsRejected(string hex)
         => await Assert.That(() => RedisProtocol.ReadGroupCommand(Convert.FromHexString(hex))).ThrowsExactly<InvalidDataException>();
@@ -289,6 +314,8 @@ public class ProtocolTests
         await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", GroupAction.Add, "group", "connection")),
             data => RedisProtocol.ReadGroupCommand(data));
         await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", GroupAction.Move, "group", "user", "other")),
+            data => RedisProtocol.ReadGroupCommand(data));
+        await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", ["group", "other"], "connection")),
             data => RedisProtocol.ReadGroupCommand(data));
         await AssertTruncationsRejected(RedisProtocol.WriteCompletionMessage(new byte[300], "json"),
             data => RedisProtocol.ReadCompletion(data));

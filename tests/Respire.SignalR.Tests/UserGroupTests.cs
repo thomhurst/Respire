@@ -114,6 +114,14 @@ public class UserGroupTests(RedisTestContainer fixture)
         {
             await peer.ExpectAsync("marker");
         }
+
+        // The caller does not hold the connection that leaves.
+        await first.Manager.AddToGroupAsync(opened.Id, Editors);
+        var leaves = second.Application.Services.GetRequiredService<IRespireHubConnectionGroups<BackplaneTestHub>>();
+        await leaves.RemoveFromGroupsAsync(opened.Id, [Editors, Readers, "{document}:absent"]);
+        await AssertMembersAsync(first, Editors);
+        await AssertMembersAsync(first, Readers);
+        await AssertMembersAsync(second, Editors, editor.Id);
     }
 
     // Checks the local connections that the server sends the group's messages to.
@@ -161,7 +169,7 @@ public class UserGroupTests(RedisTestContainer fixture)
             else
             {
                 moving = moves.MoveUserBetweenGroupsAsync("alice", "editors", "readers");
-                await WaitForSubscriptionWaiterAsync();
+                await WaitForGroupWaiterAsync(manager, "readers");
                 leaving = LeaveAsync();
             }
 
@@ -182,17 +190,129 @@ public class UserGroupTests(RedisTestContainer fixture)
             await owner.Manager.RemoveFromGroupAsync(alice.Id, "editors");
             await owner.Manager.RemoveFromGroupAsync(alice.Id, "readers");
         }
+    }
 
-        // The holder and the move's own join both use the destination group's lock.
-        async Task WaitForSubscriptionWaiterAsync()
+    // Waits until a membership change is queued behind the test's own hold of the group's lock.
+    private static async Task WaitForGroupWaiterAsync(RespireHubLifetimeManager<BackplaneTestHub> manager, string group)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (manager.Groups.LockUsers(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, group)) < 2)
         {
-            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-
-            while (manager.Groups.LockUsers(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, "readers")) < 2)
-            {
-                await Task.Delay(10, deadline.Token);
-            }
+            await Task.Delay(10, deadline.Token);
         }
+    }
+
+    [Test]
+    [Arguments(false, false, "readers", "editors")]
+    [Arguments(false, false, "editors", "readers")]
+    [Arguments(false, true, "readers", "editors")]
+    [Arguments(false, true, "editors", "readers")]
+    [Arguments(true, false, "readers", "editors")]
+    [Arguments(true, false, "editors", "readers")]
+    [Arguments(true, true, "readers", "editors")]
+    [Arguments(true, true, "editors", "readers")]
+    public async Task LeavingGroupsTogetherIsSafeFromMoveInEitherDirection(bool remoteLeave, bool leaveFirst,
+        string source, string destination)
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await owner.Manager.AddToGroupAsync(alice.Id, source);
+        var moves = caller.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
+        var leaves = (remoteLeave ? caller : owner).Application.Services
+            .GetRequiredService<IRespireHubConnectionGroups<BackplaneTestHub>>();
+        var subscribers = caller.Application.Services.GetRequiredService<IRespireHubSubscribers<BackplaneTestHub>>();
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)owner.Manager;
+
+        // Both operations change the destination group, so holding it stops the first one part way through.
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holding = manager.Groups.RunLockedAsync(
+            RedisChannels.Group(typeof(BackplaneTestHub).FullName!, destination), _ =>
+            {
+                entered.TrySetResult();
+                return held.Task;
+            });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Task first;
+        Task second;
+
+        try
+        {
+            first = leaveFirst ? LeaveAsync() : MoveAsync();
+            await WaitForGroupWaiterAsync(manager, destination);
+            second = leaveFirst ? MoveAsync() : LeaveAsync();
+
+            await Task.WhenAny(first, second, Task.Delay(TimeSpan.FromMilliseconds(250)));
+            await Assert.That(first.IsCompleted).IsFalse();
+            await Assert.That(second.IsCompleted).IsFalse();
+        }
+        finally { held.TrySetResult(true); }
+
+        await holding;
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        await second.WaitAsync(TimeSpan.FromSeconds(10));
+        await Assert.That(manager.Groups.Ids).IsEmpty();
+        await Assert.That(await subscribers.GetGroupsWithSubscribersAsync(["editors", "readers"])).IsEmpty();
+
+        // The group whose leave would come first in two separate calls is the one that the move joins.
+        Task LeaveAsync() => leaves.RemoveFromGroupsAsync(alice.Id, [destination, source]);
+
+        Task MoveAsync() => moves.MoveUserBetweenGroupsAsync("alice", source, destination);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task FailedUnsubscribeStillLeavesEveryGroup(bool remoteLeave)
+    {
+        var prefix = Guid.NewGuid().ToString("N") + ":";
+        var reject = new RejectCommands("UNSUBSCRIBE");
+        await using var caller = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            TimeSpan.FromSeconds(1));
+        await using var owner = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false,
+            commandHook: reject);
+        await using var alice = await owner.ConnectAsync("alice", false);
+        await owner.Manager.AddToGroupAsync(alice.Id, "editors");
+        await owner.Manager.AddToGroupAsync(alice.Id, "readers");
+        await owner.Manager.AddToGroupAsync(alice.Id, "other");
+        var leaves = (remoteLeave ? caller : owner).Application.Services
+            .GetRequiredService<IRespireHubConnectionGroups<BackplaneTestHub>>();
+
+        reject.Armed = true;
+        var leaving = async () => await leaves.RemoveFromGroupsAsync(alice.Id, ["editors", "readers"]);
+
+        if (remoteLeave)
+        {
+            await Assert.That(leaving).ThrowsExactly<TimeoutException>();
+        }
+        else
+        {
+            await Assert.That(leaving).ThrowsExactly<InvalidOperationException>();
+        }
+
+        reject.Armed = false;
+        await AssertMembersAsync(owner, "editors");
+        await AssertMembersAsync(owner, "readers");
+        await AssertMembersAsync(owner, "other", alice.Id);
+    }
+
+    [Test]
+    public async Task LeavingGroupsValidatesItsArguments()
+    {
+        await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString,
+            Guid.NewGuid().ToString("N") + ":", false, false);
+        var leaves = host.Application.Services.GetRequiredService<IRespireHubConnectionGroups<BackplaneTestHub>>();
+
+        await Assert.That(async () => await leaves.RemoveFromGroupsAsync(null!, ["room"])).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await leaves.RemoveFromGroupsAsync("id", null!)).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await leaves.RemoveFromGroupsAsync("id", ["room", null!])).ThrowsExactly<ArgumentNullException>();
+        await Assert.That(async () => await leaves.RemoveFromGroupsAsync("id", ["room"], new CancellationToken(true)))
+            .Throws<OperationCanceledException>();
+        // Nothing to leave, so an unknown connection does not wait for an acknowledgement.
+        await leaves.RemoveFromGroupsAsync("id", []);
     }
 
     [Test]

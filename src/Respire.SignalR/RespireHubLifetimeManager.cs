@@ -324,7 +324,8 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             return AddGroupAsyncCore(connection, groupName);
         }
 
-        return SendGroupActionAndWaitForAck(connectionId, groupName, GroupAction.Add, cancellationToken);
+        return SendGroupCommandAndWaitForAck(new RedisGroupCommand(NextAckId(), _serverName, GroupAction.Add, groupName,
+            connectionId), cancellationToken);
     }
 
     /// <inheritdoc />
@@ -342,7 +343,40 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             return RemoveGroupAsyncCore(connection, groupName);
         }
 
-        return SendGroupActionAndWaitForAck(connectionId, groupName, GroupAction.Remove, cancellationToken);
+        return SendGroupCommandAndWaitForAck(new RedisGroupCommand(NextAckId(), _serverName, GroupAction.Remove, groupName,
+            connectionId), cancellationToken);
+    }
+
+    internal Task RemoveFromGroupsAsync(string connectionId, IReadOnlyList<string> groupNames,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connectionId);
+        ArgumentNullException.ThrowIfNull(groupNames);
+        // The caller can change its list while the removal waits.
+        string[] groups = [.. groupNames];
+
+        foreach (string group in groups)
+        {
+            ArgumentNullException.ThrowIfNull(group, nameof(groupNames));
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        if (groups.Length == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var connection = _connections[connectionId];
+
+        if (connection != null)
+        {
+            // short circuit if connection is on this server
+            return RemoveGroupsAsyncCore(connection, groups);
+        }
+
+        return SendGroupCommandAndWaitForAck(new RedisGroupCommand(NextAckId(), _serverName, groups, connectionId),
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -476,6 +510,21 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
             ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName));
     }
 
+    private async Task RemoveGroupsAsyncCore(HubConnectionContext connection, string[] groupNames)
+    {
+        var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
+        // One hold covers every removal, so a move between two of the groups runs wholly before or after them.
+        await feature.GroupLock.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            // Starts every removal, so one failed Redis unsubscribe does not keep the connection in another group.
+            await Task.WhenAll(groupNames.Select(groupName => RemoveGroupLockedAsync(connection, feature, groupName)))
+                .ConfigureAwait(false);
+        }
+        finally { feature.GroupLock.Release(); }
+    }
+
     private async Task MoveGroupAsyncCore(HubConnectionContext connection, string sourceGroup, string destinationGroup)
     {
         var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
@@ -496,20 +545,20 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         finally { feature.GroupLock.Release(); }
     }
 
-    private async Task SendGroupActionAndWaitForAck(string connectionId, string groupName, GroupAction action,
-        CancellationToken cancellationToken)
+    private int NextAckId() => Interlocked.Increment(ref _internalAckId);
+
+    private async Task SendGroupCommandAndWaitForAck(RedisGroupCommand command, CancellationToken cancellationToken)
     {
-        var id = Interlocked.Increment(ref _internalAckId);
-        var ack = _ackHandler.CreateAck(id);
-        // Send Add/Remove Group to other servers and wait for an ack or timeout
-        var message = RedisProtocol.WriteGroupCommand(new RedisGroupCommand(id, _serverName, action, groupName, connectionId));
+        var ack = _ackHandler.CreateAck(command.Id);
+        // Send the group change to other servers and wait for an ack or timeout
+        var message = RedisProtocol.WriteGroupCommand(command);
 
         try
         {
             await PublishAsync(_channels.GroupManagement, message, cancellationToken).ConfigureAwait(false);
             await ack.WaitAsync(_options.GroupAckTimeout, cancellationToken).ConfigureAwait(false);
         }
-        finally { _ackHandler.RemoveAck(id); }
+        finally { _ackHandler.RemoveAck(command.Id); }
     }
 
     internal Task MoveUserBetweenGroupsAsync(string userId, string sourceGroup, string destinationGroup,
@@ -544,7 +593,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var id = Interlocked.Increment(ref _internalAckId);
+        var id = NextAckId();
         // Every Respire server, including this one, applies the command and acknowledges it. The
         // receiver count is known only after publishing, so count acknowledgements that arrive first.
         var ack = _ackHandler.CreateAck(id, expected: null);
@@ -1044,15 +1093,14 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
                 using var holder = await targets.AcquireAsync(groupMessage.Target, channelMessage.Stopping).ConfigureAwait(false);
 
-                if (groupMessage.Action == GroupAction.Remove)
+                // An action this channel does not support must not be acknowledged.
+                await (groupMessage.Action switch
                 {
-                    await RemoveGroupAsyncCore(connection, groupMessage.GroupName).ConfigureAwait(false);
-                }
-
-                if (groupMessage.Action == GroupAction.Add)
-                {
-                    await AddGroupAsyncCore(connection, groupMessage.GroupName).ConfigureAwait(false);
-                }
+                    GroupAction.Add => AddGroupAsyncCore(connection, groupMessage.GroupName),
+                    GroupAction.Remove => RemoveGroupAsyncCore(connection, groupMessage.GroupName),
+                    GroupAction.RemoveMany => RemoveGroupsAsyncCore(connection, groupMessage.GroupNames!),
+                    _ => throw new InvalidDataException("Invalid group action."),
+                }).ConfigureAwait(false);
 
                 // Send an ack to the server that sent the original command.
                 await PublishAsync(_channels.Ack(groupMessage.ServerName), RedisProtocol.WriteAck(groupMessage.Id), channelMessage.Stopping).ConfigureAwait(false);

@@ -15,4 +15,9 @@ internal enum GroupAction : byte
     // Respire extension, sent only on the user group channel. Servers without it reject the command and
     // do not acknowledge it, so the caller times out instead of reporting a move they did not apply.
     Move = 3,
+
+    // Respire extension, sent only on the group management channel. It carries an array where every other
+    // action carries the group name, so servers without it fail to read the command and do not acknowledge it.
+    // Microsoft's backplane acknowledges an action number it does not know, so a new number alone is not enough.
+    RemoveMany = 4,
 }
