@@ -81,7 +81,8 @@ packages. When you add or change one, pack the packages and run
 `scripts/Verify-DocSnippets.ps1 -PackagesPath <folder> -Version <version> -UseAgentGuard`.
 Snippets run as statements with `builder` in scope; declare the types and helpers a snippet
 uses after its statements, with the `doc-test-tail-declaration` directive described at the
-top of the script.
+top of the script. Put `<!-- doc-test-declaration -->` before a fence that contains only type
+declarations; without it the snippet fails to compile.
 
 ## Running affected tests
 

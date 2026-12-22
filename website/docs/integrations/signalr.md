@@ -356,6 +356,7 @@ When a connection closes a resource that has several groups, remove it from all 
 `RemoveFromGroupsAsync` call. With separate `RemoveFromGroupAsync` calls, a move that lands between
 them can put the connection back in a group it already left.
 
+<!-- doc-test-declaration -->
 ```csharp
 using Microsoft.AspNetCore.SignalR;
 using Respire.SignalR;
