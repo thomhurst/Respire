@@ -11,7 +11,7 @@ namespace Respire.Internal;
 /// pool for blocking commands, and the lazily created pub/sub hub. Key-prefixed views created
 /// by <see cref="RespireClient.WithKeyPrefix(string)"/> share one core; only the root client disposes it.
 /// </summary>
-internal sealed class ClientCore : IAsyncDisposable
+internal sealed partial class ClientCore : IAsyncDisposable
 {
     private readonly Lock _hubGate = new();
     private readonly Lock _stateGate = new();

@@ -457,7 +457,7 @@ internal sealed partial class ServerCommands(RespireClient client) : IRespireSer
     private async ValueTask<long> DatabaseSizeClusterUnhookedAsync(CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation = default)
     {
 
-        var connections = await client.Core.Cluster!.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation).ConfigureAwait(false);
+        var connections = await client.GetMasterConnectionsAsync(client.Core.Cluster!, cancellationToken, discovery: null, observation).ConfigureAwait(false);
         long total = 0;
 
         foreach (var connection in connections)
@@ -493,7 +493,7 @@ internal sealed partial class ServerCommands(RespireClient client) : IRespireSer
 
         try
         {
-            var connections = await client.Core.Cluster!.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation)
+            var connections = await client.GetMasterConnectionsAsync(client.Core.Cluster!, cancellationToken, discovery: null, observation)
                 .ConfigureAwait(false);
 
             foreach (var connection in connections)

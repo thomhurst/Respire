@@ -147,6 +147,7 @@ public sealed partial class RespireClient
                     // then acquire its circuit and preserve the attempt-local transport evidence.
                     if (!_core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
                     {
+                        AdmitInitialDispatch(token);
                         await _core.EnsureConnectedAsync(token, observation).ConfigureAwait(false);
                         multiplexer = _core.Multiplexer;
                     }
@@ -314,6 +315,7 @@ public sealed partial class RespireClient
                     // sends must not create discovery state; retirement is rechecked at admission.
                     if (!_core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
                     {
+                        AdmitInitialDispatch(token);
                         await _core.EnsureConnectedAsync(token, observation).ConfigureAwait(false);
                         multiplexer = _core.Multiplexer;
                     }
@@ -759,6 +761,7 @@ public sealed partial class RespireClient
     private async ValueTask PrepareDeclaredStandaloneResendAsync(CancellationToken token,
         RespireTelemetry.ErrorObservation observation)
     {
+        AdmitInitialDispatch(token);
         await _core.EnsureConnectedAsync(token, observation).ConfigureAwait(false);
 
         if (_core.Circuits is not null)
@@ -785,6 +788,7 @@ public sealed partial class RespireClient
 
         if (!_core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
         {
+            AdmitInitialDispatch(token);
             await _core.EnsureConnectedAsync(token, observation).ConfigureAwait(false);
             multiplexer = _core.Multiplexer;
         }

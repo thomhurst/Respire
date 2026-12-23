@@ -31,7 +31,15 @@ try {
 finally { $archive.Dispose() }
 # Deliberately outside the checkout: no repository props, central versions or NuGet
 # configuration may make an incomplete template appear to work.
-$scratch = Join-Path ([IO.Path]::GetTempPath()) ('Respire-template-' + [guid]::NewGuid().ToString('N'))
+# Use the real path: macOS reports its temporary directory under /var, a symlink to
+# /private/var, and NuGet does not match one project seen under both paths.
+$tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath())
+if (-not $IsWindows) {
+    $tempRoot = & /bin/sh -c 'cd -- "$1" && pwd -P' sh $tempRoot
+    if ($LASTEXITCODE -ne 0 -or -not $tempRoot) { throw 'Could not resolve the temporary directory.' }
+}
+$tempRoot = $tempRoot.TrimEnd([IO.Path]::DirectorySeparatorChar)
+$scratch = Join-Path $tempRoot ('Respire-template-' + [guid]::NewGuid().ToString('N'))
 $evidence = Join-Path $repositoryRoot ('artifacts/template-tests/' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $scratch, $evidence | Out-Null
 # Pin only the toolchain, not build defaults, so the templates build with the SDK
@@ -331,7 +339,6 @@ finally {
         if ($LASTEXITCODE -ne 0) { Write-Warning "Could not stop owned container $container" }
     }
     # Only the unique directory created by this invocation is eligible for deletion.
-    $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd([IO.Path]::DirectorySeparatorChar)
     $resolvedScratch = [IO.Path]::GetFullPath($scratch)
     if (-not $resolvedScratch.StartsWith($tempRoot + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
         throw "Refusing cleanup outside temporary directory: $resolvedScratch"

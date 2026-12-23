@@ -609,7 +609,7 @@ internal sealed class ScriptCommands(RespireClient client) : IRespireScriptComma
         Action<TResult[]>? validate = null)
         where TCommand : struct, IRespCommand
     {
-        var masters = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation).ConfigureAwait(false);
+        var masters = await client.GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation).ConfigureAwait(false);
 
         if (masters.Length == 0)
         {

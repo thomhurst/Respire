@@ -785,7 +785,7 @@ public partial class StandaloneCircuitDispatchTests
     {
         await using var server = QueueServer();
 #pragma warning disable RESP010 // Test-owned client isolates healthy reply admission from a deliberately failing queue converter.
-        await using var client = await RespireClient.ConnectAsync(Options(server));
+        await using var client = await RespireClient.ConnectAsync(Options(server) with { CommandTimeout = TimeSpan.FromSeconds(10) });
 #pragma warning restore RESP010
         var (circuit, clock) = await Prepare(client, server);
         Open(client, server);

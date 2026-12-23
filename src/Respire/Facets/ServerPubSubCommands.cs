@@ -90,6 +90,7 @@ internal sealed partial class ServerCommands
         {
             // Respire opens SSUBSCRIBE on the slot primary. SHARDNUMSUB is node-local
             // and accepts channels in different slots, so one command covers each owner.
+            client.AdmitInitialDispatch(cancellationToken);
             await cluster.EnsureConnectedAsync(cancellationToken, discovery: null, observation: default).ConfigureAwait(false);
             var topology = cluster.RoutingSnapshot;
 

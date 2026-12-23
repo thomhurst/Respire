@@ -926,6 +926,7 @@ public abstract partial class RespireTransactionBase : IAsyncDisposable, IRespir
                     if (slot is null && cluster is { } flushCluster
                         && _ops.Exists(static operation => operation.Operation is "FLUSHDB" or "FLUSHALL"))
                     {
+                        _client.AdmitInitialDispatch(acquisition.Token);
                         slot = await flushCluster.GetPrimaryRoutingSlotAsync(acquisition.Token).ConfigureAwait(false);
                         // A queued keyless entry was selected before its primary slot was known.
                         // Retain dedicated WATCH/import leases, but reselect ordinary queued work.

@@ -3126,6 +3126,11 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             RespireConnection connection;
 
+            if (initialConnection is null)
+            {
+                AdmitInitialDispatch(cancellationToken);
+            }
+
             try
             {
                 connection = initialConnection
@@ -3702,6 +3707,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         {
             if (!_core.TryGetReadyPrimaryMultiplexer(out var multiplexer))
             {
+                AdmitInitialDispatch(cancellationToken);
                 await _core.EnsureConnectedAsync(cancellationToken, observation).ConfigureAwait(false);
                 multiplexer = _core.Multiplexer;
             }
@@ -4166,6 +4172,11 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 lastEndpoint = new(connection.Host, connection.Port);
             }
 
+            if (connection is null)
+            {
+                AdmitInitialDispatch(cancellationToken);
+            }
+
             if (connection is null && slot is { } cursorSlot && readFrom != RespireReadFrom.Primary
                 && command.ReadKind == ReadCommandKind.CursorRead)
             {
@@ -4495,7 +4506,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             try
             {
-                var connections = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation)
+                var connections = await GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation)
                     .ConfigureAwait(false);
                 var retainedReply = default(RespValue);
                 var hasRetainedReply = false;
@@ -4877,6 +4888,11 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
                 RespireConnection connection;
 
+                if (initialConnection is null)
+                {
+                    AdmitInitialDispatch(cancellationToken);
+                }
+
                 try
                 {
                     connection = initialConnection ?? await cluster.GetConnectionAsync(slot, backlogAcquisition.Token,
@@ -4974,7 +4990,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             try
             {
-                var connections = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation)
+                var connections = await GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation)
                     .ConfigureAwait(false);
                 List<Exception>? failures = null;
                 // Targets continue after a rejection, so a later accepted target must not
@@ -5224,6 +5240,11 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             }
 
             RespireConnection connection;
+
+            if (initialConnection is null)
+            {
+                AdmitInitialDispatch(cancellationToken);
+            }
 
             try
             {
@@ -6189,9 +6210,15 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
     internal ValueTask<RespireConnection> AcquireConnectionAsync(
         int? slot, CancellationToken cancellationToken, RespireReadFrom readFrom,
         RespireTelemetry.ErrorObservation observation)
-        => _core.Cluster is { } cluster
-            ? cluster.GetReadConnectionAsync(slot, readFrom, cancellationToken, observation)
-            : AcquireConnectionAsync(slot, cancellationToken, observation);
+    {
+        if (_core.Cluster is not { } cluster)
+        {
+            return AcquireConnectionAsync(slot, cancellationToken, observation);
+        }
+
+        AdmitInitialDispatch(cancellationToken);
+        return cluster.GetReadConnectionAsync(slot, readFrom, cancellationToken, observation);
+    }
 
     // Unowned acquisition: pipelines, server/node facets and tests that publish no logical
     // command error. Owners use the overload that takes their observation.
@@ -6215,6 +6242,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         int? slot, CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
     {
         ObjectDisposedException.ThrowIf(_core.Disposed, this);
+        AdmitInitialDispatch(cancellationToken);
 
         if (_core.Cluster is { } cluster)
         {
@@ -6256,6 +6284,8 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             // only the seed here would provide no ordering guarantee for that node.
             return true;
         }
+
+        AdmitInitialDispatch(CancellationToken.None);
 
         if (_core.Sentinel is not null)
         {
@@ -6305,6 +6335,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             return;
         }
 
+        AdmitInitialDispatch(cancellationToken);
         var timeout = core.Options.CommandTimeout;
         using CommandTimeoutCancellation.TimeoutScope? timeoutSource = timeout is { } duration
             ? CommandTimeoutCancellation.CreateForTimeout(cancellationToken, duration)
@@ -6972,7 +7003,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
         int? slot,
         bool requireIdentity,
         CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
-        => GetTrackedReplacementConnectionAsync(cluster, null, slot, requireIdentity, cancellationToken, discovery: null, observation);
+    {
+        AdmitInitialDispatch(cancellationToken);
+        return GetTrackedReplacementConnectionAsync(cluster, null, slot, requireIdentity, cancellationToken, discovery: null, observation);
+    }
 
     private async ValueTask<RespireConnection> GetTrackedReplacementConnectionAsync(
         ClusterRouter cluster, RespireConnection? askingSource, int? slot,

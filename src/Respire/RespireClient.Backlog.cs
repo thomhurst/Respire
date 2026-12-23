@@ -94,8 +94,15 @@ public sealed partial class RespireClient
     // waiters at the discovery gate before backlog admission.
     private ValueTask EnsurePrimaryDispatchConnectedAsync(CancellationToken cancellationToken,
         RespireTelemetry.ErrorObservation observation, bool allowBacklog = true)
-        => allowBacklog && UsesPrimaryBacklog && _core.Sentinel is not null
-            ? default : _core.EnsureConnectedAsync(cancellationToken, observation);
+    {
+        if (allowBacklog && UsesPrimaryBacklog && _core.Sentinel is not null)
+        {
+            return default;
+        }
+
+        AdmitInitialDispatch(cancellationToken);
+        return _core.EnsureConnectedAsync(cancellationToken, observation);
+    }
 
     private void RejectOpenBacklogCircuit(CancellationToken cancellationToken)
     {

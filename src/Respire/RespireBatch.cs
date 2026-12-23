@@ -432,13 +432,16 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     groups[groupIndex].Operations.Add(op);
                 }
 
+                var deadline = _client.NeedsInitialFanOutConnection
+                    ? await ConnectBeforeFanOutAsync(groups, cancellationToken).ConfigureAwait(false) : default;
                 var clusterTasks = new Task[groups.Count];
 
                 for (var i = 0; i < groups.Count; i++)
                 {
                     clusterTasks[i] = RunClusterGroupAsync(
                         groups[i].Slot, groups[i].Operations,
-                        GetGroupReadFrom(groups[i].Operations), cancellationToken);
+                        GetGroupReadFrom(groups[i].Operations), cancellationToken,
+                        deadline: deadline.IsSet && IsRetriedGroup(groups[i].Operations) ? deadline : default);
                 }
 
                 await Task.WhenAll(clusterTasks).ConfigureAwait(false);
@@ -655,7 +658,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             for (var attempt = 1; ; attempt++)
             {
-                token.ThrowIfCancellationRequested();
+                LogicalCommandRetry.ThrowIfStopped("PIPELINE", core.Options.CommandTimeout, token, deadline);
                 var outcome = CommandWriteOutcome.DefinitelyUnwritten;
 
                 try
@@ -666,6 +669,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                         {
                             if (slot is null && operations.Exists(static operation => operation.Operation is "FLUSHDB" or "FLUSHALL"))
                             {
+                                _client.AdmitInitialDispatch(token);
                                 slot = await cluster.GetPrimaryRoutingSlotAsync(token).ConfigureAwait(false);
                                 initialConnection = null;
                             }
@@ -697,6 +701,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     }
                     else if (attempt > 1)
                     {
+                        _client.AdmitInitialDispatch(token);
                         await core.EnsureConnectedAsync(token, operations[0].Observation).ConfigureAwait(false);
                         // Reject an open circuit before waiting for a replacement. Disposing
                         // this ignored admission releases half-open capacity without an outcome;
@@ -1067,6 +1072,26 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         return default;
     }
 
+    private bool IsRetriedGroup(List<Op> operations)
+        => _client.CommandRetries is not null
+            && operations.TrueForAll(static op => !op.IsCursorRead && op.RetryCategory != RespireCommandRetryCategory.Never);
+
+    /// <summary>
+    /// Makes the shared initial connection and returns the deadline that retried groups continue with.
+    /// A retried group has one command budget for connecting and every attempt, so the budget starts here.
+    /// </summary>
+    private async ValueTask<CommandDeadline> ConnectBeforeFanOutAsync(
+        List<(int? Slot, List<Op> Operations)> groups, CancellationToken cancellationToken)
+    {
+        var deadline = groups.Exists(group => IsRetriedGroup(group.Operations))
+            ? LogicalCommandRetry.CreateDeadline(_client.Core.Options.CommandTimeout) : default;
+        using var timeout = CommandTimeoutCancellation.CreateForDeadline(cancellationToken, deadline, out var token);
+        await _client.Core.PrepareInitialFanOutAsync(token).ConfigureAwait(false);
+
+        // The timer can fire just before the clock reaches the deadline. Groups must see it as expired.
+        return deadline.IsSet && token.IsCancellationRequested ? CommandDeadline.At(Environment.TickCount64) : deadline;
+    }
+
     private async Task RunClusterGroupAsync(
         int? slot,
         List<Op> operations,
@@ -1080,8 +1105,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             return;
         }
 
-        if (_client.CommandRetries is not null
-            && operations.TrueForAll(static op => !op.IsCursorRead && op.RetryCategory != RespireCommandRetryCategory.Never))
+        if (IsRetriedGroup(operations))
         {
             _ = await RunRetryableBatchAsync(cancellationToken, operations, slot, readFrom, initialConnection, deadline).ConfigureAwait(false);
             return;
@@ -1106,6 +1130,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (resolvePrimary)
             {
+                _client.AdmitInitialDispatch(acquisition.Token);
                 slot = await _client.Core.Cluster!.GetPrimaryRoutingSlotAsync(acquisition.Token).ConfigureAwait(false);
             }
             // Unkeyed selection cannot establish a primary route or a cursor pin.
@@ -1243,6 +1268,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         // Capture the issuing connection before a fresh scan can revalidate and replace the shared pin.
+        _client.AdmitInitialDispatch(cancellationToken);
         var cursors = _client.Core.ReadRouter.Cursors;
         var cluster = _client.Core.Cluster!;
         var continuationConnection = hasContinuation

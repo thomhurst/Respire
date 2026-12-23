@@ -11,6 +11,9 @@ internal sealed partial class ReadEndpointRouter
     private const int SelectedConnection = 1;
     private const int SelectedReplica = 2;
     private int _selectionHistory;
+    // Tracks read selections, which can connect a replica without the primary. The core tracks primary
+    // attempts separately, so a selection that falls back to the primary is recorded in both.
+    private readonly InitialConnectionState _initialConnection = new();
 
     private void RecordSelection(bool replica)
     {
@@ -44,6 +47,16 @@ internal sealed partial class ReadEndpointRouter
             return null;
         }
 
+        var initial = HasConnectedInitially ? null : _initialConnection;
+
+        if (initial is not null && policy == RespireBacklogPolicy.FailFast)
+        {
+            AdmitInitialRead(initial, readFrom);
+        }
+
+        initial?.Begin();
+        Exception? failure = null;
+
         try
         {
             var connection = await SelectBacklogHeadAsync(readFrom, token, observation, cursorRead, affinity,
@@ -53,8 +66,46 @@ internal sealed partial class ReadEndpointRouter
         catch (BacklogSelectionRequiredException) { return null; }
         catch (Exception error) when (CanQueue(policy, readFrom) && IsUnavailable(error, token))
         {
+            failure = error;
             ThrowIfTerminal(readFrom, error);
             return null;
+        }
+        catch (Exception error)
+        {
+            failure = error;
+            throw;
+        }
+        finally { initial?.Complete(failure); }
+    }
+
+    // A connected primary leaves only replica setup, which has its own fallback and cooldown.
+    private bool HasConnectedInitially => Volatile.Read(ref _selectionHistory) != 0 || core.HasConnectedInitially;
+
+    private void AdmitInitialRead(InitialConnectionState state, RespireReadFrom readFrom)
+    {
+        if (state.TryClaimFirstAttempt())
+        {
+            return;
+        }
+
+        state.Retry(async () =>
+        {
+            try
+            {
+                // Only the selection matters: it connects the route that later reads use.
+                _ = await SelectForDispatchAsync(RespireBacklogPolicy.Queue, readFrom, _lifetime.Token,
+                    observation: default).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // Selection already recorded each failed candidate, and the state keeps the final
+                // error as the cause of later rejections.
+            }
+        });
+
+        if (!HasConnectedInitially)
+        {
+            throw core.CreateInitialConnectionFailure(state.LastError);
         }
     }
 

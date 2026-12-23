@@ -55,6 +55,12 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
 
     internal Generation? Current => Volatile.Read(ref _current);
 
+    /// <summary>Discovery attempts made before the first primary was published.</summary>
+    internal InitialConnectionState InitialConnection
+    {
+        get;
+    } = new();
+
     internal RespireEndpoint[] DiscoveredEndpoints => _discovery.Snapshot();
     private SentinelMonitoring? _monitoring;
 
@@ -188,6 +194,9 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var acquired = false;
         Generation? unpublished = null;
+        var initial = Current is null ? InitialConnection : null;
+        initial?.Begin();
+        Exception? failure = null;
 
         try
         {
@@ -322,13 +331,20 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
         catch (OperationCanceledException error) when (CommandTimeoutCancellation.IsFromLinkedToken(
             error, cancellationToken, linked.Token))
         {
+            failure = error;
             throw new OperationCanceledException(error.Message, error, cancellationToken);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested
             && _lifetime.IsCancellationRequested)
         {
+            failure = error;
             // Disposal stopped discovery. The caller did not cancel, so do not report its cancellation.
             throw new ObjectDisposedException("Sentinel discovery stopped because the client was disposed.", error);
+        }
+        catch (Exception error)
+        {
+            failure = error;
+            throw;
         }
         finally
         {
@@ -344,7 +360,15 @@ internal sealed partial class SentinelRouter(ClientCore core) : IAsyncDisposable
                     }
                 }
             }
-            finally { if (acquired) { _discoveryGate.Release(); } }
+            finally
+            {
+                if (acquired)
+                {
+                    _discoveryGate.Release();
+                }
+
+                initial?.Complete(failure);
+            }
         }
     }
 

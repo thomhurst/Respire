@@ -1144,10 +1144,12 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
         /// <summary>Runs the health check for this candidate's deployment type. Throws when it is unhealthy.</summary>
         public async ValueTask ProbeAsync(CancellationToken cancellationToken, RespireTelemetry.ErrorObservation observation)
         {
-            if (Client.Core.Cluster is not null)
+            var client = Client.InitialConnectionView;
+
+            if (client.Core.Cluster is not null)
             {
                 // A keyless PING reaches one arbitrary node, which can answer while slots are unserved.
-                var info = await Client.ConvertUnobservedResponseAsync(
+                var info = await client.ConvertUnobservedResponseAsync(
                     "CLUSTER INFO", ClusterInfoCommand, cancellationToken, 0,
                     static (int _, in RespValue value) => ClusterInspectionParser.Info(in value), observation).ConfigureAwait(false);
 
@@ -1166,7 +1168,7 @@ public sealed class RespireFailoverGroup : IAsyncDisposable
                 await sentinel.EnsureValidatedPrimaryAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            await Client.ConvertUnobservedResponseAsync(
+            await client.ConvertUnobservedResponseAsync(
                 "PING", new RawCommand(RespCommands.Ping), cancellationToken, 0,
                 static (int _, in RespValue _) => true, observation).ConfigureAwait(false);
         }
