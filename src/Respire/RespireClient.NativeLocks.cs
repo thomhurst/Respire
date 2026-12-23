@@ -426,7 +426,9 @@ public sealed partial class RespireClient
     private static bool IsUnknownLockCommand(RespireServerException error, string command)
         => IsBareUnknownCommand(error)
             || (error.Code == "ERR"
-                && (error.Message.StartsWith($"ERR unknown command '{command}',", StringComparison.OrdinalIgnoreCase)
+                // Azure Managed Redis sends nothing after the quoted name for commands its proxy does not know.
+                && (error.Message.Equals($"ERR unknown command '{command}'", StringComparison.OrdinalIgnoreCase)
+                    || error.Message.StartsWith($"ERR unknown command '{command}',", StringComparison.OrdinalIgnoreCase)
                     || error.Message.StartsWith($"ERR unknown command `{command}`,", StringComparison.OrdinalIgnoreCase)));
 
     // Garnet rejects unsupported commands and options before execution with this exact reply.

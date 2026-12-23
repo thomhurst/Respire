@@ -179,6 +179,24 @@ public class NativeLockCommandTests
     }
 
     [Test]
+    public async Task ShortUnknownCommandRepliesFallBackToLua()
+    {
+        // Azure Managed Redis sends this form for commands its proxy does not know.
+        var unknownDelex = "-ERR unknown command 'DELEX'\r\n"u8.ToArray();
+        var unknownDelifeq = "-ERR unknown command 'DELIFEQ'\r\n"u8.ToArray();
+        await using var server = new FakeRespServer(unknownDelex, unknownDelifeq, One, One);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        await Assert.That(await client.Locks.ReleaseAsync("lock", "owner")).IsTrue();
+        await Assert.That(await client.Locks.ReleaseAsync("lock", "owner")).IsTrue();
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(new[]
+        {
+            "DELEX lock IFEQ owner", "DELIFEQ lock owner",
+            $"EVALSHA {LockCommands.ReleaseScript.Sha1} 1 lock owner",
+            $"EVALSHA {LockCommands.ReleaseScript.Sha1} 1 lock owner",
+        });
+    }
+
+    [Test]
     public async Task ValkeyDeletionSkipsUnsupportedRedisCommandAfterFirstAttempt()
     {
         await using var server = new FakeRespServer(UnknownDelex, One, ":0\r\n"u8.ToArray());
@@ -196,7 +214,7 @@ public class NativeLockCommandTests
     [Arguments(true, "NOPERM command denied")]
     [Arguments(false, "ERR syntax error")]
     [Arguments(false, "ERR unknown command 'another', with args beginning with:")]
-    [Arguments(false, "ERR unknown command 'DELEX'")]
+    [Arguments(false, "ERR unknown command 'DELEX' after forwarding")]
     [Arguments(false, "ERR unknown command, with args beginning with:")]
     [Arguments(true, "ERR unknown command, with args beginning with:")]
     [Arguments(true, "WRONGTYPE key has wrong type")]
