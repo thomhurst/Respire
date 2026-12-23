@@ -32,10 +32,16 @@ internal sealed class RespirePubSub : IAsyncDisposable
         _logger = logger;
         _hub = hub;
         _stopping = _lifetime.Token;
-        ReceiverCountIsGlobal = options.UseShardedPubSub || client.GetClusterRetirementSnapshot() is null;
+        IsCluster = client.GetClusterRetirementSnapshot() is not null;
+        ReceiverCountIsGlobal = options.UseShardedPubSub || !IsCluster;
     }
 
     internal CancellationToken Stopping => _stopping;
+
+    internal bool IsCluster
+    {
+        get;
+    }
 
     // Ordinary Cluster PUBLISH reports only subscribers on the receiving node.
     internal bool ReceiverCountIsGlobal
@@ -53,6 +59,17 @@ internal sealed class RespirePubSub : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         return _client.PublishAsync(Channel(channel), payload, token);
+    }
+
+    /// <summary>Whether any of the channels has a subscriber on any server.</summary>
+    internal async ValueTask<bool> HasSubscriberAsync(IEnumerable<string> channelNames, CancellationToken cancellationToken)
+    {
+        RespireChannel[] channels =
+            [.. channelNames.Select(name => _client.ResolveChannel(_options.ChannelPrefix + name))];
+        var server = (ServerCommands)_client.Server;
+        var subscribed = await server.GetSubscribedChannelsAsync(channels, _options.UseShardedPubSub, cancellationToken)
+            .ConfigureAwait(false);
+        return subscribed.Count != 0;
     }
 
     // Managers whose clients share one core (the same client, or views such as WithKeyPrefix) share

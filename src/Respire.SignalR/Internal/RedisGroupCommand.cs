@@ -31,7 +31,8 @@ internal readonly struct RedisGroupCommand
 
     /// <summary>
     /// Gets the group on which the action is performed, or the source group of a move. Empty for
-    /// <see cref="GroupAction.RemoveMany"/>, which uses <see cref="GroupNames"/>.
+    /// <see cref="GroupAction.RemoveMany"/> and <see cref="GroupAction.ListUsers"/>, which use <see cref="GroupNames"/>,
+    /// and for <see cref="GroupAction.ListGroups"/>.
     /// </summary>
     public string GroupName
     {
@@ -40,6 +41,7 @@ internal readonly struct RedisGroupCommand
 
     /// <summary>
     /// Gets the connection ID on the group management channel, or the user ID on the user group channel.
+    /// Empty for <see cref="GroupAction.ListUsers"/>.
     /// </summary>
     public string Target
     {
@@ -55,8 +57,8 @@ internal readonly struct RedisGroupCommand
     }
 
     /// <summary>
-    /// Gets the groups that <see cref="GroupAction.RemoveMany"/> removes the connection from, or null for every
-    /// other action.
+    /// Gets the groups that <see cref="GroupAction.RemoveMany"/> removes the connection from or
+    /// <see cref="GroupAction.ListUsers"/> looks in, or null for every other action.
     /// </summary>
     public string[]? GroupNames
     {
@@ -82,4 +84,22 @@ internal readonly struct RedisGroupCommand
     {
         GroupNames = groupNames;
     }
+
+    private RedisGroupCommand(int id, string serverName, string[] groupNames)
+        : this(id, serverName, GroupAction.ListUsers, string.Empty, string.Empty)
+    {
+        GroupNames = groupNames;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="GroupAction.ListUsers"/> command.
+    /// </summary>
+    public static RedisGroupCommand ListUsers(int id, string serverName, string[] groupNames)
+        => new(id, serverName, groupNames);
+
+    /// <summary>
+    /// Creates a <see cref="GroupAction.ListGroups"/> command.
+    /// </summary>
+    public static RedisGroupCommand ListGroups(int id, string serverName, string userId)
+        => new(id, serverName, GroupAction.ListGroups, string.Empty, userId);
 }

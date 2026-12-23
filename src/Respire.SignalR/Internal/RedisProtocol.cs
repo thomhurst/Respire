@@ -73,14 +73,9 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         writer.WriteString(command.ServerName);
         writer.WriteInt32((byte)command.Action);
 
-        if (command.Action == GroupAction.RemoveMany)
+        if (command.GroupNames is { } groupNames)
         {
-            writer.WriteArrayHeader(command.GroupNames!.Length);
-
-            foreach (var name in command.GroupNames)
-            {
-                writer.WriteString(name);
-            }
+            WriteNames(writer, groupNames);
         }
         else
         {
@@ -97,12 +92,41 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         return writer.ToArray();
     }
 
-    internal static byte[] WriteAck(int id)
+    // Only answers to a query carry names, so every other acknowledgement keeps Microsoft's bytes.
+    internal static byte[] WriteAck(int id, IReadOnlyCollection<string>? names = null)
     {
         using var writer = new EnvelopeWriter();
-        writer.WriteArrayHeader(1);
+        writer.WriteArrayHeader(names is null ? 1 : 2);
         writer.WriteInt32(id);
+
+        if (names is not null)
+        {
+            WriteNames(writer, names);
+        }
+
         return writer.ToArray();
+    }
+
+    private static void WriteNames(EnvelopeWriter writer, IReadOnlyCollection<string> names)
+    {
+        writer.WriteArrayHeader(names.Count);
+
+        foreach (var name in names)
+        {
+            writer.WriteString(name);
+        }
+    }
+
+    private static string[] ReadNames(ref EnvelopeReader reader)
+    {
+        var names = new string[reader.ReadArrayHeader()];
+
+        for (var i = 0; i < names.Length; i++)
+        {
+            names[i] = reader.ReadString();
+        }
+
+        return names;
     }
 
     internal static byte[] WriteHeartbeat(string invocationId)
@@ -181,19 +205,17 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         var server = reader.ReadString();
         var action = reader.ReadInt32();
 
-        if (action == (int)GroupAction.RemoveMany)
+        if (action is (int)GroupAction.RemoveMany or (int)GroupAction.ListUsers)
         {
-            var groups = new string[reader.ReadArrayHeader()];
-
-            for (var i = 0; i < groups.Length; i++)
-            {
-                groups[i] = reader.ReadString();
-            }
-
-            return new(id, server, groups, reader.ReadString());
+            var groups = ReadNames(ref reader);
+            var connectionId = reader.ReadString();
+            return action == (int)GroupAction.ListUsers
+                ? RedisGroupCommand.ListUsers(id, server, groups)
+                : new(id, server, groups, connectionId);
         }
 
-        if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove or (int)GroupAction.Move))
+        if (action is not ((int)GroupAction.Add or (int)GroupAction.Remove or (int)GroupAction.Move
+            or (int)GroupAction.ListGroups))
         {
             throw new InvalidDataException("Invalid group action.");
         }
@@ -214,11 +236,16 @@ internal sealed class RedisProtocol(DefaultHubMessageSerializer serializer)
         return new(id, server, GroupAction.Move, group, target, reader.ReadString());
     }
 
-    internal static int ReadAck(ReadOnlyMemory<byte> data)
+    internal static int ReadAck(ReadOnlyMemory<byte> data) => ReadAck(data, out _);
+
+    /// <summary>Reads an acknowledgement and the names it carries, or null when it does not answer a query.</summary>
+    internal static int ReadAck(ReadOnlyMemory<byte> data, out string[]? names)
     {
         var reader = new EnvelopeReader(data);
-        ReadEnvelope(ref reader, 1);
-        return reader.ReadInt32();
+        var count = ReadEnvelope(ref reader, 1);
+        var id = reader.ReadInt32();
+        names = count > 1 ? ReadNames(ref reader) : null;
+        return id;
     }
 
     internal static RedisCompletion ReadCompletion(ReadOnlyMemory<byte> data)

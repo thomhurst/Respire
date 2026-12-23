@@ -350,6 +350,76 @@ Every server must run a Respire backplane that supports these operations:
   non-empty exclusion list, and log an error, rather than deliver it to excluded users. Their
   other group members miss that message.
 
+### Find whom a permission change affects
+
+Some permission changes do not name the users who lost access, or the resources they lost. Use
+`IRespireHubUserGroups<THub>` to find out who is connected, then check only those against your
+permissions:
+
+```csharp
+using Microsoft.AspNetCore.SignalR;
+using Respire.SignalR;
+
+// The document changed from "everyone in the organization" to "invited people only".
+async Task DocumentRestrictedAsync<THub>(IRespireHubUserGroups<THub> userGroups, string document,
+    Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findUsersWithoutAccess,
+    CancellationToken cancellationToken)
+    where THub : Hub
+{
+    // Save the new permissions first, so that a connection joining now is checked against them.
+    IReadOnlyList<string> users = await userGroups.GetUsersInGroupsAsync(
+        [$"{document}:editors", $"{document}:readers"], cancellationToken);
+
+    foreach (string userId in await findUsersWithoutAccess(users))
+    {
+        await userGroups.RemoveUserFromGroupAsync(userId, $"{document}:editors", cancellationToken);
+        await userGroups.RemoveUserFromGroupAsync(userId, $"{document}:readers", cancellationToken);
+    }
+}
+
+// The user lost access to many documents, of which they have one or two open.
+async Task UserRestrictedAsync<THub>(IRespireHubUserGroups<THub> userGroups, string userId,
+    Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findGroupsWithoutAccess,
+    CancellationToken cancellationToken)
+    where THub : Hub
+{
+    IReadOnlyList<string> groups = await userGroups.GetGroupsOfUserAsync(userId, cancellationToken);
+
+    foreach (string group in await findGroupsWithoutAccess(groups))
+    {
+        await userGroups.RemoveUserFromGroupAsync(userId, group, cancellationToken);
+    }
+}
+```
+
+| Method | Result |
+| --- | --- |
+| `GetUsersInGroupsAsync` | Each user with a connection in any of the groups, on any server |
+| `GetGroupsOfUserAsync` | Each group that any of the user's connections is in, on any server |
+
+Each name appears once, in no particular order. Connections without a user identifier are left out.
+
+- A membership that ends while the call runs can still be listed.
+- If you implement or wrap `IRespireHubUserGroups<THub>` in your own class, add both methods when you upgrade. A
+  wrapper forwards them to the wrapped service.
+- The first example removes the user from two groups with separate calls. A move from `readers` to `editors`
+  between them would leave the user in `editors`. If your app moves users between these groups, check the
+  saved permissions before each move, and do not let a move start on an earlier check once you revoke access.
+- A connection that joins a group after its server answers is not listed. Save the permission change
+  before you call these methods, and check access in your hub's join path.
+- If a server does not answer within `GroupAckTimeout`, the call throws `TimeoutException` instead of
+  returning a partial list. You can repeat it.
+- The requirements of the membership changes above also apply: `UseShardedPubSub` on Cluster, the
+  writable primary outside Cluster, and one `RespireClient` for each hub lifetime manager.
+- Respire servers that do not support these methods make the call time out, so upgrade every server
+  first. Servers that run Microsoft's backplane are not asked, so their connections are not listed.
+- A server that is reconnecting to Redis when you call is not asked either, so its connections can be missing.
+
+Each call sends one request to every server, however many groups you pass, and each server answers
+with one message that grows with the number of names it found. Outside Cluster, the call first asks
+Redis whether any of the groups, or the user, has a subscriber, and sends no request to other servers
+when none has. On Cluster it always asks every server, because a subscriber count can be wrong while a slot migrates.
+
 ### Leave several groups together
 
 When a connection closes a resource that has several groups, remove it from all of them with one

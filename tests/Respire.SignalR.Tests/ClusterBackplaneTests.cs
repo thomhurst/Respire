@@ -43,6 +43,10 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
     public async Task ShardedClusterMovesOnlySubscribedConnections()
         => await UserGroupTests.AssertUserMoveAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded: true, cluster: true);
 
+    [Test]
+    public async Task ShardedClusterListsGroupMembersAcrossNodes()
+        => await GroupMemberTests.AssertMembersAsync(fixture.ConnectionString, fixture.PeerConnectionString, sharded: true, cluster: true);
+
     // Regular Cluster PUBLISH counts only node-local receivers, so there is no exact count to wait for.
     [Test]
     public async Task RegularClusterRejectsUserMembershipChanges()
@@ -56,6 +60,8 @@ public class ClusterBackplaneTests(SignalRClusterFixture fixture)
         // The built-in service also exposes moves to callers that hold only the original interface.
         var moves = (IRespireHubUserGroupMoves<BackplaneTestHub>)groups;
         await Assert.That(async () => await moves.MoveUserBetweenGroupsAsync("alice", "{room}", "{other}")).ThrowsExactly<NotSupportedException>();
+        await Assert.That(async () => await groups.GetUsersInGroupsAsync(["{room}"])).ThrowsExactly<NotSupportedException>();
+        await Assert.That(async () => await groups.GetGroupsOfUserAsync("alice")).ThrowsExactly<NotSupportedException>();
         await host.Manager.AddToGroupAsync(alice.Id, "{room}");
         await groups.SendGroupExceptUsersAsync("{room}", "message", ["skipped"], ["alice"]);
         await host.Manager.SendGroupAsync("{room}", "message", ["delivered"]);

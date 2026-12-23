@@ -240,6 +240,29 @@ public class ProtocolTests
         await Assert.That(decoded.Target).IsEqualTo("c");
     }
 
+    [Test]
+    public async Task MemberQueriesCarryTheirNames()
+    {
+        var users = RedisProtocol.WriteGroupCommand(RedisGroupCommand.ListUsers(1, "s", ["g", "h"]));
+        await Assert.That(Convert.ToHexString(users)).IsEqualTo("9501A1730592A167A168A0");
+        var decodedUsers = RedisProtocol.ReadGroupCommand(users);
+        await Assert.That(decodedUsers.Action).IsEqualTo(GroupAction.ListUsers);
+        await Assert.That(decodedUsers.GroupNames!.SequenceEqual(["g", "h"])).IsTrue();
+
+        var groups = RedisProtocol.WriteGroupCommand(RedisGroupCommand.ListGroups(1, "s", "u"));
+        await Assert.That(Convert.ToHexString(groups)).IsEqualTo("9501A17306A0A175");
+        var decodedGroups = RedisProtocol.ReadGroupCommand(groups);
+        await Assert.That(decodedGroups.Action).IsEqualTo(GroupAction.ListGroups);
+        await Assert.That(decodedGroups.Target).IsEqualTo("u");
+
+        var answer = RedisProtocol.WriteAck(1, ["u"]);
+        await Assert.That(Convert.ToHexString(answer)).IsEqualTo("920191A175");
+        await Assert.That(RedisProtocol.ReadAck(answer, out var names)).IsEqualTo(1);
+        await Assert.That(names!.Single()).IsEqualTo("u");
+        RedisProtocol.ReadAck(RedisProtocol.WriteAck(1), out var none);
+        await Assert.That(none).IsNull();
+    }
+
     // Microsoft's backplane acknowledges any group command it can read, even one it does not apply.
     [Test]
     public async Task MicrosoftReaderRejectsGroupLeaveInsteadOfAcknowledgingIt()
@@ -297,7 +320,8 @@ public class ProtocolTests
     [Test]
     [Arguments("9501a17300a167a163")]
     [Arguments("9501a173cd0101a167a163")] // 257 must not wrap to Add
-    [Arguments("9601a17305a167a163a164")]
+    [Arguments("9601a17307a167a163a164")]
+    [Arguments("9501a17305a167a0")] // Listing users without an array of names
     [Arguments("9501a17304a167a163")] // Leaving several groups without an array of names
     [Arguments("9501a17303a167a163")] // Move without a destination group
     public async Task UnknownGroupActionIsRejected(string hex)
@@ -317,6 +341,11 @@ public class ProtocolTests
             data => RedisProtocol.ReadGroupCommand(data));
         await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(new(70_000, "server", ["group", "other"], "connection")),
             data => RedisProtocol.ReadGroupCommand(data));
+        await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(RedisGroupCommand.ListUsers(70_000, "server", ["group"])),
+            data => RedisProtocol.ReadGroupCommand(data));
+        await AssertTruncationsRejected(RedisProtocol.WriteGroupCommand(RedisGroupCommand.ListGroups(70_000, "server", "user")),
+            data => RedisProtocol.ReadGroupCommand(data));
+        await AssertTruncationsRejected(RedisProtocol.WriteAck(70_000, ["user", "other"]), data => RedisProtocol.ReadAck(data));
         await AssertTruncationsRejected(RedisProtocol.WriteCompletionMessage(new byte[300], "json"),
             data => RedisProtocol.ReadCompletion(data));
         await AssertTruncationsRejected(RedisProtocol.WriteHeartbeat("invocation"), data => RedisProtocol.ReadHeartbeat(data));
