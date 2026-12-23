@@ -9,6 +9,12 @@ namespace Respire.IntegrationTests;
 [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.PerTestSession)]
 public class JsonCommandIntegrationTests(ModernRedisTestContainer fixture)
 {
+    [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
+    public required ModernRedisTestContainer CacheServer
+    {
+        get; init;
+    }
+
     [Test]
     [Arguments(2)]
     [Arguments(3)]
@@ -153,7 +159,7 @@ public class JsonCommandIntegrationTests(ModernRedisTestContainer fixture)
         // NoLoop stops Redis from reporting this connection's own writes, so only Respire's
         // local invalidation can remove the cached document.
         await using var client = await RespireClient.ConnectAsync(
-            RespireOptions.Parse(fixture.ConnectionString) with
+            RespireOptions.Parse(CacheServer.ConnectionString) with
             {
                 Protocol = RespireProtocol.Resp3,
                 ClientSideCache = new() { NoLoop = true },
