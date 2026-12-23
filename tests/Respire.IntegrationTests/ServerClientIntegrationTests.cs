@@ -20,6 +20,12 @@ public class ServerClientIntegrationTests
         get; init;
     }
 
+    [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
+    public required ModernRedisTestContainer CacheServer
+    {
+        get; init;
+    }
+
     [Test]
     [Arguments(2, false)]
     [Arguments(3, false)]
@@ -144,7 +150,7 @@ public class ServerClientIntegrationTests
     [Arguments("TRACKINGINFO")]
     public async Task PinnedInspectionPreservesPopulatedClientSideCache(string inspection)
     {
-        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(Redis8.ConnectionString) with
+        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(CacheServer.ConnectionString) with
         {
             Connections = 1,
             ClientSideCache = new(),

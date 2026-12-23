@@ -262,6 +262,64 @@ public class BitmapCommandTests
         await Assert.That(default(RespireBitFieldOffset)).IsEqualTo(RespireBitFieldOffset.Bits(0));
     }
 
+    [Test]
+    public async Task Operate_SendsTheKeywordOfEveryOperation()
+    {
+        var keywords = new Dictionary<RespireBitOperation, string>
+        {
+            [RespireBitOperation.And] = "AND",
+            [RespireBitOperation.Or] = "OR",
+            [RespireBitOperation.Xor] = "XOR",
+            [RespireBitOperation.Not] = "NOT",
+            [RespireBitOperation.Diff] = "DIFF",
+            [RespireBitOperation.Diff1] = "DIFF1",
+            [RespireBitOperation.AndOr] = "ANDOR",
+            [RespireBitOperation.One] = "ONE",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireBitOperation>());
+
+        await using var server = new FakeRespServer(":1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var expected = new List<string>();
+
+        foreach (var (operation, keyword) in keywords)
+        {
+            // BITOP NOT takes exactly one source.
+            RespireKey[] sources = operation == RespireBitOperation.Not ? ["one"] : ["one", "two"];
+            await client.Bitmaps.OperateAsync(operation, "dest", sources);
+            expected.Add($"BITOP {keyword} dest {string.Join(' ', sources)}");
+        }
+
+        await AssertCommands(server.ReceivedCommands, [.. expected]);
+    }
+
+    [Test]
+    public async Task SetOverflow_SendsTheKeywordOfEveryOverflowBehavior()
+    {
+        var keywords = new Dictionary<RespireBitFieldOverflow, string>
+        {
+            [RespireBitFieldOverflow.Wrap] = "WRAP",
+            [RespireBitFieldOverflow.Saturate] = "SAT",
+            [RespireBitFieldOverflow.Fail] = "FAIL",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireBitFieldOverflow>());
+
+        await using var server = new FakeRespServer("*1\r\n:1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var expected = new List<string>();
+
+        foreach (var (overflow, keyword) in keywords)
+        {
+            await client.Bitmaps.FieldAsync(
+                "bits",
+                RespireBitFieldOperation.SetOverflow(overflow),
+                RespireBitFieldOperation.Increment(RespireBitFieldEncoding.Unsigned(8), RespireBitFieldOffset.Bits(0), 1));
+            expected.Add($"BITFIELD bits OVERFLOW {keyword} INCRBY u8 0 1");
+        }
+
+        await AssertCommands(server.ReceivedCommands, [.. expected]);
+    }
+
     private static async Task AssertCommands(IReadOnlyList<string> actual, params string[] expected)
     {
         await Assert.That(actual.Count).IsEqualTo(expected.Length);

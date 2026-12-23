@@ -6,6 +6,12 @@ namespace Respire.IntegrationTests;
 [ClassDataSource<RedisTestContainer>(Shared = SharedType.PerTestSession)]
 public class TypedCommandIntegrationTests(RedisTestContainer fixture)
 {
+    [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.PerTestSession)]
+    public required ModernRedisTestContainer Redis8
+    {
+        get; init;
+    }
+
     [Test]
     [Arguments(2)]
     [Arguments(3)]
@@ -222,6 +228,63 @@ public class TypedCommandIntegrationTests(RedisTestContainer fixture)
             RespireBitFieldOperation.SetOverflow(RespireBitFieldOverflow.Fail),
             RespireBitFieldOperation.Increment(RespireBitFieldEncoding.Unsigned(8), RespireBitFieldOffset.Fields(1), 1)))
             .Should().Equal(0, -1, null);
+    }
+
+    // DIFF, DIFF1, ANDOR and ONE need Redis 8.2, which the shared Redis 7 fixture does not provide.
+    [Test]
+    public async Task BitmapOperations_StoreTheBitsOfTheRequestedOperation()
+    {
+        await using var client = await RespireClient.ConnectAsync(Redis8.ConnectionString);
+        var prefix = $"bitop:{Guid.NewGuid():N}:";
+        RespireKey destination = prefix + "destination";
+        RespireKey[] sources = [prefix + "a", prefix + "b", prefix + "c"];
+
+        // The eight bit positions hold every combination of the three sources, so each operation gives a different byte.
+        await client.SetAsync(sources[0], new byte[] { 0b0000_1111 });
+        await client.SetAsync(sources[1], new byte[] { 0b0011_0011 });
+        await client.SetAsync(sources[2], new byte[] { 0b0101_0101 });
+
+        var expected = new Dictionary<RespireBitOperation, byte>
+        {
+            [RespireBitOperation.And] = 0b0000_0001,
+            [RespireBitOperation.Or] = 0b0111_1111,
+            [RespireBitOperation.Xor] = 0b0110_1001,
+            [RespireBitOperation.Diff] = 0b0000_1000,
+            [RespireBitOperation.Diff1] = 0b0111_0000,
+            [RespireBitOperation.AndOr] = 0b0000_0111,
+            [RespireBitOperation.One] = 0b0110_1000,
+        };
+
+        foreach (var (operation, bits) in expected)
+        {
+            (await client.Bitmaps.OperateAsync(operation, destination, sources)).Should().Be(1);
+            (await client.Strings.GetBytesAsync(destination)).Should().Equal([bits], operation.ToString());
+        }
+    }
+
+    [Test]
+    [Arguments(RespireBitFieldOverflow.Wrap, 4L, -126L)]
+    [Arguments(RespireBitFieldOverflow.Saturate, 255L, 127L)]
+    public async Task BitFieldOverflow_StoresTheWrappedOrSaturatedValue(RespireBitFieldOverflow overflow, long unsigned, long signed)
+    {
+        await using var client = await RespireClient.ConnectAsync(fixture.ConnectionString);
+        var key = $"overflow:{Guid.NewGuid():N}";
+        var unsignedField = (Encoding: RespireBitFieldEncoding.Unsigned(8), Offset: RespireBitFieldOffset.Fields(0));
+        var signedField = (Encoding: RespireBitFieldEncoding.Signed(8), Offset: RespireBitFieldOffset.Fields(1));
+
+        await client.Bitmaps.FieldAsync(
+            key,
+            RespireBitFieldOperation.Set(unsignedField.Encoding, unsignedField.Offset, 250),
+            RespireBitFieldOperation.Set(signedField.Encoding, signedField.Offset, 120),
+            RespireBitFieldOperation.SetOverflow(overflow),
+            RespireBitFieldOperation.Increment(unsignedField.Encoding, unsignedField.Offset, 10),
+            RespireBitFieldOperation.Increment(signedField.Encoding, signedField.Offset, 10));
+
+        (await client.Bitmaps.FieldReadOnlyAsync(
+            key,
+            RespireBitFieldOperation.Get(unsignedField.Encoding, unsignedField.Offset),
+            RespireBitFieldOperation.Get(signedField.Encoding, signedField.Offset)))
+            .Should().Equal(unsigned, signed);
     }
 
     [Test]

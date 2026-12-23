@@ -155,6 +155,76 @@ public class TimeSeriesClientTests
     }
 
     [Test]
+    public async Task Aggregations_SendTheKeywordOfEveryValueInRulesAndRanges()
+    {
+        var keywords = new Dictionary<RespireTimeSeriesAggregation, string>
+        {
+            [RespireTimeSeriesAggregation.Avg] = "AVG",
+            [RespireTimeSeriesAggregation.Sum] = "SUM",
+            [RespireTimeSeriesAggregation.Min] = "MIN",
+            [RespireTimeSeriesAggregation.Max] = "MAX",
+            [RespireTimeSeriesAggregation.Range] = "RANGE",
+            [RespireTimeSeriesAggregation.Count] = "COUNT",
+            [RespireTimeSeriesAggregation.First] = "FIRST",
+            [RespireTimeSeriesAggregation.Last] = "LAST",
+            [RespireTimeSeriesAggregation.StdP] = "STD.P",
+            [RespireTimeSeriesAggregation.StdS] = "STD.S",
+            [RespireTimeSeriesAggregation.VarP] = "VAR.P",
+            [RespireTimeSeriesAggregation.VarS] = "VAR.S",
+            [RespireTimeSeriesAggregation.Twa] = "TWA",
+            [RespireTimeSeriesAggregation.CountNaN] = "COUNTNAN",
+            [RespireTimeSeriesAggregation.CountAll] = "COUNTALL",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireTimeSeriesAggregation>());
+
+        await using var server = new FakeRespServer([.. keywords.SelectMany(static _ => new[] { Ok, Frame("*0\r\n") })]);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var timeSeries = new RespireTimeSeriesClient(client);
+
+        foreach (var aggregation in keywords.Keys)
+        {
+            await timeSeries.CreateRuleAsync("source", "destination", aggregation, 1000);
+            await timeSeries.RangeAsync("source", new(0, 1), new RespireTimeSeriesRangeOptions { Aggregation = (aggregation, 1000) });
+        }
+
+        await Assert.That(Sent(server)).IsEqualTo(string.Join(" | ", keywords.Values.Select(static keyword =>
+            $"TS.CREATERULE source destination AGGREGATION {keyword} 1000 | TS.RANGE source 0 1 AGGREGATION {keyword} 1000")));
+    }
+
+    [Test]
+    public async Task DuplicatePolicies_SendAndParseTheKeywordOfEveryValue()
+    {
+        var keywords = new Dictionary<RespireTimeSeriesDuplicatePolicy, string>
+        {
+            [RespireTimeSeriesDuplicatePolicy.Block] = "BLOCK",
+            [RespireTimeSeriesDuplicatePolicy.First] = "FIRST",
+            [RespireTimeSeriesDuplicatePolicy.Last] = "LAST",
+            [RespireTimeSeriesDuplicatePolicy.Min] = "MIN",
+            [RespireTimeSeriesDuplicatePolicy.Max] = "MAX",
+            [RespireTimeSeriesDuplicatePolicy.Sum] = "SUM",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireTimeSeriesDuplicatePolicy>());
+
+        // TS.INFO reports the policy in lowercase.
+        await using var server = new FakeRespServer([.. keywords.Values.SelectMany(static keyword => new[]
+        {
+            Ok, Frame(":1\r\n"), Frame($"*2\r\n+duplicatePolicy\r\n+{keyword.ToLowerInvariant()}\r\n"),
+        })]);
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var timeSeries = new RespireTimeSeriesClient(client);
+
+        foreach (var policy in keywords.Keys)
+        {
+            await timeSeries.CreateAsync("series", new RespireTimeSeriesOptions { DuplicatePolicy = policy });
+            await timeSeries.AddAsync("series", 1, 2.5, new RespireTimeSeriesAddOptions { OnDuplicate = policy });
+            await Assert.That((await timeSeries.GetInfoAsync("series")).DuplicatePolicy).IsEqualTo(policy);
+        }
+
+        await Assert.That(Sent(server)).IsEqualTo(string.Join(" | ", keywords.Values.Select(static keyword =>
+            $"TS.CREATE series DUPLICATE_POLICY {keyword} | TS.ADD series 1 2.5 ON_DUPLICATE {keyword} | TS.INFO series")));
+    }
+
+    [Test]
     public async Task Get_ReturnsNullForEmptySeriesAndParsesSample()
     {
         await using var server = new FakeRespServer(Frame("*0\r\n"), Frame("*2\r\n:5\r\n$3\r\n2.5\r\n"));

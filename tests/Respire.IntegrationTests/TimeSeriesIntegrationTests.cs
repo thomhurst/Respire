@@ -141,6 +141,41 @@ public class TimeSeriesIntegrationTests(ModernRedisTestContainer fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task StatisticalAndCountAggregationsReturnTheirOwnValues(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        var timeSeries = new RespireTimeSeriesClient(client);
+        RespireKey key = $"ts:{Guid.NewGuid():N}";
+
+        // Mean 5 and squared deviations that sum to 32. Only CountNaN and CountAll include the NaN samples.
+        double[] values = [2, 4, 4, 4, 5, 5, 7, 9, double.NaN, double.NaN];
+
+        for (var i = 0; i < values.Length; i++)
+        {
+            await timeSeries.AddAsync(key, i, values[i]);
+        }
+
+        var expected = new Dictionary<RespireTimeSeriesAggregation, double>
+        {
+            [RespireTimeSeriesAggregation.StdP] = 2,
+            [RespireTimeSeriesAggregation.StdS] = Math.Sqrt(32.0 / 7),
+            [RespireTimeSeriesAggregation.VarP] = 4,
+            [RespireTimeSeriesAggregation.VarS] = 32.0 / 7,
+            [RespireTimeSeriesAggregation.Count] = 8,
+            [RespireTimeSeriesAggregation.CountNaN] = 2,
+            [RespireTimeSeriesAggregation.CountAll] = 10,
+        };
+
+        foreach (var (aggregation, value) in expected)
+        {
+            var range = await timeSeries.RangeAsync(key, new(0, 9), new RespireTimeSeriesRangeOptions { Aggregation = (aggregation, 1000) });
+            await Assert.That(range.Samples.Single().Value).IsEqualTo(value).Within(1e-9).Because(aggregation.ToString());
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task LabelQueriesParseEveryProtocolShape(int protocol)
     {
         await using var client = await ConnectAsync(protocol);
