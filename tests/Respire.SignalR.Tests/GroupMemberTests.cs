@@ -197,6 +197,15 @@ public class GroupMemberTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task ImplementationsWithoutListsStillCompileAndRejectThem()
+    {
+        IRespireHubUserGroups<BackplaneTestHub> groups = new UserGroupsWithoutLists();
+
+        await Assert.That(async () => await groups.GetUsersInGroupsAsync(["room"])).ThrowsExactly<NotSupportedException>();
+        await Assert.That(async () => await groups.GetGroupsOfUserAsync("alice")).ThrowsExactly<NotSupportedException>();
+    }
+
+    [Test]
     public async Task AcknowledgementNamesAreMergedUntilTheWaitCompletes()
     {
         using var acks = new AckHandler();
@@ -210,6 +219,20 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await wait.WaitAsync(TimeSpan.FromSeconds(10));
         acks.TriggerAck(1, ["late"]);
         await Assert.That(names).IsEquivalentTo(["a", "b", "c"]);
+    }
+
+    // Has only the members that the interface had when it was first released.
+    private sealed class UserGroupsWithoutLists : IRespireHubUserGroups<BackplaneTestHub>
+    {
+        public Task AddUserToGroupAsync(string userId, string groupName, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task RemoveUserFromGroupAsync(string userId, string groupName, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task SendGroupExceptUsersAsync(string groupName, string methodName, object?[] args,
+            IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
     }
 
     private sealed class CountPublishes : RespireCommandHook

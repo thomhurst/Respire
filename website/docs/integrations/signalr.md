@@ -400,6 +400,8 @@ async Task UserRestrictedAsync<THub>(IRespireHubUserGroups<THub> userGroups, str
 Each name appears once, in no particular order. Connections without a user identifier are left out.
 
 - A user who leaves the groups while the call runs can still be listed.
+- If you wrap `IRespireHubUserGroups<THub>` in your own class, forward both methods to the wrapped service. A class
+  that does not implement them throws `NotSupportedException`.
 - The first example removes the user from two groups with separate calls. A move from `readers` to `editors`
   between them would leave the user in `editors`. If your app moves users between these groups, check the
   saved permissions before each move, and do not let a move start on an earlier check once you revoke access.
