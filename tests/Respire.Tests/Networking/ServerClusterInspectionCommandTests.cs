@@ -67,6 +67,32 @@ public class ServerClusterInspectionCommandTests
     }
 
     [Test]
+    public async Task SlotStatsByMetric_SendsTheKeywordOfEveryMetric()
+    {
+        var keywords = new Dictionary<RespireClusterSlotMetric, string>
+        {
+            [RespireClusterSlotMetric.KeyCount] = "KEY-COUNT",
+            [RespireClusterSlotMetric.MemoryBytes] = "MEMORY-BYTES",
+            [RespireClusterSlotMetric.CpuMicroseconds] = "CPU-USEC",
+            [RespireClusterSlotMetric.NetworkBytesIn] = "NETWORK-BYTES-IN",
+            [RespireClusterSlotMetric.NetworkBytesOut] = "NETWORK-BYTES-OUT",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireClusterSlotMetric>());
+
+        await using var server = new FakeRespServer(Array());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        foreach (var metric in keywords.Keys)
+        {
+            await client.Server.ClusterSlotStatsByMetricAsync(metric);
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(
+            keywords.Values.Select(keyword => $"CLUSTER SLOT-STATS ORDERBY {keyword} DESC"),
+            TUnit.Assertions.Enums.CollectionOrdering.Matching);
+    }
+
+    [Test]
     public async Task InvalidRangesLimitsAndCancellationDoNotSend()
     {
         await using var server = new FakeRespServer(FakeRespServer.OkReply);

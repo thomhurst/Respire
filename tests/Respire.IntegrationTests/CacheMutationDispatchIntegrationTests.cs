@@ -13,6 +13,12 @@ namespace Respire.IntegrationTests;
 [SkipOnGarnet("Garnet 2.2.12 rejects CLIENT TRACKING, which client-side caching requires.")]
 public class CacheMutationDispatchIntegrationTests(RedisTestContainer fixture)
 {
+    [ClassDataSource<RedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
+    public required RedisTestContainer CacheServer
+    {
+        get; init;
+    }
+
     [Test]
     [Arguments("ordinary", 32)]
     [Arguments("ordinary", 512 * 1024)]
@@ -276,7 +282,7 @@ public class CacheMutationDispatchIntegrationTests(RedisTestContainer fixture)
     [Test]
     public async Task ExplicitReadOnlyDispatchRetainsTheResidentCacheEntry()
     {
-        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(fixture.IsolatedConnectionString) with
+        await using var client = await RespireClient.ConnectAsync(RespireOptions.Parse(CacheServer.IsolatedConnectionString) with
         { Protocol = RespireProtocol.Resp3, ClientSideCache = new() });
         RespireKey key = "dispatch-read:" + Guid.NewGuid().ToString("N");
 
@@ -303,7 +309,7 @@ public class CacheMutationDispatchIntegrationTests(RedisTestContainer fixture)
     {
         var suffix = Guid.NewGuid().ToString("N");
         var prefix = "dispatch-protocol:" + suffix + ":";
-        var options = RespireOptions.Parse(fixture.IsolatedConnectionString) with { Protocol = RespireProtocol.Resp3 };
+        var options = RespireOptions.Parse(CacheServer.IsolatedConnectionString) with { Protocol = RespireProtocol.Resp3 };
         RespireKey key = prefix + "key";
 
         // Seed before enabling tracking. Redis sends a broadcast invalidation after the SET reply, so a

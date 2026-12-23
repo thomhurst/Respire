@@ -8,6 +8,12 @@ namespace Respire.IntegrationTests;
 [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.PerTestSession)]
 public class RespireMapTests(ModernRedisTestContainer fixture)
 {
+    [ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.Keyed, Key = TestConstraints.ClientCacheServer)]
+    public required ModernRedisTestContainer CacheServer
+    {
+        get; init;
+    }
+
     [Test]
     [Arguments(RespireClientTrackingMode.OptIn)]
     [Arguments(RespireClientTrackingMode.Broadcast)]
@@ -96,7 +102,7 @@ public class RespireMapTests(ModernRedisTestContainer fixture)
     [Test]
     public async Task PreloadWarmsRedisFieldsAndCanLoadKnownKeys()
     {
-        await using var client = await ConnectAsync();
+        await using var client = await ConnectAsync(CacheServer);
         var hash = UniqueKey();
         await client.Hashes.SetAsync(hash, "1", (RespireValue)"10");
         await using var map = Create(client, hash, new()
@@ -580,7 +586,11 @@ public class RespireMapTests(ModernRedisTestContainer fixture)
     }
 
     private ValueTask<RespireClient> ConnectAsync(RespireClientTrackingMode mode = RespireClientTrackingMode.OptIn, string? prefix = null)
-        => RespireClient.ConnectAsync(RespireOptions.Parse(fixture.ConnectionString) with
+        => ConnectAsync(fixture, mode, prefix);
+
+    private static ValueTask<RespireClient> ConnectAsync(
+        ModernRedisTestContainer server, RespireClientTrackingMode mode = RespireClientTrackingMode.OptIn, string? prefix = null)
+        => RespireClient.ConnectAsync(RespireOptions.Parse(server.ConnectionString) with
         {
             Protocol = RespireProtocol.Resp3,
             Connections = 1,
