@@ -179,10 +179,12 @@ public class NativeLockCommandTests
     }
 
     [Test]
-    public async Task AzureManagedRedisUnknownDelifeqWithoutSuffixFallsBackToLua()
+    public async Task ShortUnknownCommandRepliesFallBackToLua()
     {
+        // Azure Managed Redis sends this form for commands its proxy does not know.
+        var unknownDelex = "-ERR unknown command 'DELEX'\r\n"u8.ToArray();
         var unknownDelifeq = "-ERR unknown command 'DELIFEQ'\r\n"u8.ToArray();
-        await using var server = new FakeRespServer(UnknownDelex, unknownDelifeq, One, One);
+        await using var server = new FakeRespServer(unknownDelex, unknownDelifeq, One, One);
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         await Assert.That(await client.Locks.ReleaseAsync("lock", "owner")).IsTrue();
         await Assert.That(await client.Locks.ReleaseAsync("lock", "owner")).IsTrue();
