@@ -193,7 +193,7 @@ public class UserGroupTests(RedisTestContainer fixture)
     }
 
     // Waits until a membership change is queued behind the test's own hold of the group's lock.
-    private static async Task WaitForGroupWaiterAsync(RespireHubLifetimeManager<BackplaneTestHub> manager, string group)
+    internal static async Task WaitForGroupWaiterAsync(RespireHubLifetimeManager<BackplaneTestHub> manager, string group)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 

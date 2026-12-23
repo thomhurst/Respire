@@ -26,6 +26,7 @@ public static class RespireSignalRServiceCollectionExtensions
         builder.Services.AddSingleton(typeof(IRespireHubUserGroups<>), typeof(RespireHubUserGroups<>));
         builder.Services.AddSingleton(typeof(IRespireHubUserGroupMoves<>), typeof(RespireHubUserGroups<>));
         builder.Services.AddSingleton(typeof(IRespireHubConnectionGroups<>), typeof(RespireHubConnectionGroups<>));
+        builder.Services.AddSingleton(typeof(IRespireHubGroupMembers<>), typeof(RespireHubGroupMembers<>));
         return builder;
     }
 }

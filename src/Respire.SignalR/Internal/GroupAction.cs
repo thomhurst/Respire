@@ -20,4 +20,10 @@ internal enum GroupAction : byte
     // action carries the group name, so servers without it fail to read the command and do not acknowledge it.
     // Microsoft's backplane acknowledges an action number it does not know, so a new number alone is not enough.
     RemoveMany = 4,
+
+    // Respire extensions, sent only on the user group channel. They change nothing: each server puts the names it
+    // found in its acknowledgement. Servers without them reject the command and do not acknowledge it, so the caller
+    // times out instead of returning a list without their connections.
+    ListUsers = 5,
+    ListGroups = 6,
 }

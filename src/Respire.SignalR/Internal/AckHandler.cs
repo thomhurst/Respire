@@ -10,13 +10,14 @@ internal sealed class AckHandler : IDisposable
 
     /// <summary>Creates a wait that completes after <paramref name="expected"/> acknowledgements.</summary>
     /// <remarks>Pass null when the count is known only after publishing, then call <see cref="SetExpected"/>.
-    /// Acknowledgements that arrive first are counted.</remarks>
-    internal Task CreateAck(int id, long? expected = 1)
+    /// Acknowledgements that arrive first are counted. The names they carry are added to
+    /// <paramref name="names"/>, which the caller may read only after the wait completes.</remarks>
+    internal Task CreateAck(int id, long? expected = 1, HashSet<string>? names = null)
     {
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var pending = new PendingAck(expected);
+            var pending = new PendingAck(expected, names);
 
             if (!_pending.TryAdd(id, pending))
             {
@@ -35,9 +36,9 @@ internal sealed class AckHandler : IDisposable
         }
     }
 
-    internal void TriggerAck(int id)
+    internal void TriggerAck(int id, string[]? names = null)
     {
-        if (_pending.TryGetValue(id, out var pending) && pending.Receive())
+        if (_pending.TryGetValue(id, out var pending) && pending.Receive(names))
         {
             Complete(id, pending);
         }
@@ -72,7 +73,7 @@ internal sealed class AckHandler : IDisposable
         pending.Completion.TrySetResult();
     }
 
-    private sealed class PendingAck(long? expected)
+    private sealed class PendingAck(long? expected, HashSet<string>? names)
     {
         private readonly Lock _gate = new();
         private long? _expected = expected;
@@ -83,10 +84,16 @@ internal sealed class AckHandler : IDisposable
             get;
         } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal bool Receive()
+        internal bool Receive(string[]? received)
         {
             lock (_gate)
             {
+                // Once the wait can complete, the caller may be reading the names.
+                if (received is not null && !IsComplete())
+                {
+                    names?.UnionWith(received);
+                }
+
                 _received++;
                 return IsComplete();
             }
