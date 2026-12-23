@@ -561,9 +561,10 @@ class DetectionTests(unittest.TestCase):
         self.assertIn("tolerance 23 B", findings[0]["detail"])
 
     def test_catalog_tolerances_clear_measured_baseline_noise(self):
-        # Suspected at zero tolerance on a change that cannot reach either fixture (A / candidate / B bytes per operation).
+        # Measured noise that is suspected at zero tolerance (A / candidate / B bytes per operation).
+        # The job-queue row is the largest increase in 22 runs of its millisecond-poll fixture.
         noise = {"cache-query-hash": ("CachedFields=0&ReuseHashFields=False", [(3936, 4037, 3965), (3998, 4051, 4005)]),
-                 "job-queue": ("SchedulingEnabled=True", [(20640, 22184, 20448)]),
+                 "job-queue": ("SchedulingEnabled=False", [(20554, 20687, 20526)]),
                  "single-reply-socket": ("", [(181, 220, 199), (193, 201, 195), (196, 203, 193), (161, 162, 161)]),
                  "cache-publication": ("Coalesce=True", [(3586, 3587, 3586), (3751, 3767, 3742)]),
                  "semaphores": ("Semaphore=True", [(4100, 4114, 4099)]),
@@ -575,6 +576,11 @@ class DetectionTests(unittest.TestCase):
                     cases = [case(100, 98, 102, allocated, parameters=parameters) for allocated in (a, candidate, b)]
                     self.assertEqual([finding["kind"] for finding in detect(phases(*cases), 5.0, 0)], ["allocation"])
                     self.assertEqual(detect(phases(*cases), *limits(catalog, name)), [])
+
+    def test_job_queue_tolerance_still_flags_growth_of_one_kibibyte_per_operation(self):
+        cases = [case(100, 98, 102, allocated, parameters="SchedulingEnabled=False") for allocated in (20554, 21578, 20526)]
+        self.assertEqual([finding["kind"] for finding in detect(phases(*cases), *limits(load_catalog(), "job-queue"))],
+                         ["allocation"])
 
     def test_cache_query_hash_tolerance_skips_the_cases_that_read_nothing_from_the_server(self):
         cases = [case(100, 98, 102, allocated, parameters="CachedFields=4&ReuseHashFields=False") for allocated in (96, 120, 96)]
