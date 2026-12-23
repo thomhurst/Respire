@@ -252,8 +252,7 @@ group. Revoking access then means removing a user's connections from the group, 
 connected. `AddSignalR().AddRespire()` registers `IRespireHubUserGroups<THub>` for that, and
 `IRespireHubUserGroupMoves<THub>` for moving a user between groups, so you do not need to track
 connection IDs yourself. It also registers `IRespireHubConnectionGroups<THub>`, which takes one
-connection [out of several groups together](#leave-several-groups-together), and
-`IRespireHubGroupMembers<THub>`, which [lists the users in a group](#find-whom-a-permission-change-affects).
+connection [out of several groups together](#leave-several-groups-together).
 
 ```csharp
 using Microsoft.AspNetCore.SignalR;
@@ -353,8 +352,8 @@ Every server must run a Respire backplane that supports these operations:
 
 ### Find whom a permission change affects
 
-Some permission changes do not name the users who lost access, or the resources they lost. Inject
-`IRespireHubGroupMembers<THub>` to find out who is connected, then check only those against your
+Some permission changes do not name the users who lost access, or the resources they lost. Use
+`IRespireHubUserGroups<THub>` to find out who is connected, then check only those against your
 permissions:
 
 ```csharp
@@ -362,13 +361,13 @@ using Microsoft.AspNetCore.SignalR;
 using Respire.SignalR;
 
 // The document changed from "everyone in the organization" to "invited people only".
-async Task DocumentRestrictedAsync<THub>(IRespireHubGroupMembers<THub> members, IRespireHubUserGroups<THub> userGroups,
-    string document, Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findUsersWithoutAccess,
+async Task DocumentRestrictedAsync<THub>(IRespireHubUserGroups<THub> userGroups, string document,
+    Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findUsersWithoutAccess,
     CancellationToken cancellationToken)
     where THub : Hub
 {
     // Save the new permissions first, so that a connection joining now is checked against them.
-    IReadOnlyList<string> users = await members.GetUsersInGroupsAsync(
+    IReadOnlyList<string> users = await userGroups.GetUsersInGroupsAsync(
         [$"{document}:editors", $"{document}:readers"], cancellationToken);
 
     foreach (string userId in await findUsersWithoutAccess(users))
@@ -379,12 +378,12 @@ async Task DocumentRestrictedAsync<THub>(IRespireHubGroupMembers<THub> members, 
 }
 
 // The user lost access to many documents, of which they have one or two open.
-async Task UserRestrictedAsync<THub>(IRespireHubGroupMembers<THub> members, IRespireHubUserGroups<THub> userGroups,
-    string userId, Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findGroupsWithoutAccess,
+async Task UserRestrictedAsync<THub>(IRespireHubUserGroups<THub> userGroups, string userId,
+    Func<IReadOnlyList<string>, Task<IReadOnlyList<string>>> findGroupsWithoutAccess,
     CancellationToken cancellationToken)
     where THub : Hub
 {
-    IReadOnlyList<string> groups = await members.GetGroupsOfUserAsync(userId, cancellationToken);
+    IReadOnlyList<string> groups = await userGroups.GetGroupsOfUserAsync(userId, cancellationToken);
 
     foreach (string group in await findGroupsWithoutAccess(groups))
     {
@@ -400,6 +399,10 @@ async Task UserRestrictedAsync<THub>(IRespireHubGroupMembers<THub> members, IRes
 
 Each name appears once, in no particular order. Connections without a user identifier are left out.
 
+- A user who leaves the groups while the call runs can still be listed.
+- The first example removes the user from two groups with separate calls. A move from `readers` to `editors`
+  between them would leave the user in `editors`. If your app moves users between these groups, check the
+  saved permissions before each move, and do not let a move start on an earlier check once you revoke access.
 - A connection that joins a group after its server answers is not listed. Save the permission change
   before you call these methods, and check access in your hub's join path.
 - If a server does not answer within `GroupAckTimeout`, the call throws `TimeoutException` instead of

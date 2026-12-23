@@ -36,6 +36,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private readonly ConcurrentDictionary<HubConnectionContext, ConnectionWriter> _writers = new();
     private readonly RedisSubscriptionManager _groups = new RedisSubscriptionManager();
     private readonly RedisSubscriptionManager _users = new RedisSubscriptionManager();
+    private readonly GroupUserQueries _groupUserQueries = new();
     private readonly RespirePubSub _bus;
     private readonly ILogger _logger;
     private readonly RespireSignalROptions _options;
@@ -504,7 +505,10 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private Task RemoveGroupLockedAsync(HubConnectionContext connection, IRedisFeature feature, string groupName)
     {
         // Local membership is removed even if the last Redis unsubscribe fails.
-        feature.Groups.Remove(groupName);
+        if (feature.Groups.Remove(groupName))
+        {
+            _groupUserQueries.RecordLeave(groupName, connection);
+        }
 
         return _groups.RemoveSubscriptionAsync(_channels.Group(groupName), connection, this, static (state, channelName) =>
             ((RespireHubLifetimeManager<THub>)state).UnsubscribeChannelAsync(channelName));
@@ -1238,23 +1242,20 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private HashSet<string> GetLocalUsersInGroups(string[] groupNames)
     {
-        var users = new HashSet<string>(StringComparer.Ordinal);
+        using var query = _groupUserQueries.Start(groupNames);
 
-        // A connection can move from a group not yet read to one already read. It joins before it leaves, so a
-        // second pass finds it.
-        foreach (string groupName in groupNames.Length > 1 ? groupNames.Concat(groupNames) : groupNames)
+        foreach (string groupName in groupNames)
         {
-            foreach (var connection in _groups.GetConnections(_channels.Group(groupName)))
-            {
-                if (!string.IsNullOrEmpty(connection.UserIdentifier))
-                {
-                    users.Add(connection.UserIdentifier);
-                }
-            }
+            AddLocalUsersInGroup(query, groupName);
         }
 
-        return users;
+        return query.Complete();
     }
+
+    internal GroupUserQueries GroupUserQueries => _groupUserQueries;
+
+    internal void AddLocalUsersInGroup(GroupUserQueries.Query query, string groupName)
+        => query.Add(_groups.GetConnections(_channels.Group(groupName)));
 
     private async Task<HashSet<string>> GetLocalGroupsOfUserAsync(string userId, CancellationToken cancellationToken)
     {

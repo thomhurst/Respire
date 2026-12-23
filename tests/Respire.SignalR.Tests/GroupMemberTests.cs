@@ -52,7 +52,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
 
         foreach (var caller in new[] { first, second })
         {
-            var members = caller.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+            var members = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
             await Assert.That(await members.GetUsersInGroupsAsync(["{a}"])).IsEquivalentTo(["alice", "Zoë"]);
             await Assert.That(await members.GetUsersInGroupsAsync(["{b}", "{c}", "{b}", "{empty}"]))
                 .IsEquivalentTo(["alice", "carol", "Zoë"]);
@@ -61,7 +61,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
             await Assert.That(await members.GetGroupsOfUserAsync("carol")).IsEquivalentTo(["{c}"]);
         }
 
-        var query = first.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+        var query = first.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
         int before = publishes.Count;
         await Assert.That(await query.GetUsersInGroupsAsync(["{empty}", "{absent}"])).IsEmpty();
         await Assert.That(await query.GetUsersInGroupsAsync([])).IsEmpty();
@@ -74,11 +74,9 @@ public class GroupMemberTests(RedisTestContainer fixture)
         }
 
         // The listed users are exactly the ones whose removal empties the group of named users.
-        var groups = first.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
-
         foreach (string user in await query.GetUsersInGroupsAsync(["{a}"]))
         {
-            await groups.RemoveUserFromGroupAsync(user, "{a}");
+            await query.RemoveUserFromGroupAsync(user, "{a}");
         }
 
         await Assert.That(await query.GetUsersInGroupsAsync(["{a}"])).IsEmpty();
@@ -95,7 +93,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
             TimeSpan.FromSeconds(1));
         await using var alice = await host.ConnectAsync("alice", false);
         await host.Manager.AddToGroupAsync(alice.Id, "room");
-        var members = host.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+        var members = host.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
 
         // Receives queries as a server does, but never answers.
         await using var client = await RespireClient.ConnectAsync(fixture.ConnectionString);
@@ -112,6 +110,30 @@ public class GroupMemberTests(RedisTestContainer fixture)
     }
 
     [Test]
+    public async Task UsersWhoMoveBetweenGroupsDuringAReadAreListed()
+    {
+        await using var redis = new RespireFakeServer();
+        await using var host = await BackplaneHost.StartAsync("fake", Guid.NewGuid().ToString("N"), false, false,
+            createOptions: redis.CreateOptions);
+        await using var alice = await host.ConnectAsync("alice", false);
+        await using var bob = await host.ConnectAsync("bob", false);
+        await host.Manager.AddToGroupAsync(alice.Id, "readers");
+        await host.Manager.AddToGroupAsync(bob.Id, "other");
+        var moves = host.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)host.Manager;
+
+        using var query = manager.GroupUserQueries.Start(["editors", "readers"]);
+        manager.AddLocalUsersInGroup(query, "editors");
+        await moves.MoveUserBetweenGroupsAsync("alice", "readers", "editors");
+        manager.AddLocalUsersInGroup(query, "readers");
+
+        // Bob leaves a group that was not asked for, and one that he is not in.
+        await host.Manager.RemoveFromGroupAsync(bob.Id, "other");
+        await host.Manager.RemoveFromGroupAsync(bob.Id, "readers");
+        await Assert.That(query.Complete()).IsEquivalentTo(["alice"]);
+    }
+
+    [Test]
     public async Task GroupsOfUserWaitForMoveInProgress()
     {
         var prefix = Guid.NewGuid().ToString("N") + ":";
@@ -120,7 +142,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await using var alice = await owner.ConnectAsync("alice", false);
         await owner.Manager.AddToGroupAsync(alice.Id, "editors");
         var moves = caller.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
-        var members = caller.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+        var members = caller.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
         var manager = (RespireHubLifetimeManager<BackplaneTestHub>)owner.Manager;
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var holding = manager.Groups.RunLockedAsync(
@@ -151,7 +173,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await using var idle = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false, sharedClient: client);
         await using var host = await BackplaneHost.StartAsync(fixture.ConnectionString, prefix, false, false, sharedClient: client);
         await idle.Manager.SendAllAsync("message", ["started"]);
-        var members = host.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+        var members = host.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
 
         await Assert.That(async () => await members.GetUsersInGroupsAsync(["room"])).ThrowsExactly<NotSupportedException>();
         await Assert.That(async () => await members.GetGroupsOfUserAsync("alice")).ThrowsExactly<NotSupportedException>();
@@ -163,7 +185,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await using var redis = new RespireFakeServer();
         await using var host = await BackplaneHost.StartAsync("fake", Guid.NewGuid().ToString("N"), false, false,
             createOptions: redis.CreateOptions);
-        var members = host.Application.Services.GetRequiredService<IRespireHubGroupMembers<BackplaneTestHub>>();
+        var members = host.Application.Services.GetRequiredService<IRespireHubUserGroups<BackplaneTestHub>>();
         var canceled = new CancellationToken(true);
 
         await Assert.That(async () => await members.GetUsersInGroupsAsync(null!)).ThrowsExactly<ArgumentNullException>();

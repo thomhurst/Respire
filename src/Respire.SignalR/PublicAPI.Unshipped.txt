@@ -23,13 +23,12 @@ static Respire.SignalR.RespireUserPresenceTransition.operator ==(Respire.SignalR
 ~override Respire.SignalR.RespireUserPresenceTransition.ToString() -> string
 Respire.SignalR.IRespireHubConnectionGroups<THub>
 Respire.SignalR.IRespireHubConnectionGroups<THub>.RemoveFromGroupsAsync(string! connectionId, System.Collections.Generic.IReadOnlyList<string!>! groupNames, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
-Respire.SignalR.IRespireHubGroupMembers<THub>
-Respire.SignalR.IRespireHubGroupMembers<THub>.GetGroupsOfUserAsync(string! userId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
-Respire.SignalR.IRespireHubGroupMembers<THub>.GetUsersInGroupsAsync(System.Collections.Generic.IReadOnlyList<string!>! groupNames, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
 Respire.SignalR.IRespireHubUserGroupMoves<THub>
 Respire.SignalR.IRespireHubUserGroupMoves<THub>.MoveUserBetweenGroupsAsync(string! userId, string! sourceGroup, string! destinationGroup, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Respire.SignalR.IRespireHubUserGroups<THub>
 Respire.SignalR.IRespireHubUserGroups<THub>.AddUserToGroupAsync(string! userId, string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Respire.SignalR.IRespireHubUserGroups<THub>.GetGroupsOfUserAsync(string! userId, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
+Respire.SignalR.IRespireHubUserGroups<THub>.GetUsersInGroupsAsync(System.Collections.Generic.IReadOnlyList<string!>! groupNames, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyList<string!>!>!
 Respire.SignalR.IRespireHubUserGroups<THub>.RemoveUserFromGroupAsync(string! userId, string! groupName, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Respire.SignalR.IRespireHubUserGroups<THub>.SendGroupExceptUsersAsync(string! groupName, string! methodName, object?[]! args, System.Collections.Generic.IReadOnlyList<string!>! excludedUserIds, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Respire.SignalR.RespireSignalROptions.AbortSlowConnections.get -> bool
