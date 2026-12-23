@@ -560,7 +560,7 @@
       "expected-case-count": 2,
       "expected-methods": "EnqueueAndConsume",
       "redis-server": true,
-      "allocation-tolerance": 4096,
+      "allocation-tolerance": 256,
       "paths": [
         "src/Respire.Streaming/RespireJobQueue*.cs",
         "src/Respire.Streaming/RespireJob.cs",
