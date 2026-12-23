@@ -1058,6 +1058,8 @@ public class ClusterScanTests
     [Arguments("-ERR unknown command 'CLUSTERSCAN'\r\n")]
     [Arguments("-ERR unknown command \"clusterscan\", with args beginning with: '0'\r\n")]
     [Arguments("-ERR unknown command CLUSTERSCAN\r\n")]
+    [Arguments("-ERR unknown command `CLUSTERSCAN`\r\n")]
+    [Arguments("-ERR unknown command\r\n")]
     public async Task DefinitiveUnknownCommandFallsBackDespiteEarlierPositiveEvidence(string unsupported)
     {
         await using var cluster = new ScanCluster();

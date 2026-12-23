@@ -1416,9 +1416,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
     {
         if (message.Equals("NOPROTO", StringComparison.OrdinalIgnoreCase)
             || message.StartsWith("NOPROTO ", StringComparison.OrdinalIgnoreCase)
-            || message.StartsWith("ERR unknown command \"HELLO\"", StringComparison.OrdinalIgnoreCase)
-            || message.StartsWith("ERR unknown command 'HELLO'", StringComparison.OrdinalIgnoreCase)
-            || message.StartsWith("ERR unknown command `HELLO`", StringComparison.OrdinalIgnoreCase))
+            || ServerErrorReply.IsUnknownCommand(message))
         {
             return HelloErrorKind.Unsupported;
         }
@@ -1426,7 +1424,7 @@ internal sealed partial class RespireConnection : IAsyncDisposable
         // ERR has no structured subcode. Suppress compatibility advice conservatively
         // for credential/ACL wording; these failures must never suggest a downgrade.
         if (message.StartsWith("WRONGPASS", StringComparison.OrdinalIgnoreCase)
-            || message.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase))
+            || ServerErrorReply.IsPermissionDenied(message))
         {
             return HelloErrorKind.Authentication;
         }

@@ -179,11 +179,13 @@ public class NativeLockCommandTests
     }
 
     [Test]
-    public async Task ShortUnknownCommandRepliesFallBackToLua()
+    [Arguments("'")]
+    [Arguments("`")]
+    public async Task ShortUnknownCommandRepliesFallBackToLua(string quote)
     {
-        // Azure Managed Redis sends this form for commands its proxy does not know.
-        var unknownDelex = "-ERR unknown command 'DELEX'\r\n"u8.ToArray();
-        var unknownDelifeq = "-ERR unknown command 'DELIFEQ'\r\n"u8.ToArray();
+        // Azure Managed Redis sends the single-quoted form for commands its proxy does not know.
+        var unknownDelex = Encoding.UTF8.GetBytes($"-ERR unknown command {quote}DELEX{quote}\r\n");
+        var unknownDelifeq = Encoding.UTF8.GetBytes($"-ERR unknown command {quote}DELIFEQ{quote}\r\n");
         await using var server = new FakeRespServer(unknownDelex, unknownDelifeq, One, One);
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
         await Assert.That(await client.Locks.ReleaseAsync("lock", "owner")).IsTrue();
@@ -213,10 +215,6 @@ public class NativeLockCommandTests
     [Arguments(false, "NOPERM command denied")]
     [Arguments(true, "NOPERM command denied")]
     [Arguments(false, "ERR syntax error")]
-    [Arguments(false, "ERR unknown command 'another', with args beginning with:")]
-    [Arguments(false, "ERR unknown command 'DELEX' after forwarding")]
-    [Arguments(false, "ERR unknown command, with args beginning with:")]
-    [Arguments(true, "ERR unknown command, with args beginning with:")]
     [Arguments(true, "WRONGTYPE key has wrong type")]
     [Arguments(true, "ERR arbitrary server failure")]
     [Arguments(true, "ERR proxy reported syntax error after forwarding")]

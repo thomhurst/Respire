@@ -234,18 +234,12 @@ public sealed class RespireCoordination
             return await CoordinationCommandHooks.ExecuteAsync(client, ReadCountdownLatch, [key], [], cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (RespireServerException error) when (IsUnsupportedReadOnlyScriptCommand(error))
+        catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
         {
             return await CoordinationCommandHooks.ExecuteAsync(client, ReadCountdownLatchCompatibility, [key], [], cancellationToken)
                 .ConfigureAwait(false);
         }
     }
-
-    private static bool IsUnsupportedReadOnlyScriptCommand(RespireServerException error)
-        => error.Code == "ERR"
-            && error.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase)
-            && (error.Message.Contains("EVALSHA_RO", StringComparison.OrdinalIgnoreCase)
-                || error.Message.Contains("EVAL_RO", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Atomically replaces the latch state with a fresh generation and count.</summary>
     /// <param name="key">The latch key, before the client's key prefix.</param>

@@ -583,14 +583,15 @@ internal sealed class GeoCommands(RespireClient client) : IRespireGeoCommands
         {
             return await response.ConfigureAwait(false);
         }
-        catch (RespireServerException error) when (error.Message == "ERR syntax error")
+        catch (RespireServerException error) when (ServerErrorReply.IsSyntaxError(error.Message))
         {
             throw PolygonError(error);
         }
     }
 
     internal static Exception PolygonError(Exception error)
-        => error is RespireServerException { Message: "ERR syntax error", CommandName: "GEOSEARCH" or "GEOSEARCHSTORE" } server
+        => error is RespireServerException { CommandName: "GEOSEARCH" or "GEOSEARCHSTORE" } server
+            && ServerErrorReply.IsSyntaxError(server.Message)
             ? new RespireServerException(server.Message + " Check server support for the requested options; BYPOLYGON requires Valkey 9.0+.", server.CommandName)
             { Endpoint = server.Endpoint }
             : error;

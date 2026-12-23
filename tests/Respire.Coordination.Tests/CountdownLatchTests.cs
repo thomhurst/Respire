@@ -304,7 +304,10 @@ public class CountdownLatchTests(RedisTestContainer fixture)
 public class CountdownLatchCompatibilityTests
 {
     [Test]
-    public async Task JoinFallsBackWhenReadOnlyScriptsAreUnsupported()
+    [Arguments("-ERR unknown command 'EVALSHA_RO', with args beginning with: \r\n")]
+    [Arguments("-ERR unknown command 'EVALSHA_RO'\r\n")]
+    [Arguments("-ERR unknown command\r\n")]
+    public async Task JoinFallsBackWhenReadOnlyScriptsAreUnsupported(string rejection)
     {
         const string generation = "0123456789abcdef0123456789abcdef";
         const string channel = "respire:latch:compat";
@@ -313,7 +316,7 @@ public class CountdownLatchCompatibilityTests
         await using var server = new FakeRespServer(2, FakeRespServer.OkReply)
         {
             ReplyOverride = (_, command) => command.StartsWith("EVALSHA_RO ", StringComparison.Ordinal)
-                ? "-ERR unknown command 'EVALSHA_RO', with args beginning with: \r\n"u8.ToArray()
+                ? Encoding.ASCII.GetBytes(rejection)
                 : command.StartsWith("EVALSHA ", StringComparison.Ordinal) ? state : FakeRespServer.OkReply,
         };
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);

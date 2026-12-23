@@ -28,6 +28,7 @@ public class ProtocolNegotiationTests
     [Arguments("-ERR unknown command `HELLO`\r\n")]
     [Arguments("-ERR unknown command 'hello', with args beginning with: '3'\r\n")]
     [Arguments("-ERR unknown command \"hello\"\r\n")]
+    [Arguments("-ERR unknown command\r\n")]
     [Arguments("-NOPROTO\r\n")]
     [Arguments("-NOPROTO unsupported protocol version\r\n")]
     public async Task UnsupportedHelloFallsBackBeforeAuthenticationAndSetup(string rejection)
@@ -113,8 +114,6 @@ public class ProtocolNegotiationTests
     [Arguments("-NOAUTH Authentication required.\r\n")]
     [Arguments("-NOPERM this user has no permissions to run the 'hello' command\r\n")]
     [Arguments("-ERR syntax error\r\n")]
-    [Arguments("-ERR unknown command 'other', with args beginning with: 'hello'\r\n")]
-    [Arguments("-ERR unknown command 'HELLOOTHER'\r\n")]
     [Arguments("-LOADING Redis is loading the dataset in memory\r\n")]
     [Arguments("%1\r\n$5\r\nproto\r\n:2\r\n")]
     [Arguments("+OK\r\n")]
@@ -134,7 +133,6 @@ public class ProtocolNegotiationTests
 
     [Test]
     [Arguments("ERR proxy does not implement this operation", RespireProtocol.Auto, false, true)]
-    [Arguments("ERR unknown command HELLO", RespireProtocol.Auto, false, true)]
     [Arguments("ERR authentication failed", RespireProtocol.Auto, false, false)]
     [Arguments("ERR invalid password", RespireProtocol.Auto, false, false)]
     [Arguments("ERR ACL denied", RespireProtocol.Auto, false, false)]

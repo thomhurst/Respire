@@ -98,6 +98,29 @@ public class GeneratedHashMutationTests
     }
 
     [Test]
+    [Arguments("-ERR unknown command 'HSETEX', with args beginning with: 'expiring:x' \r\n")]
+    [Arguments("-ERR unknown command `HSETEX`\r\n")]
+    [Arguments("-ERR unknown command\r\n")]
+    public async Task HSetExRejectedAfterCapabilityCheckIsReportedAsNotSupported(string rejection)
+    {
+        await using var server = new FakeRespServer(3, ":1\r\n"u8.ToArray())
+        {
+            ReplyOverride = (_, command) => command switch
+            {
+                "COMMAND INFO HSETEX" => HSetExCommandInfo,
+                _ when command.StartsWith("HSETEX", StringComparison.Ordinal) => System.Text.Encoding.UTF8.GetBytes(rejection),
+                _ => null,
+            },
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var error = await Assert.That(async () => await ExpiringHashModelHashMapper.SetAsync(client, new ExpiringHashModel("x", "name", "token", null)))
+            .Throws<NotSupportedException>();
+
+        await Assert.That(error!.InnerException).IsTypeOf<RespireServerException>();
+    }
+
+    [Test]
     [Arguments(":0\r\n")]
     [Arguments(":2\r\n")]
     [Arguments("+OK\r\n")]
