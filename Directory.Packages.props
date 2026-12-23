@@ -2,7 +2,7 @@
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
     <!-- The Microsoft Redis reference backplane and Aspire's StreamJsonRpc still use pre-v4 APIs. -->
-    <LegacyMessagePackVersion>3.1.12</LegacyMessagePackVersion>
+    <LegacyMessagePackVersion>3.1.13</LegacyMessagePackVersion>
     <CentralPackageVersionOverrideEnabled>false</CentralPackageVersionOverrideEnabled>
   </PropertyGroup>
 

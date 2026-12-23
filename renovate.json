@@ -1,6 +1,23 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "customManagers": [
+    {
+      "description": "Update the MessagePack 3.x version that the Aspire and SignalR projects read from a property.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^Directory\\.Packages\\.props$/"],
+      "matchStrings": ["<LegacyMessagePackVersion>(?<currentValue>[^<]+)</LegacyMessagePackVersion>"],
+      "depNameTemplate": "MessagePack",
+      "datasourceTemplate": "nuget"
+    }
+  ],
   "packageRules": [
+    {
+      "description": "Aspire's StreamJsonRpc and the Microsoft SignalR backplane need MessagePack 3.x.",
+      "matchManagers": ["nuget", "custom.regex"],
+      "matchPackageNames": ["MessagePack"],
+      "matchCurrentValue": "/^3\\./",
+      "allowedVersions": "<4.0.0"
+    },
     {
       "description": "Template Respire versions are placeholders stamped with the release version during packing.",
       "matchManagers": ["nuget"],
