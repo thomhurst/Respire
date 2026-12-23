@@ -27,6 +27,36 @@ on:
 
 permissions: {}
 
+env:
+  # Defines read_with_retry for the steps that read from GitHub, which load it with
+  # `eval "$READ_WITH_RETRY"`. It is here, not in a script file, because the first job
+  # has no checkout. It runs a command up to four times and prints the output of the
+  # successful attempt only, so a failed response never reaches jq. Errors that another
+  # attempt cannot fix (HTTP 4xx except 408 and 429, or a missing object) fail at once.
+  # Use it only for reads: a repeated write could post twice.
+  READ_WITH_RETRY: |
+    read_with_retry() {
+      local directory delay status
+      directory=$(mktemp -d) || return
+      for delay in 2 5 15 ''; do
+        status=0
+        "$@" > "$directory/output" 2> "$directory/error" || status=$?
+        cat "$directory/error" >&2
+        if [ "$status" -eq 0 ]; then
+          cat "$directory/output" || status=$?
+          break
+        fi
+        if [ -z "$delay" ] || { grep -Eq '(HTTP|returned error:) 4[0-9][0-9]|Could not resolve to a|not our ref' "$directory/error" \
+            && ! grep -Eq '(HTTP|returned error:) (408|429)' "$directory/error"; }; then
+          break
+        fi
+        echo "Reading from GitHub failed; trying again in $delay seconds." >&2
+        sleep "$delay"
+      done
+      rm -rf "$directory"
+      return "$status"
+    }
+
 jobs:
   # Finds the pull request whose head is the commit the request run saw. A pull
   # request that has moved on is skipped: its newer push starts its own review.
@@ -62,8 +92,9 @@ jobs:
             echo "::error::Unexpected head commit in the workflow_run event."
             exit 1
           fi
+          eval "$READ_WITH_RETRY"
           head=$(jq -rn --arg owner "$HEAD_OWNER" --arg branch "$HEAD_BRANCH" '"\($owner):\($branch)" | @uri')
-          match=$(gh api --paginate "repos/$GH_REPO/pulls?state=open&head=$head&per_page=100" \
+          match=$(read_with_retry gh api --paginate "repos/$GH_REPO/pulls?state=open&head=$head&per_page=100" \
             --jq ".[] | select(.head.sha == \"$HEAD_SHA\") | \"\(.number) \(.user.login)\"" | sed -n 1p)
           if [ -z "$match" ]; then
             echo "::notice::No open pull request has head $HEAD_SHA any more; a newer push starts its own review."
@@ -131,22 +162,23 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ needs.resolve-pull-request.outputs.number }}
         run: |
-          base=$(gh pr view "$PR_NUMBER" --json baseRefOid --jq .baseRefOid)
-          merge_base=$(gh api "repos/$GH_REPO/compare/$base...$REVIEW_HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)
-          git -C pr-head fetch --no-tags --depth=1 origin "$merge_base"
+          eval "$READ_WITH_RETRY"
+          base=$(read_with_retry gh pr view "$PR_NUMBER" --json baseRefOid --jq .baseRefOid)
+          merge_base=$(read_with_retry gh api "repos/$GH_REPO/compare/$base...$REVIEW_HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)
+          read_with_retry git -C pr-head fetch --no-tags --depth=1 origin "$merge_base"
           mkdir pr-diff
-          gh pr view "$PR_NUMBER" --json title,body > pr-diff/context.json
-          gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" \
+          read_with_retry gh pr view "$PR_NUMBER" --json title,body > pr-diff/context.json
+          read_with_retry gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments?per_page=100" \
             | jq -s '[.[][] | {id, body, author: .user.login, created_at, updated_at, author_association, html_url}]' > pr-diff/conversation.json
-          gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews?per_page=100" \
+          read_with_retry gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/reviews?per_page=100" \
             | jq -s '[.[][] | {id, body, author: .user.login, submitted_at, state, commit_id, html_url}]' > pr-diff/reviews.json
-          gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/comments?per_page=100" \
+          read_with_retry gh api --paginate "repos/$GH_REPO/pulls/$PR_NUMBER/comments?per_page=100" \
             | jq -s '[.[][] | {id, node_id, in_reply_to_id, pull_request_review_id, body, author: .user.login,
               created_at, updated_at, path, line, original_line, commit_id, html_url}]' > pr-diff/inline-comments.json
 
           # REST includes every inline reply. GraphQL supplies the thread state;
           # the first comment's node ID links that state to the REST comments.
-          gh api graphql --paginate -F owner='{owner}' -F repo='{repo}' -F number="$PR_NUMBER" -f query='
+          read_with_retry gh api graphql --paginate -F owner='{owner}' -F repo='{repo}' -F number="$PR_NUMBER" -f query='
             query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) {
               repository(owner: $owner, name: $repo) {
                 pullRequest(number: $number) {
@@ -239,7 +271,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ needs.resolve-pull-request.outputs.number }}
         run: |
-          count=$(gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
+          eval "$READ_WITH_RETRY"
+          count=$(read_with_retry gh api --paginate "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
             --jq '[.[] | select(.user.login == "github-actions[bot]")
               | (.body | split("\n") | map(gsub("^\\s+|\\s+$"; ""))) as $lines
               | select(($lines | index("<!-- claude-code-review -->")) != null

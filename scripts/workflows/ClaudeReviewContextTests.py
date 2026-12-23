@@ -53,7 +53,8 @@ class ClaudeReviewContextTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             result = subprocess.run(
                 [BASH, "-e", "-o", "pipefail", "-c", STUBS + step["run"]],
-                cwd=directory, env=dict(os.environ, GH_REPO="example/repo", PR_NUMBER="42", REVIEW_HEAD_SHA="head"),
+                cwd=directory, env=dict(os.environ, **workflow["env"], GH_REPO="example/repo", PR_NUMBER="42",
+                                        REVIEW_HEAD_SHA="head"),
                 capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -72,6 +73,134 @@ class ClaudeReviewContextTests(unittest.TestCase):
             self.assertEqual(reply["in_reply_to_id"], root["id"])
             self.assertEqual(read("review-threads.json"),
                              [{"rootCommentNodeId": root["node_id"], "isResolved": True, "isOutdated": False}])
+
+
+# Wraps the stubs above: calls that contain FAIL_MATCH fail FAIL_TIMES times with FAIL_ERROR on
+# stderr and an error body on stdout, as gh does. Each call and each delay is logged.
+FAILURE_STUBS = r'''
+eval "successful_$(declare -f gh)"
+intercept() {
+  local fallback=$1 count
+  shift
+  echo "$*" >> calls.log
+  if [[ "$*" == *"$FAIL_MATCH"* ]]; then
+    count=$(grep -cF -- "$FAIL_MATCH" calls.log)
+    if [ "$count" -le "$FAIL_TIMES" ]; then
+      echo '{"message":"failed response"}'
+      echo "$FAIL_ERROR" >&2
+      return 1
+    fi
+  fi
+  "$fallback" "$@"
+}
+gh() { intercept successful_gh "$@"; }
+git() { intercept : "$@"; }
+sleep() { echo "$1" >> delays.log; }
+'''
+
+UNAVAILABLE = "gh: No server is currently available to service your request. (HTTP 503)"
+ATTEMPTS = 4
+
+# One entry per request in the context step, and the file that holds its response.
+CONTEXT_REQUESTS = {
+    "--json baseRefOid": None,
+    "/compare/": None,
+    "fetch --no-tags": None,
+    "--json title,body": "context.json",
+    "/issues/42/comments": "conversation.json",
+    "/pulls/42/reviews": "reviews.json",
+    "/pulls/42/comments": "inline-comments.json",
+    "api graphql": "review-threads.json",
+}
+
+
+@unittest.skipUnless(BASH and shutil.which("jq"), "a POSIX bash and jq are required")
+class ClaudeReviewRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+    def run_step(self, job, name, match, times, error, stubs=STUBS, **env):
+        step = next(step for step in self.workflow["jobs"][job]["steps"] if step["name"] == name)
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "output").touch()
+            variables = dict(os.environ, **self.workflow["env"], GH_REPO="example/repo", PR_NUMBER="42",
+                             REVIEW_HEAD_SHA="head", GITHUB_OUTPUT=str(root / "output"), FAIL_MATCH=match,
+                             FAIL_TIMES=str(times), FAIL_ERROR=error)
+            variables.update(env)
+            result = subprocess.run([BASH, "-e", "-o", "pipefail", "-c", stubs + FAILURE_STUBS + step["run"]],
+                                    cwd=directory, env=variables, capture_output=True, text=True, timeout=30)
+
+            def lines(file):
+                path = root / file
+                return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+            calls = [line for line in lines("calls.log") if match in line]
+            context = {path.name: path.read_text(encoding="utf-8") for path in (root / "pr-diff").glob("*.json")}
+            return result, len(calls), len(lines("delays.log")), context, "\n".join(lines("output"))
+
+    def context(self, match, times, error):
+        return self.run_step("claude-review", "Write pull request context and diff", match, times, error)
+
+    def test_request_that_recovers_gives_the_same_context(self):
+        expected = self.context("no such request", 0, "")[3]
+        self.assertEqual(set(expected), {name for name in CONTEXT_REQUESTS.values() if name})
+        for match in CONTEXT_REQUESTS:
+            with self.subTest(request=match):
+                result, calls, delays, context, _ = self.context(match, 1, UNAVAILABLE)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((calls, delays), (2, 1))
+                self.assertEqual(context, expected)
+
+    def test_lasting_outage_fails_with_the_github_error(self):
+        for match in CONTEXT_REQUESTS:
+            with self.subTest(request=match):
+                result, calls, delays, context, _ = self.context(match, 99, UNAVAILABLE)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((calls, delays), (ATTEMPTS, ATTEMPTS - 1))
+                self.assertIn(UNAVAILABLE, result.stderr)
+                self.assertNotIn("jq: error", result.stderr)
+                self.assertNotIn("failed response", result.stdout + "".join(context.values()))
+
+    def test_permanent_error_is_not_retried(self):
+        for error in ("gh: Not Found (HTTP 404)",
+                      "gh: Bad credentials (HTTP 401)",
+                      "HTTP 401: Bad credentials (https://api.github.com/graphql)",
+                      "GraphQL: Could not resolve to a PullRequest with the number of 42. (repository.pullRequest)",
+                      "fatal: unable to access 'https://github.com/example/repo/': The requested URL returned error: 403",
+                      "fatal: remote error: upload-pack: not our ref merge-base"):
+            with self.subTest(error=error):
+                result, calls, delays, _, _ = self.context("/issues/42/comments", 99, error)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual((calls, delays), (1, 0))
+                self.assertIn(error, result.stderr)
+
+    def test_temporary_errors_are_retried(self):
+        for error in ("gh: Request Timeout (HTTP 408)",
+                      "gh: Too Many Requests (HTTP 429)",
+                      "HTTP 502: Bad Gateway (https://api.github.com/graphql)",
+                      "error connecting to api.github.com",
+                      "fatal: unable to access 'https://github.com/example/repo/': Could not resolve host: github.com"):
+            with self.subTest(error=error):
+                result, calls, _, _, _ = self.context("/issues/42/comments", 1, error)
+                self.assertEqual((result.returncode, calls), (0, 2), result.stderr)
+
+    def test_pull_request_lookup_is_retried(self):
+        def resolve(times, error):
+            result, calls, _, _, output = self.run_step(
+                "resolve-pull-request", "Resolve pull request", "/pulls?state=open", times, error,
+                stubs=RESOLVE_STUB, EVENT_NAME="workflow_run", HEAD_SHA=SHA, HEAD_OWNER="fork-owner",
+                HEAD_BRANCH="feature/x $(id)", PULLS_OUTPUT="42 someone\n")
+            return result.returncode == 0, calls, output
+
+        self.assertEqual(resolve(1, UNAVAILABLE), (True, 2, "number=42"))
+        self.assertEqual(resolve(99, UNAVAILABLE), (False, ATTEMPTS, ""))
+        self.assertEqual(resolve(99, "gh: Not Found (HTTP 404)"), (False, 1, ""))
+
+    def test_publishing_is_not_retried(self):
+        for step in self.workflow["jobs"]["claude-review"]["steps"]:
+            if step["name"] in ("Run Claude Code Review", "Publish Claude review"):
+                self.assertNotIn("read_with_retry", step.get("run", ""))
 
 
 SHA = "a" * 40
@@ -96,8 +225,8 @@ class ClaudeReviewResolveTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory) / "output"
             output.touch()
-            variables = dict(os.environ, GH_REPO="example/repo", GITHUB_OUTPUT=str(output), EVENT_NAME="workflow_run",
-                             HEAD_SHA=SHA, HEAD_OWNER="fork-owner", HEAD_BRANCH="feature/x $(id)", INPUT_PR_NUMBER="")
+            variables = dict(os.environ, **workflow["env"], GH_REPO="example/repo", GITHUB_OUTPUT=str(output),
+                             EVENT_NAME="workflow_run", HEAD_SHA=SHA, HEAD_OWNER="fork-owner", HEAD_BRANCH="feature/x $(id)", INPUT_PR_NUMBER="")
             variables.update(env)
             result = subprocess.run([BASH, "-c", RESOLVE_STUB + step["run"]], cwd=directory, env=variables,
                                     capture_output=True, text=True, timeout=10)
