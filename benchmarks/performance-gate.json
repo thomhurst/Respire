@@ -265,6 +265,7 @@
       "expected-methods": "StringHit,ExistsHit,HashStringHit,ConcurrentStringHits,EvictAndReadMiss",
       "zero-allocation-methods": "StringHit,ExistsHit,HashStringHit",
       "paths": [
+        "src/Respire/RespireClient.DispatchObservation.cs",
         "src/Respire/RespireClientSideCache*.cs",
         "src/Respire/Internal/ClientCache*.cs",
         "src/Respire/RespireValue.cs"
