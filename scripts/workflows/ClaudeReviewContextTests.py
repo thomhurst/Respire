@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import unittest
@@ -124,6 +125,53 @@ class ClaudeReviewResolveTests(unittest.TestCase):
         result, output = self.resolve(HEAD_SHA="not-a-sha")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(output, "")
+
+
+def cli_options(arguments):
+    """Pair each option with its values. A list keeps a repeated option visible."""
+    options = []
+    for token in shlex.split(arguments):
+        if token.startswith("-"):
+            options.append((token, []))
+        else:
+            options[-1][1].append(token)
+    return options
+
+
+class ClaudeReviewForkPolicyTests(unittest.TestCase):
+    """The review reads code from forks in a job that holds secrets, so its access is fixed here."""
+
+    def setUp(self):
+        workflow = yaml.load(WORKFLOW.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+        self.workflow_permissions = workflow["permissions"]
+        self.job = workflow["jobs"]["claude-review"]
+        self.inputs = next(step for step in self.job["steps"] if step.get("id") == "claude-review")["with"]
+
+    def test_pull_requests_from_forks_are_reviewed(self):
+        # The action skips forks without this input, even with allowed_non_write_users set.
+        self.assertEqual(self.inputs.get("allow_fork_prs"), "true")
+
+    def test_claude_can_only_read_files(self):
+        # Compare every option, so an alias, a repeat or a permission bypass cannot add a tool.
+        options = [option for option in cli_options(self.inputs["claude_args"]) if option[0] != "--json-schema"]
+        self.assertEqual(options, [
+            ("--permission-mode", ["default"]),
+            ("--add-dir", ["pr-head"]),
+            ("--allowedTools", ["Read,Glob,Grep"]),
+            ("--disallowedTools", ["Bash"]),
+        ])
+        # Permission rules in settings would grant tools as well.
+        self.assertNotIn("settings", self.inputs)
+
+    def test_job_permissions_are_minimal(self):
+        self.assertEqual(self.workflow_permissions, {})
+        self.assertEqual(self.job["permissions"], {"contents": "read", "pull-requests": "write"})
+
+    def test_other_claude_workflows_do_not_accept_forks(self):
+        for path in WORKFLOW.parent.glob("*.yml"):
+            if path != WORKFLOW:
+                with self.subTest(workflow=path.name):
+                    self.assertNotIn("allow_fork_prs", path.read_text(encoding="utf-8"))
 
 
 class PosixBashTests(unittest.TestCase):
