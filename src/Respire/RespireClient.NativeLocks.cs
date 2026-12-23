@@ -345,7 +345,8 @@ public sealed partial class RespireClient
                     }
                     finally { reply.Dispose(); }
                 }
-                catch (RespireServerException error) when (error.Message == "ERR syntax error" || IsBareUnknownCommand(error))
+                catch (RespireServerException error) when (ServerErrorReply.IsSyntaxError(error.Message)
+                    || ServerErrorReply.IsUnknownCommand(error.Message))
                 {
                     // All other SET arguments were validated before sending. These replies mean
                     // IFEQ was rejected before execution (Garnet answers a bare "ERR unknown command"),
@@ -365,7 +366,7 @@ public sealed partial class RespireClient
                             new Cmd3(RespireCommands.String.DELEX.Verb, key, "IFEQ", token), sendAsking, cancellationToken, mutationFence, observation)
                         .ConfigureAwait(false);
                 }
-                catch (RespireServerException error) when (IsUnknownLockCommand(error, "DELEX"))
+                catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
                 {
                     capabilities.Reject(LockCapability.Delex);
                     observation.Handled(error);
@@ -380,7 +381,7 @@ public sealed partial class RespireClient
                             new Cmd2(RespireCommands.String.DELIFEQ.Verb, key, token), sendAsking, cancellationToken, mutationFence, observation)
                         .ConfigureAwait(false);
                 }
-                catch (RespireServerException error) when (IsUnknownLockCommand(error, "DELIFEQ"))
+                catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
                 {
                     capabilities.Reject(LockCapability.Delifeq);
                     observation.Handled(error);
@@ -422,16 +423,4 @@ public sealed partial class RespireClient
         }
         finally { reply.Dispose(); }
     }
-
-    private static bool IsUnknownLockCommand(RespireServerException error, string command)
-        => IsBareUnknownCommand(error)
-            || (error.Code == "ERR"
-                // Azure Managed Redis sends nothing after the quoted name for commands its proxy does not know.
-                && (error.Message.Equals($"ERR unknown command '{command}'", StringComparison.OrdinalIgnoreCase)
-                    || error.Message.StartsWith($"ERR unknown command '{command}',", StringComparison.OrdinalIgnoreCase)
-                    || error.Message.StartsWith($"ERR unknown command `{command}`,", StringComparison.OrdinalIgnoreCase)));
-
-    // Garnet rejects unsupported commands and options before execution with this exact reply.
-    private static bool IsBareUnknownCommand(RespireServerException error)
-        => error.Message == "ERR unknown command";
 }

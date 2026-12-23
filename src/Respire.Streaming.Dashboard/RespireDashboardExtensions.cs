@@ -242,7 +242,7 @@ public static class RespireDashboardExtensions
                 context.Response.Headers.Location = returnPath.TrimEnd('/') + "/";
             }
             // Scheduling preflight uses Lua error(), whose outer code is ERR.
-            catch (RespireServerException exception) when (exception.Code == "NOPERM"
+            catch (RespireServerException exception) when (exception.Code == RespireErrorCodes.NoPerm
                 || exception.Message.Contains(
                     "NOPERM job scheduling requires Redis 7.0 and queue command permissions", StringComparison.Ordinal))
             {

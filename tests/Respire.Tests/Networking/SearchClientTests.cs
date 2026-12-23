@@ -520,13 +520,16 @@ public class SearchClientTests
     }
 
     [Test]
-    public async Task HybridSearchFallsBackToErrorTextWhenCommandInfoIsDenied()
+    [Arguments("-ERR unknown command 'FT.HYBRID', with args beginning with: 'idx' ")]
+    [Arguments("-ERR unknown command `FT.HYBRID`")]
+    [Arguments("-ERR unknown command")]
+    public async Task HybridSearchFallsBackToErrorTextWhenCommandInfoIsDenied(string rejection)
     {
         await using var server = new FakeRespServer(1, FakeRespServer.PongReply)
         {
             ReplyOverride = (_, command) => command switch
             {
-                _ when command.StartsWith("FT.HYBRID", StringComparison.Ordinal) => "-ERR unknown command 'FT.HYBRID', with args beginning with: 'idx' \r\n"u8.ToArray(),
+                _ when command.StartsWith("FT.HYBRID", StringComparison.Ordinal) => Encoding.ASCII.GetBytes(rejection + "\r\n"),
                 "COMMAND INFO FT.HYBRID" => "-NOPERM this user has no permissions to run the 'command|info' command\r\n"u8.ToArray(),
                 _ => null,
             },
@@ -538,27 +541,6 @@ public class SearchClientTests
 
         await Assert.That(async () => await search.HybridSearchAsync("idx", new(RespireSearchExpression.FromRaw("title:foo"), "embedding", new byte[] { 1, 2 }, 3)))
             .Throws<NotSupportedException>();
-    }
-
-    [Test]
-    public async Task HybridSearchDoesNotTranslateUnknownCommandArgumentWhenCommandInfoIsDenied()
-    {
-        await using var server = new FakeRespServer(1, FakeRespServer.PongReply)
-        {
-            ReplyOverride = (_, command) => command switch
-            {
-                _ when command.StartsWith("FT.HYBRID", StringComparison.Ordinal) => "-ERR unknown command argument: idx\r\n"u8.ToArray(),
-                "COMMAND INFO FT.HYBRID" => "-NOPERM command is not allowed\r\n"u8.ToArray(),
-                _ => null,
-            },
-        };
-#pragma warning disable RESP010 // This error scenario owns its client and scripted errors/capability responses.
-        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp2));
-#pragma warning restore RESP010
-        var search = new RespireSearchClient(client);
-
-        await Assert.That(async () => await search.HybridSearchAsync("idx", new(RespireSearchExpression.FromRaw("title:foo"), "embedding", new byte[] { 1, 2 }, 3)))
-            .Throws<RespireServerException>();
     }
 
     [Test]

@@ -30,16 +30,18 @@ jobs:
         # The platform minimum counts executed tests, excluding documented skips.
         include:
           - server: garnet
-            minimum-tests: 13
+            minimum-tests: 17
+          - server: garnet-2.2.15
+            minimum-tests: 17
           - server: dragonfly
-            minimum-tests: 14
+            minimum-tests: 18
           - server: keydb
-            minimum-tests: 12
+            minimum-tests: 16
           - server: valkey92
-            minimum-tests: 14
+            minimum-tests: 18
           - server: kividb
             # The Lua image runs all scenarios; no documented skips.
-            minimum-tests: 17
+            minimum-tests: 21
     env:
       RESPIRE_COMPATIBILITY_SERVER: ${{ matrix.server }}
       DOCKER_HOST: unix:///var/run/docker.sock

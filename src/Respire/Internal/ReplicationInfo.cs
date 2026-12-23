@@ -13,8 +13,7 @@ internal static class ReplicationInfo
     /// unknown (renamed or disabled) command. Other errors are real answers from the node.
     /// </summary>
     internal static bool IsCommandUnavailable(string error)
-        => error.StartsWith("NOPERM", StringComparison.OrdinalIgnoreCase)
-            || error.StartsWith("ERR unknown command", StringComparison.OrdinalIgnoreCase);
+        => ServerErrorReply.IsPermissionDenied(error) || ServerErrorReply.IsUnknownCommand(error);
 
     /// <summary>
     /// Returns the value of <paramref name="field"/> (for example <c>role</c> or

@@ -840,11 +840,10 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
     }
 
     internal static bool IsDefinitiveCorrectionOrderingFailure(RespireServerException exception)
-        => exception.Code == RespireErrorCodes.NoPerm ||
-           exception.Code == RespireErrorCodes.Err &&
-           (exception.Message.Contains("unknown command", StringComparison.OrdinalIgnoreCase) ||
-            exception.Message.Contains("unknown subcommand", StringComparison.OrdinalIgnoreCase) ||
-            exception.Message.Contains("wrong number of arguments", StringComparison.OrdinalIgnoreCase));
+        => exception.Code == RespireErrorCodes.NoPerm
+            || ServerErrorReply.IsUnknownCommand(exception.Message)
+            || (exception.Code == RespireErrorCodes.Err
+                && exception.Message.Contains("wrong number of arguments", StringComparison.OrdinalIgnoreCase));
 
     private void ThrowIfCorrectionOrderingUnavailable()
     {

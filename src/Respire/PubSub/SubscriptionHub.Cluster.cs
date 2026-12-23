@@ -451,7 +451,7 @@ internal sealed partial class SubscriptionHub
 
                     return;
                 }
-                catch (RespireServerException error) when ((error.Code is RespireErrorCodes.Moved or RespireErrorCodes.Ask)
+                catch (RespireServerException error) when (ClusterRouter.IsRedirect(error)
                     && redirect < ClusterRouter.RedirectLimit)
                 {
                     if (!observation.IsEmpty)

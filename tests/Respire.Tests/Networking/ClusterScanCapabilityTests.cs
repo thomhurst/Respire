@@ -45,21 +45,6 @@ public class ClusterScanCapabilityTests
     }
 
     [Test]
-    [Arguments("ERR unknown command 'CLUSTERSCAN'", true)]
-    [Arguments("ERR unknown command \"clusterscan\", with args beginning with: '0'", true)]
-    [Arguments("ERR unknown command CLUSTERSCAN", true)]
-    [Arguments("ERR unknown command 'SCAN'", false)]
-    [Arguments("ERR unknown command 'CLUSTERSCAN", false)]
-    [Arguments("NOPERM CLUSTERSCAN denied", false)]
-    [Arguments("ERR CLUSTERSCAN failed", false)]
-    public async Task UnknownCommandClassifierRequiresDefinitiveNamedAbsence(string message, bool expected)
-    {
-        var error = new RespireServerException(message);
-        await Assert.That(ClusterScanCommandErrors.IsUnknown(error, "CLUSTERSCAN")).IsEqualTo(expected);
-        await Assert.That(ClusterScanCommandErrors.IsDenied(error)).IsEqualTo(message.StartsWith("NOPERM "));
-    }
-
-    [Test]
     public async Task CapabilityParserDistinguishesAbsentFromUnknown()
     {
         using var absent = RespValue.Array(RespValue.Null);

@@ -67,7 +67,7 @@ internal sealed partial class KeyCommands
                     cancellationToken, observation: recovery.Observation, sendAsking: asking).ConfigureAwait(false);
                 return new(reply, redirected, Unsupported: false);
             }
-            catch (RespireServerException error) when (ClusterScanCommandErrors.IsUnknown(error, "CLUSTERSCAN"))
+            catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
             {
                 // This is evidence about the actual destination, never about the redirect source.
                 recovery.Observation.Handled(error);

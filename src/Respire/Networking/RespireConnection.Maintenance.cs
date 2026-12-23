@@ -145,8 +145,8 @@ internal sealed partial class RespireConnection
                 var error = reply.GetErrorMessage();
 
                 if (options.MaintenanceNotifications == RespireMaintenanceNotificationMode.Auto
-                    && (IsUnsupportedMaintenanceError(error)
-                        || (options.MaintenanceNotificationsDefaulted && error.StartsWith("NOPERM", StringComparison.Ordinal))))
+                    && (ServerErrorReply.IsUnknownCommand(error)
+                        || (options.MaintenanceNotificationsDefaulted && ServerErrorReply.IsPermissionDenied(error))))
                 {
                     return;
                 }
@@ -167,11 +167,6 @@ internal sealed partial class RespireConnection
             throw;
         }
     }
-
-    private static bool IsUnsupportedMaintenanceError(string error)
-        => error.StartsWith("ERR ", StringComparison.Ordinal)
-            && (error.Contains("unknown subcommand", StringComparison.OrdinalIgnoreCase)
-                || error.Contains("unknown command", StringComparison.OrdinalIgnoreCase));
 
     private void DisableMaintenance()
     {

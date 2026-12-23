@@ -174,7 +174,7 @@ public static class RespireHashModelIO
                         throw new RespireProtocolException("Unconditional HSETEX must return 1.");
                     }
                 }
-                catch (RespireServerException error) when (error.Message.StartsWith("ERR unknown command 'HSETEX'", StringComparison.OrdinalIgnoreCase))
+                catch (RespireServerException error) when (Internal.ServerErrorReply.IsUnknownCommand(error.Message))
                 {
                     throw new NotSupportedException("Generated field expiry requires HSETEX (Redis 8.0+). Opt in to HSetThenExpire for Redis 7.4+.", error);
                 }

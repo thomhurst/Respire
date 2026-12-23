@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Containers;
 using FluentAssertions;
+using Respire.Coordination;
 using Respire.Testing.Containers;
 using TUnit.Core;
 using TUnit.Core.Interfaces;
@@ -12,7 +13,7 @@ namespace Respire.IntegrationTests;
 // Opt in before fixture initialization, so ordinary CI never pulls these images.
 [AttributeUsage(AttributeTargets.Class)]
 public sealed class ServerCompatibilityOnlyAttribute() : SkipAttribute(
-    "Set RESPIRE_COMPATIBILITY_SERVER to garnet, dragonfly, keydb, valkey92, or kividb to run the compatibility suite.")
+    "Set RESPIRE_COMPATIBILITY_SERVER to garnet, garnet-2.2.15, dragonfly, keydb, valkey92, or kividb to run the compatibility suite.")
 {
     public override Task<bool> ShouldSkip(TestRegisteredContext context)
         => Task.FromResult(string.IsNullOrEmpty(Environment.GetEnvironmentVariable("RESPIRE_COMPATIBILITY_SERVER")));
@@ -20,13 +21,19 @@ public sealed class ServerCompatibilityOnlyAttribute() : SkipAttribute(
 
 public sealed class CompatibleServer : IAsyncInitializer, IAsyncDisposable
 {
+    // The unsupported-command reply changed between these versions: 2.2.12 omits the command name and 2.2.15 includes it.
     private const string GarnetImage = "ghcr.io/microsoft/garnet:2.2.12";
+    private const string NamedErrorGarnetImage = "ghcr.io/microsoft/garnet:2.2.15";
     private const string KiviDbImage = "kividb/kividb:v1.1.2-lua";
     // Overriding the image command also replaces its protected-mode opt-out.
     private static readonly string[] KiviDbCommand =
         ["--port", "6379", "--protected-mode", "no", "--threads", "1", "--io-model", "tokio"];
 
     public static string Name => Environment.GetEnvironmentVariable("RESPIRE_COMPATIBILITY_SERVER") ?? "";
+
+    public static bool IsGarnet => Name is "garnet" or "garnet-2.2.15";
+
+    private static string SelectedGarnetImage => Name == "garnet" ? GarnetImage : NamedErrorGarnetImage;
     private IContainer? _container;
 
     public RespireOptions Options(RespireProtocol protocol) => new()
@@ -60,12 +67,12 @@ public sealed class CompatibleServer : IAsyncInitializer, IAsyncDisposable
             }
 
             var portText = port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var containerPort = Name == "garnet" ? port : 6379;
+            var containerPort = IsGarnet ? port : 6379;
             ContainerBuilder builder;
 
-            if (Name == "garnet")
+            if (IsGarnet)
             {
-                builder = new ContainerBuilder(GarnetImage)
+                builder = new ContainerBuilder(SelectedGarnetImage)
                 .WithCommand("--cluster", "--port", portText,
                     "--cluster-announce-ip", "127.0.0.1", "--memory", "128m", "--page", "4m", "--segment", "16m", "--index", "8m");
             }
@@ -126,7 +133,7 @@ public sealed class CompatibleServer : IAsyncInitializer, IAsyncDisposable
     {
         var (image, command) = Name switch
         {
-            "garnet" => (GarnetImage, new[]
+            "garnet" or "garnet-2.2.15" => (SelectedGarnetImage, new[]
             { "--lua", "--lua-transaction-mode", "--memory", "128m", "--page", "4m", "--segment", "16m", "--index", "8m" }
                 .Concat(cluster ? ["--cluster"] : Array.Empty<string>()).ToArray()),
             "dragonfly" => ("docker.dragonflydb.io/dragonflydb/dragonfly:v2.0.0", new[]
@@ -304,6 +311,35 @@ public class ServerCompatibilityTests(CompatibleServer server)
     [Test]
     [Arguments(RespireProtocol.Resp2)]
     [Arguments(RespireProtocol.Resp3)]
+    public async Task LocksWorkWithOrWithoutNativeCommands(RespireProtocol protocol)
+    {
+        await using var client = await RespireClient.ConnectAsync(server.Options(protocol));
+        var key = $"compat:lock:{Guid.NewGuid():N}";
+        RespireLockToken owner = "owner";
+        (await client.Locks.TryTakeAsync(key, owner, TimeSpan.FromSeconds(30))).Should().BeTrue();
+        (await client.Locks.ResetExpiryAsync(key, owner, TimeSpan.FromMinutes(1))).Should().BeTrue();
+        (await client.Locks.ReleaseAsync(key, "other")).Should().BeFalse();
+        (await client.Locks.ReleaseAsync(key, owner)).Should().BeTrue();
+        (await client.Keys.ExistsAsync(key)).Should().BeFalse();
+    }
+
+    [Test]
+    [Arguments(RespireProtocol.Resp2)]
+    [Arguments(RespireProtocol.Resp3)]
+    public async Task CountdownLatchWorksWithOrWithoutReadOnlyScripts(RespireProtocol protocol)
+    {
+        await using var client = await RespireClient.ConnectAsync(server.Options(protocol));
+        var coordination = new RespireCoordination(client);
+        var key = $"compat:latch:{Guid.NewGuid():N}";
+        var created = await coordination.CreateCountdownLatchAsync(key, 1);
+        var joined = await coordination.JoinCountdownLatchAsync(key);
+        joined!.Generation.Should().Be(created.Generation);
+        (await joined.CountDownAsync()).Should().Be(0);
+    }
+
+    [Test]
+    [Arguments(RespireProtocol.Resp2)]
+    [Arguments(RespireProtocol.Resp3)]
     public async Task Transactions(RespireProtocol protocol)
     {
         await using var client = await RespireClient.ConnectAsync(server.Options(protocol));
@@ -321,7 +357,7 @@ public class ServerCompatibilityTests(CompatibleServer server)
     [Test]
     public async Task ClientSideCacheInvalidation()
     {
-        Skip.When(CompatibleServer.Name == "garnet", "Garnet 2.2.12 rejects CLIENT TRACKING with ERR unknown subcommand 'TRACKING'.");
+        Skip.When(CompatibleServer.IsGarnet, "Garnet rejects CLIENT TRACKING with ERR unknown subcommand 'TRACKING'.");
         var options = server.Options(RespireProtocol.Resp3);
         await using var writer = await RespireClient.ConnectAsync(options);
         await using var cached = await RespireClient.ConnectAsync(options with { ClientSideCache = new() });
