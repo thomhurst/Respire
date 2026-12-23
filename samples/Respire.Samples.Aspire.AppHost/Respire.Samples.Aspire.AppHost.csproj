@@ -14,5 +14,8 @@
     <!-- Stay on patched v3: Aspire's StreamJsonRpc dependency uses pre-v4 formatter APIs. -->
     <PackageVersion Update="MessagePack" Version="$(LegacyMessagePackVersion)" />
     <PackageReference Include="MessagePack" />
+    <!-- Aspire.Hosting 17.0.2 depends on YamlDotNet 18.1.0, which has a high severity advisory
+         (GHSA-r5w3-c3gf-w53h). Remove this once Aspire depends on 18.1.2 or later. -->
+    <PackageReference Include="YamlDotNet" />
   </ItemGroup>
 </Project>
