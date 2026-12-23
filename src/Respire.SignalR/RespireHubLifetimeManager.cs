@@ -36,7 +36,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
     private readonly ConcurrentDictionary<HubConnectionContext, ConnectionWriter> _writers = new();
     private readonly RedisSubscriptionManager _groups = new RedisSubscriptionManager();
     private readonly RedisSubscriptionManager _users = new RedisSubscriptionManager();
-    private readonly GroupUserQueries _groupUserQueries = new();
+    private readonly GroupQueries _groupQueries = new();
     private readonly RespirePubSub _bus;
     private readonly ILogger _logger;
     private readonly RespireSignalROptions _options;
@@ -507,7 +507,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         // Local membership is removed even if the last Redis unsubscribe fails.
         if (feature.Groups.Remove(groupName))
         {
-            _groupUserQueries.RecordLeave(groupName, connection);
+            _groupQueries.RecordLeave(groupName, connection);
         }
 
         return _groups.RemoveSubscriptionAsync(_channels.Group(groupName), connection, this, static (state, channelName) =>
@@ -1242,7 +1242,7 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
 
     private HashSet<string> GetLocalUsersInGroups(string[] groupNames)
     {
-        using var query = _groupUserQueries.Start(groupNames);
+        using var query = _groupQueries.StartUsers(groupNames);
 
         foreach (string groupName in groupNames)
         {
@@ -1252,29 +1252,35 @@ public sealed class RespireHubLifetimeManager<THub> : HubLifetimeManager<THub>, 
         return query.Complete();
     }
 
-    internal GroupUserQueries GroupUserQueries => _groupUserQueries;
+    internal GroupQueries GroupQueries => _groupQueries;
 
-    internal void AddLocalUsersInGroup(GroupUserQueries.Query query, string groupName)
-        => query.Add(_groups.GetConnections(_channels.Group(groupName)));
+    internal void AddLocalUsersInGroup(GroupQueries.Query query, string groupName)
+        => query.AddUsers(_groups.GetConnections(_channels.Group(groupName)));
 
     private async Task<HashSet<string>> GetLocalGroupsOfUserAsync(string userId, CancellationToken cancellationToken)
     {
-        var groups = new HashSet<string>(StringComparer.Ordinal);
+        using var query = _groupQueries.StartGroups(userId);
 
         foreach (var connection in _users.GetConnections(_channels.User(userId)))
         {
-            var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
-            // Waits for a change in progress, so a connection part way through a move is not missed.
-            await feature.GroupLock.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
-            {
-                groups.UnionWith(feature.Groups);
-            }
-            finally { feature.GroupLock.Release(); }
+            await AddLocalGroupsOfConnectionAsync(query, connection, cancellationToken).ConfigureAwait(false);
         }
 
-        return groups;
+        return query.Complete();
+    }
+
+    internal static async Task AddLocalGroupsOfConnectionAsync(GroupQueries.Query query, HubConnectionContext connection,
+        CancellationToken cancellationToken)
+    {
+        var feature = connection.Features.GetRequiredFeature<IRedisFeature>();
+        // Waits for a change in progress, so a connection part way through a move is not missed.
+        await feature.GroupLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            query.AddGroups(feature.Groups);
+        }
+        finally { feature.GroupLock.Release(); }
     }
 
     private const string SharedSubscriptionMessage =

@@ -41,20 +41,17 @@ public interface IRespireHubUserGroups<THub> where THub : Hub
     /// join path must check access as it is after the change. Outside Cluster, groups that no connection is in cause
     /// no request to another server. Throws <see cref="TimeoutException"/>, rather than return a partial list, if a
     /// server does not answer within <see cref="RespireSignalROptions.GroupAckTimeout"/>, which includes Respire
-    /// servers too old to support lists. An implementation that does not override this method throws
-    /// <see cref="NotSupportedException"/>.</remarks>
+    /// servers too old to support lists.</remarks>
     Task<IReadOnlyList<string>> GetUsersInGroupsAsync(IReadOnlyList<string> groupNames,
-        CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"This implementation does not support {nameof(GetUsersInGroupsAsync)}.");
+        CancellationToken cancellationToken = default);
 
     /// <summary>Returns each group that any of the user's connections is in, on any server, once and in no particular order.</summary>
-    /// <remarks>A group that a connection joins after its server answers is not listed. Outside Cluster, a user without
+    /// <remarks>A group that the user leaves during the call can be listed. A group that a connection joins after its
+    /// server answers is not. Outside Cluster, a user without
     /// connections causes no request to another server. Throws <see cref="TimeoutException"/>, rather than return a
     /// partial list, if a server does not answer within <see cref="RespireSignalROptions.GroupAckTimeout"/>, which
-    /// includes Respire servers too old to support lists. An implementation that does not override this method throws
-    /// <see cref="NotSupportedException"/>.</remarks>
-    Task<IReadOnlyList<string>> GetGroupsOfUserAsync(string userId, CancellationToken cancellationToken = default)
-        => throw new NotSupportedException($"This implementation does not support {nameof(GetGroupsOfUserAsync)}.");
+    /// includes Respire servers too old to support lists.</remarks>
+    Task<IReadOnlyList<string>> GetGroupsOfUserAsync(string userId, CancellationToken cancellationToken = default);
 }
 
 internal sealed class RespireHubUserGroups<THub>(HubLifetimeManager<THub> manager)

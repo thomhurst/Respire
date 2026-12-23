@@ -122,7 +122,7 @@ public class GroupMemberTests(RedisTestContainer fixture)
         var moves = host.Application.Services.GetRequiredService<IRespireHubUserGroupMoves<BackplaneTestHub>>();
         var manager = (RespireHubLifetimeManager<BackplaneTestHub>)host.Manager;
 
-        using var query = manager.GroupUserQueries.Start(["editors", "readers"]);
+        using var query = manager.GroupQueries.StartUsers(["editors", "readers"]);
         manager.AddLocalUsersInGroup(query, "editors");
         await moves.MoveUserBetweenGroupsAsync("alice", "readers", "editors");
         manager.AddLocalUsersInGroup(query, "readers");
@@ -131,6 +131,33 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await host.Manager.RemoveFromGroupAsync(bob.Id, "other");
         await host.Manager.RemoveFromGroupAsync(bob.Id, "readers");
         await Assert.That(query.Complete()).IsEquivalentTo(["alice"]);
+    }
+
+    [Test]
+    public async Task GroupsThatPassBetweenAUsersConnectionsDuringAReadAreListed()
+    {
+        await using var redis = new RespireFakeServer();
+        await using var host = await BackplaneHost.StartAsync("fake", Guid.NewGuid().ToString("N"), false, false,
+            createOptions: redis.CreateOptions);
+        await using var first = await host.ConnectAsync("alice", false);
+        await using var second = await host.ConnectAsync("alice", false);
+        await using var bob = await host.ConnectAsync("bob", false);
+        await host.Manager.AddToGroupAsync(first.Id, "first");
+        await host.Manager.AddToGroupAsync(second.Id, "second");
+        await host.Manager.AddToGroupAsync(second.Id, "room");
+        await host.Manager.AddToGroupAsync(bob.Id, "other");
+        var manager = (RespireHubLifetimeManager<BackplaneTestHub>)host.Manager;
+        var firstConnection = manager.Groups.GetConnections(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, "first")).Single();
+        var secondConnection = manager.Groups.GetConnections(RedisChannels.Group(typeof(BackplaneTestHub).FullName!, "second")).Single();
+
+        using var query = manager.GroupQueries.StartGroups("alice");
+        await RespireHubLifetimeManager<BackplaneTestHub>.AddLocalGroupsOfConnectionAsync(query, firstConnection, default);
+        await host.Manager.AddToGroupAsync(first.Id, "room");
+        await host.Manager.RemoveFromGroupAsync(second.Id, "room");
+        await host.Manager.RemoveFromGroupAsync(bob.Id, "other");
+        await RespireHubLifetimeManager<BackplaneTestHub>.AddLocalGroupsOfConnectionAsync(query, secondConnection, default);
+
+        await Assert.That(query.Complete()).IsEquivalentTo(["first", "second", "room"]);
     }
 
     [Test]
@@ -162,7 +189,8 @@ public class GroupMemberTests(RedisTestContainer fixture)
 
         await holding;
         await moving.WaitAsync(TimeSpan.FromSeconds(10));
-        await Assert.That(await listing.WaitAsync(TimeSpan.FromSeconds(10))).IsEquivalentTo(["readers"]);
+        // The move leaves the source while the query runs, so the source can be listed too.
+        await Assert.That(await listing.WaitAsync(TimeSpan.FromSeconds(10))).Contains("readers");
     }
 
     [Test]
@@ -197,15 +225,6 @@ public class GroupMemberTests(RedisTestContainer fixture)
     }
 
     [Test]
-    public async Task ImplementationsWithoutListsStillCompileAndRejectThem()
-    {
-        IRespireHubUserGroups<BackplaneTestHub> groups = new UserGroupsWithoutLists();
-
-        await Assert.That(async () => await groups.GetUsersInGroupsAsync(["room"])).ThrowsExactly<NotSupportedException>();
-        await Assert.That(async () => await groups.GetGroupsOfUserAsync("alice")).ThrowsExactly<NotSupportedException>();
-    }
-
-    [Test]
     public async Task AcknowledgementNamesAreMergedUntilTheWaitCompletes()
     {
         using var acks = new AckHandler();
@@ -219,20 +238,6 @@ public class GroupMemberTests(RedisTestContainer fixture)
         await wait.WaitAsync(TimeSpan.FromSeconds(10));
         acks.TriggerAck(1, ["late"]);
         await Assert.That(names).IsEquivalentTo(["a", "b", "c"]);
-    }
-
-    // Has only the members that the interface had when it was first released.
-    private sealed class UserGroupsWithoutLists : IRespireHubUserGroups<BackplaneTestHub>
-    {
-        public Task AddUserToGroupAsync(string userId, string groupName, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
-
-        public Task RemoveUserFromGroupAsync(string userId, string groupName, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
-
-        public Task SendGroupExceptUsersAsync(string groupName, string methodName, object?[] args,
-            IReadOnlyList<string> excludedUserIds, CancellationToken cancellationToken = default)
-            => Task.CompletedTask;
     }
 
     private sealed class CountPublishes : RespireCommandHook
