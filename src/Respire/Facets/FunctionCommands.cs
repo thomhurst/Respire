@@ -596,7 +596,7 @@ internal sealed class FunctionCommands(RespireClient client) : IRespireFunctionC
                 observation: observation).ConfigureAwait(false);
         }
 
-        var connections = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation).ConfigureAwait(false);
+        var connections = await client.GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation).ConfigureAwait(false);
 
         if (connections.Length == 0)
         {

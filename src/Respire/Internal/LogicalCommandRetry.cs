@@ -156,7 +156,7 @@ internal static class LogicalCommandRetry
         RespireTelemetry.RecordCommandRetry(category, "attempted");
     }
 
-    private static void ThrowIfStopped(string operation, TimeSpan? commandTimeout, CancellationToken token, CommandDeadline deadline)
+    internal static void ThrowIfStopped(string operation, TimeSpan? commandTimeout, CancellationToken token, CommandDeadline deadline)
     {
         token.ThrowIfCancellationRequested();
 

@@ -348,16 +348,76 @@ public sealed partial class RespireClient
         return RespValue.Integer(total);
     }
 
-    private async ValueTask<TResult> MergeClusterPartitionsAsync<TCommand, TState, TResult>(string operation,
+    private ValueTask<TResult> MergeClusterPartitionsAsync<TCommand, TState, TResult>(string operation,
         TCommand command, ClusterPartition[] groups, CancellationToken cancellationToken, RespireCommandFlags flags,
         bool allowReadFrom, RespireTelemetry.ErrorObservation observation, TState state,
         PartitionMerger<TState, TResult> merge, bool cachedMGet = false)
+        where TCommand : struct, IRespCommand
+        => NeedsInitialFanOutConnection
+            ? ConnectAndMergeClusterPartitionsAsync(operation, command, groups, cancellationToken, flags, allowReadFrom,
+                observation, state, merge, cachedMGet)
+            : MergeClusterPartitionsCoreAsync(operation, command, groups, cancellationToken, flags, allowReadFrom,
+                observation, state, merge, cachedMGet, budget: null);
+
+    /// <summary>The command budget that retried parts share with the connection made before the split.</summary>
+    private sealed class InitialFanOutBudget(CancellationToken callerToken, TimeSpan timeout)
+    {
+        internal CancellationToken CallerToken => callerToken;
+
+        internal TimeSpan Timeout => timeout;
+    }
+
+    private async ValueTask<TResult> ConnectAndMergeClusterPartitionsAsync<TCommand, TState, TResult>(string operation,
+        TCommand command, ClusterPartition[] groups, CancellationToken cancellationToken, RespireCommandFlags flags,
+        bool allowReadFrom, RespireTelemetry.ErrorObservation observation, TState state,
+        PartitionMerger<TState, TResult> merge, bool cachedMGet)
+        where TCommand : struct, IRespCommand
+    {
+        // Only retried parts bound connection setup by CommandTimeout. Routed reads are not retried here.
+        var routedRead = allowReadFrom && _readFrom != RespireReadFrom.Primary && command.ReadKind != ReadCommandKind.None;
+        var budget = !routedRead && CanRetryCluster(in command) && _core.Options.CommandTimeout is { } commandTimeout
+            ? new InitialFanOutBudget(cancellationToken, commandTimeout) : null;
+        var deadline = budget is null ? default : LogicalCommandRetry.CreateDeadline(budget.Timeout);
+        using var timer = CommandTimeoutCancellation.CreateForDeadline(cancellationToken, deadline, out var token);
+        await _core.PrepareInitialFanOutAsync(token).ConfigureAwait(false);
+
+        try
+        {
+            return await MergeClusterPartitionsCoreAsync(operation, command, groups, token, flags, allowReadFrom,
+                observation, state, merge, cachedMGet, budget).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (budget is not null
+            && CommandTimeoutCancellation.IsFromLinkedToken(error, cancellationToken, token))
+        {
+            throw new OperationCanceledException(error.Message, error, cancellationToken);
+        }
+    }
+
+    // A part that outlives the shared budget reports the same timeout as one that spends its own.
+    private static async Task<RespValue> ReportBudgetTimeoutAsync(Task<RespValue> part, string operation, int slot,
+        InitialFanOutBudget budget, RespireTelemetry.FanOutLegObservation leg)
+    {
+        try
+        {
+            return await part.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException error) when (!budget.CallerToken.IsCancellationRequested)
+        {
+            throw new RespireClusterPartitionException(operation, slot, leg.LegEndpoint,
+                new RespireTimeoutException(operation, budget.Timeout, error));
+        }
+    }
+
+    private async ValueTask<TResult> MergeClusterPartitionsCoreAsync<TCommand, TState, TResult>(string operation,
+        TCommand command, ClusterPartition[] groups, CancellationToken cancellationToken, RespireCommandFlags flags,
+        bool allowReadFrom, RespireTelemetry.ErrorObservation observation, TState state,
+        PartitionMerger<TState, TResult> merge, bool cachedMGet, InitialFanOutBudget? budget)
         where TCommand : struct, IRespCommand
     {
         try
         {
             ObjectDisposedException.ThrowIf(_core.Disposed, this);
-            cancellationToken.ThrowIfCancellationRequested();
+            (budget?.CallerToken ?? cancellationToken).ThrowIfCancellationRequested();
             var verb = operation switch
             {
                 "MGET" => Verbs.MGet,
@@ -368,7 +428,6 @@ public sealed partial class RespireClient
                 "TOUCH" => Verbs.Touch,
                 _ => throw new InvalidOperationException("Unsupported split command."),
             };
-            await PrepareInitialFanOutAsync(cancellationToken).ConfigureAwait(false);
             var legs = RespireTelemetry.FanOutLegObservation.Create(groups.Length, observation);
             var tasks = new Task<RespValue>[groups.Length];
 
@@ -376,6 +435,11 @@ public sealed partial class RespireClient
             {
                 tasks[index] = SendClusterPartitionAsync(operation, command, verb, groups[index], cancellationToken,
                     flags, allowReadFrom, legs[index], cachedMGet);
+
+                if (budget is not null)
+                {
+                    tasks[index] = ReportBudgetTimeoutAsync(tasks[index], operation, groups[index].Slot, budget, legs[index]);
+                }
             }
 
             try

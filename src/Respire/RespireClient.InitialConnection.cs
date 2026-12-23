@@ -1,4 +1,5 @@
 using Respire.Internal;
+using Respire.Networking;
 
 namespace Respire;
 
@@ -18,12 +19,22 @@ public sealed partial class RespireClient
     }
 
     /// <summary>
-    /// Connects a cold Cluster client once before a fail-fast command splits into parallel parts.
-    /// Otherwise the first part would make the attempt and the others would be rejected.
+    /// Selects every Cluster primary for a command that runs on all of them. Commands use this rather than
+    /// the router's own method, which also serves discovery and does not apply the fail-fast check.
     /// </summary>
-    internal ValueTask PrepareInitialFanOutAsync(CancellationToken cancellationToken)
-        => _backlogPolicy == RespireBacklogPolicy.FailFast && !_core.HasConnectedInitially
-            ? _core.PrepareInitialFanOutAsync(cancellationToken) : default;
+    internal ValueTask<RespireConnection[]> GetMasterConnectionsAsync(ClusterRouter cluster, CancellationToken cancellationToken,
+        ClusterRouter.DiscoveryRound? discovery, RespireTelemetry.ErrorObservation observation)
+    {
+        AdmitInitialDispatch(cancellationToken);
+        return cluster.GetMasterConnectionsAsync(cancellationToken, discovery, observation);
+    }
+
+    /// <summary>
+    /// Whether a fail-fast command must connect a cold Cluster client once before it splits into parallel
+    /// parts. Otherwise the first part would make the attempt and the others would be rejected.
+    /// </summary>
+    internal bool NeedsInitialFanOutConnection
+        => _backlogPolicy == RespireBacklogPolicy.FailFast && !_core.HasConnectedInitially;
 
     /// <summary>
     /// The view that startup and health probes use to make the initial connection. Their purpose is

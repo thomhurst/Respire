@@ -142,6 +142,30 @@ public class InitialConnectionFailFastTests
     }
 
     [Test]
+    [Arguments("script-flush")]
+    [Arguments("script-flush-fire-and-forget")]
+    [Arguments("script-load")]
+    [Arguments("function-flush")]
+    [Arguments("database-size")]
+    [Arguments("flush-all")]
+    [Arguments("cluster-scan")]
+    [Arguments("protected-scan")]
+    [Arguments("sharded-subscribers")]
+    public async Task ClusterWideCommandRejectsWhileDiscoveryRuns(string surface)
+    {
+        await using var fixture = new Fixture(cluster: true, configure: options => options with { AllowAdmin = true });
+        var first = fixture.Client.GetStringAsync("first").AsTask();
+        await fixture.Dialled.Task.WaitAsync(Limit);
+
+        await Assert.That(async () => await SendClusterWideAsync(fixture.Client, surface).WaitAsync(Limit / 2))
+            .Throws<RespireConnectionException>();
+        await Assert.That(first.IsCompleted).IsFalse();
+
+        fixture.Reachable.TrySetResult();
+        await Assert.That(await first.WaitAsync(Limit)).IsEqualTo("value");
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ClusterCommandThatSplitsBySlotConnectsAsOneCommand(bool batch)
@@ -165,6 +189,54 @@ public class InitialConnectionFailFastTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetriedClusterSplitTimesOutWhileItConnects(bool batch)
+    {
+        await using var fixture = CreateRetryingCluster(TimeSpan.FromMilliseconds(200));
+
+        // The dial never completes, so only the command budget can end the wait before Limit.
+        var error = await SendSplitAsync(fixture.Client, batch).WaitAsync(Limit / 2);
+
+        await Assert.That(error).IsTypeOf<RespireTimeoutException>();
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RetriedClusterSplitKeepsOneBudgetForConnectingAndSending(bool batch)
+    {
+        var budget = TimeSpan.FromSeconds(6);
+        await using var fixture = CreateRetryingCluster(budget);
+        // Discovery answers, but the split parts never get a reply.
+        fixture.Server.SuppressReply = static command => command.StartsWith("GET ", StringComparison.Ordinal) || command.StartsWith("MGET ", StringComparison.Ordinal);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        var pending = SendSplitAsync(fixture.Client, batch);
+        await fixture.Dialled.Task.WaitAsync(Limit);
+        await Task.Delay(budget * 0.75);
+        fixture.Reachable.TrySetResult();
+
+        var error = await pending.WaitAsync(Limit);
+
+        // A budget that restarted after the connection would end no earlier than 1.75 budgets.
+        await Assert.That(error).IsTypeOf<RespireTimeoutException>();
+        await Assert.That(started.Elapsed).IsLessThan(budget * 1.6);
+    }
+
+    [Test]
+    public async Task CancelledRetriedClusterSplitReportsTheCallersToken()
+    {
+        await using var fixture = CreateRetryingCluster(Limit);
+        using var cancellation = new CancellationTokenSource();
+        var pending = fixture.Client.ExecuteAsync(RespireCommands.String.MGET, ["a", "b"], cancellationToken: cancellation.Token).AsTask();
+        await fixture.Dialled.Task.WaitAsync(Limit);
+        await cancellation.CancelAsync();
+
+        var error = await Assert.That(async () => await pending.WaitAsync(Limit)).Throws<OperationCanceledException>();
+        await Assert.That(error!.CancellationToken).IsEqualTo(cancellation.Token);
+    }
+
+    [Test]
     public async Task SentinelRejectsWhileDiscoveryRuns()
     {
         await using var fixture = new Fixture(configure: options => options with
@@ -180,6 +252,76 @@ public class InitialConnectionFailFastTests
         await Assert.That(first.IsCompleted).IsFalse();
         await fixture.Client.DisposeAsync().AsTask().WaitAsync(Limit);
         await Assert.That(async () => await first.WaitAsync(Limit)).Throws<Exception>();
+    }
+
+    private static async Task SendClusterWideAsync(RespireClient client, string surface)
+    {
+        switch (surface)
+        {
+            case "script-flush":
+                (await client.ExecuteAsync("SCRIPT FLUSH")).Dispose();
+                break;
+            case "script-flush-fire-and-forget":
+                await client.ExecuteFireAndForgetAsync("SCRIPT FLUSH");
+                break;
+            case "script-load":
+                await client.Scripts.LoadAsync(RespireScript.Create("return 1"));
+                break;
+            case "function-flush":
+                await client.Functions.FlushAsync();
+                break;
+            case "database-size":
+                await client.Server.DatabaseSizeAsync();
+                break;
+            case "flush-all":
+                await client.Server.FlushAllAsync();
+                break;
+            case "cluster-scan":
+                await client.Keys.ScanClusterPageAsync(RespireClusterScanCursor.Start);
+                break;
+            case "protected-scan":
+                await foreach (var _ in ((KeyCommands)client.Keys).ScanProtectedAsync())
+                {
+                }
+
+                break;
+            case "sharded-subscribers":
+                await ((ServerCommands)client.Server).GetSubscribedChannelsAsync(["channel"], sharded: true, CancellationToken.None);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(surface));
+        }
+    }
+
+    private static Fixture CreateRetryingCluster(TimeSpan commandTimeout)
+        => new(cluster: true, configure: options => options with
+        {
+            SplitCrossSlotCommands = true,
+            CommandTimeout = commandTimeout,
+            RetryPolicy = new() { MaxAttempts = 2, InitialBackoff = TimeSpan.Zero },
+        });
+
+    /// <summary>Sends two slots' work as one command and returns the failure of the first part.</summary>
+    private static async Task<Exception?> SendSplitAsync(RespireClient client, bool batch)
+    {
+        if (batch)
+        {
+            using var commands = client.CreateBatch();
+            var one = commands.GetString("a");
+            _ = commands.GetString("b");
+            await commands.TryExecuteAsync();
+            return one.Error;
+        }
+
+        try
+        {
+            (await client.ExecuteAsync(RespireCommands.String.MGET, "a", "b")).Dispose();
+            return null;
+        }
+        catch (RespireClusterPartitionException error)
+        {
+            return error.InnerException;
+        }
     }
 
     private static async Task SendAsync(RespireClient client, string surface)

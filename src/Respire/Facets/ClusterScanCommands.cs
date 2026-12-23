@@ -290,7 +290,7 @@ internal sealed partial class KeyCommands
 
         try
         {
-            connections = await client.Core.Cluster!.GetMasterConnectionsAsync(cancellationToken, discovery, observation).ConfigureAwait(false);
+            connections = await client.GetMasterConnectionsAsync(client.Core.Cluster!, cancellationToken, discovery, observation).ConfigureAwait(false);
         }
         catch (Exception error) when (error is not RespireConnectionRetiredException)
         {

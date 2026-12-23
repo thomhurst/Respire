@@ -167,7 +167,7 @@ internal sealed partial class KeyCommands : IRespireKeyProtectionCommands
                 ObjectDisposedException.ThrowIf(client.Core.Disposed, client);
                 cancellationToken.ThrowIfCancellationRequested();
                 // Primary discovery has no logical command owner; each page owns its own result.
-                primaries = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation: default)
+                primaries = await client.GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation: default)
                     .ConfigureAwait(false);
             }
         }

@@ -4506,7 +4506,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             try
             {
-                var connections = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation)
+                var connections = await GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation)
                     .ConfigureAwait(false);
                 var retainedReply = default(RespValue);
                 var hasRetainedReply = false;
@@ -4990,7 +4990,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
             try
             {
-                var connections = await cluster.GetMasterConnectionsAsync(cancellationToken, discovery: null, observation)
+                var connections = await GetMasterConnectionsAsync(cluster, cancellationToken, discovery: null, observation)
                     .ConfigureAwait(false);
                 List<Exception>? failures = null;
                 // Targets continue after a rejection, so a later accepted target must not

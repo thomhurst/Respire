@@ -11,6 +11,8 @@ internal sealed partial class ReadEndpointRouter
     private const int SelectedConnection = 1;
     private const int SelectedReplica = 2;
     private int _selectionHistory;
+    // Tracks read selections, which can connect a replica without the primary. The core tracks primary
+    // attempts separately, so a selection that falls back to the primary is recorded in both.
     private readonly InitialConnectionState _initialConnection = new();
 
     private void RecordSelection(bool replica)

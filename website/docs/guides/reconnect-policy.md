@@ -106,7 +106,8 @@ whether eligible unsent work waits for that replacement.
 never connected, for example when an app starts while Redis is unreachable:
 
 - The first command makes the connection attempt and waits for it, up to `ConnectTimeout` per server
-  tried. If it fails, that command throws the connection error.
+  tried. If it fails, that command throws the connection error. For a command that the
+  [retry policy](command-retries.md) covers, `CommandTimeout` also limits this wait.
 - While an attempt is running, or after one failed, other fail-fast commands throw
   `RespireConnectionException` at once. The inner exception is the last failed attempt, if any.
 - A rejected command starts a new attempt in the background when none is running. Commands succeed
