@@ -85,7 +85,7 @@ internal sealed partial class RespireStartupConnector(
                     return;
                 }
 
-                await client.PingAsync(stopping).ConfigureAwait(false);
+                await client.InitialConnectionView.PingAsync(stopping).ConfigureAwait(false);
                 LogConnected(_logger, name, attempt);
                 return;
             }

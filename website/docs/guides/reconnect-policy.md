@@ -100,6 +100,24 @@ failure when no usable command connection is available. Connection recovery itse
 `ReconnectPolicy` controls replacement backoff and attempt limits; `BacklogPolicy` controls
 whether eligible unsent work waits for that replacement.
 
+#### Before the first connection {#fail-fast-first-connection}
+
+`FailFast` also applies to a client from `RespireClient.Create` or dependency injection that has
+never connected, for example when an app starts while Redis is unreachable:
+
+- The first command makes the connection attempt and waits for it, up to `ConnectTimeout` per server
+  tried. If it fails, that command throws the connection error.
+- While an attempt is running, or after one failed, other fail-fast commands throw
+  `RespireConnectionException` at once. The inner exception is the last failed attempt, if any.
+- A rejected command starts a new attempt in the background when none is running. Commands succeed
+  once an attempt connects.
+
+This includes a healthy server: commands that arrive while the first connection is still opening
+are rejected too. To avoid that, connect before you send traffic with `RespireClient.ConnectAsync`,
+or let the [host connect at startup](../integrations/dependency-injection.md) and wait for readiness.
+With replica reads, the first read also makes its own attempt. Blocking commands and other
+operations that open a dedicated connection still wait for that connection.
+
 #### Choose the policy per command {#per-command-backlog-policy}
 
 `WithBacklogPolicy` returns a view of the client that applies another policy. Use it when most
@@ -151,8 +169,8 @@ operation picks the current slot owner and read policy when it is sent, so it fo
 changes. Strict replica reads stay on replicas, client-side caching stays consistent, and
 [circuit breakers](circuit-breakers.md) still apply.
 
-Non-Cluster replica reads use the separate backlog described below. Initial connection setup, dedicated
-connections, watched transactions, import sessions and server-local cursor continuations do not
+Non-Cluster replica reads use the separate backlog described below. With `Queue`, commands sent
+before the first connection wait for it outside this backlog. Dedicated connections, watched transactions, import sessions and server-local cursor continuations do not
 join this backlog. The specialized `Locks` expiry-update and release paths also retain their
 existing acquisition and recovery rules and have no ordering guarantee relative to queued
 commands. In particular, `Locks.ResetExpiryAsync` can fail during replacement even with `Queue`
@@ -191,7 +209,7 @@ Other behavior, with or without a reconnect policy:
 
 - A command already accepted by a failed connection can still fail while replacement proceeds.
 - Operations outside the reconnect backlog, or with `FailFast`, can fail during replacement.
-- Each connection attempt keeps its `ConnectTimeout`. The policy does not retry the client's initial connection.
+- Each connection attempt keeps its `ConnectTimeout`. `ReconnectPolicy` does not retry the client's initial connection.
 - Command deadlines and caller cancellation bound their own waits. Cancelling one caller does not cancel shared recovery.
 - Disposing the client cancels scheduled delays and waits for recovery to finish.
 

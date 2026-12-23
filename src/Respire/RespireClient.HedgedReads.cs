@@ -46,6 +46,11 @@ public sealed partial class RespireClient
 
             RespireConnection? connection;
 
+            if (initialConnection is null && cluster is not null)
+            {
+                AdmitInitialDispatch(cancellationToken);
+            }
+
             try
             {
                 connection = initialConnection ?? (cluster is null

@@ -432,6 +432,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     groups[groupIndex].Operations.Add(op);
                 }
 
+                await _client.PrepareInitialFanOutAsync(cancellationToken).ConfigureAwait(false);
                 var clusterTasks = new Task[groups.Count];
 
                 for (var i = 0; i < groups.Count; i++)
@@ -666,6 +667,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                         {
                             if (slot is null && operations.Exists(static operation => operation.Operation is "FLUSHDB" or "FLUSHALL"))
                             {
+                                _client.AdmitInitialDispatch(token);
                                 slot = await cluster.GetPrimaryRoutingSlotAsync(token).ConfigureAwait(false);
                                 initialConnection = null;
                             }
@@ -697,6 +699,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
                     }
                     else if (attempt > 1)
                     {
+                        _client.AdmitInitialDispatch(token);
                         await core.EnsureConnectedAsync(token, operations[0].Observation).ConfigureAwait(false);
                         // Reject an open circuit before waiting for a replacement. Disposing
                         // this ignored admission releases half-open capacity without an outcome;
@@ -1106,6 +1109,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (resolvePrimary)
             {
+                _client.AdmitInitialDispatch(acquisition.Token);
                 slot = await _client.Core.Cluster!.GetPrimaryRoutingSlotAsync(acquisition.Token).ConfigureAwait(false);
             }
             // Unkeyed selection cannot establish a primary route or a cursor pin.
@@ -1243,6 +1247,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
 
         // Capture the issuing connection before a fresh scan can revalidate and replace the shared pin.
+        _client.AdmitInitialDispatch(cancellationToken);
         var cursors = _client.Core.ReadRouter.Cursors;
         var cluster = _client.Core.Cluster!;
         var continuationConnection = hasContinuation

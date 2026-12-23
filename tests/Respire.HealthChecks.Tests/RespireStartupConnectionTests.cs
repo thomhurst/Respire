@@ -183,6 +183,59 @@ public class RespireStartupConnectionTests
     }
 
     [Test]
+    public async Task FailFastClientRejectsCommandsWhileStartupKeepsConnecting()
+    {
+        var timeout = TimeSpan.FromSeconds(30);
+        var dialled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachable = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var server = new RespireFakeServer();
+        var options = server.CreateOptions();
+        var factory = options.TestingStreamFactory!;
+        var attempts = 0;
+        var services = CreateServices();
+        services.AddRespire(_ => options with
+        {
+            Connections = 1,
+            BacklogPolicy = RespireBacklogPolicy.FailFast,
+            TestingStreamFactory = async (host, port, token) =>
+            {
+                if (Interlocked.Increment(ref attempts) == 1)
+                {
+                    throw new IOException("Redis unavailable");
+                }
+
+                dialled.TrySetResult();
+                await reachable.Task.WaitAsync(token);
+                return await factory(host, port, token);
+            },
+        });
+        services.Configure<RespireStartupOptions>(startup => startup.InitialRetryDelay = TimeSpan.FromMilliseconds(10));
+        await using var provider = services.BuildServiceProvider();
+        var client = provider.GetRequiredService<IRespireClient>();
+        var connector = Connector(provider);
+        await connector.StartAsync(CancellationToken.None);
+
+        try
+        {
+            await dialled.Task.WaitAsync(timeout);
+            await Assert.That(async () => await client.GetStringAsync("key").AsTask().WaitAsync(timeout))
+                .Throws<RespireConnectionException>();
+            await Assert.That(connector.Connecting.IsCompleted).IsFalse();
+
+            reachable.TrySetResult();
+            await connector.Connecting.WaitAsync(timeout);
+            await Assert.That(client.IsConnected).IsTrue();
+            // The startup probe waited for its attempt instead of failing fast and dialling again.
+            await Assert.That(Volatile.Read(ref attempts)).IsEqualTo(2);
+        }
+        finally
+        {
+            reachable.TrySetResult();
+            await connector.StopAsync(CancellationToken.None).WaitAsync(timeout);
+        }
+    }
+
+    [Test]
     public async Task StopEndsRetryBackoff()
     {
         var attempted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

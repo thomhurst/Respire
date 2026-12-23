@@ -402,6 +402,14 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
     internal ImmutableArray<ClusterTopologyReplica> GetReplicas()
         => RoutingSnapshot.Replicas;
 
+    /// <summary>Attempts made before any seed first connected.</summary>
+    internal InitialConnectionState InitialConnection
+    {
+        get;
+    } = new();
+
+    internal bool HasConnectedInitially => Volatile.Read(ref _hasBacklogConnection) != 0;
+
     internal async ValueTask EnsureConnectedAsync(CancellationToken cancellationToken, DiscoveryRound? discovery,
         RespireTelemetry.ErrorObservation observation)
     {
@@ -412,10 +420,15 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
         using var scope = BeginDiscovery(discovery);
         discovery = scope.Round;
-        await _seedGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var initial = HasConnectedInitially ? null : InitialConnection;
+        initial?.Begin();
+        Exception? initialFailure = null;
+        var acquired = false;
 
         try
         {
+            await _seedGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquired = true;
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
             if (Volatile.Read(ref _seed) is { IsConnected: true } seed && discovery?.HasRejected(seed) != true)
@@ -472,12 +485,23 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         }
         catch (Exception error)
         {
-            scope.SetTerminalError(error);
+            initialFailure = error;
+
+            if (acquired)
+            {
+                scope.SetTerminalError(error);
+            }
+
             throw;
         }
         finally
         {
-            _seedGate.Release();
+            if (acquired)
+            {
+                _seedGate.Release();
+            }
+
+            initial?.Complete(initialFailure);
         }
     }
 

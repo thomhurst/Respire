@@ -368,6 +368,7 @@ public sealed partial class RespireClient
                 "TOUCH" => Verbs.Touch,
                 _ => throw new InvalidOperationException("Unsupported split command."),
             };
+            await PrepareInitialFanOutAsync(cancellationToken).ConfigureAwait(false);
             var legs = RespireTelemetry.FanOutLegObservation.Create(groups.Length, observation);
             var tasks = new Task<RespValue>[groups.Length];
 

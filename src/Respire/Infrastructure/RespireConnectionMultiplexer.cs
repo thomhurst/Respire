@@ -110,6 +110,12 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
 
     internal bool IsInitialized => (Volatile.Read(ref _lifecycleState) & ConnectedState) != 0;
 
+    /// <summary>Attempts made before this multiplexer first connected.</summary>
+    internal InitialConnectionState InitialConnection
+    {
+        get;
+    } = new();
+
     internal bool HasReliableCorrectionOrdering => _correctionOrderingReady;
 
     internal bool IsReliableCorrectionOrderingUnavailable =>
@@ -425,6 +431,8 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
         }
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _stopConnecting.Token);
+        InitialConnection.Begin();
+        Exception? failure = null;
 
         try
         {
@@ -433,9 +441,16 @@ internal sealed partial class RespireConnectionMultiplexer : IAsyncDisposable
         catch (OperationCanceledException error) when (CommandTimeoutCancellation.IsFromLinkedToken(
             error, cancellationToken, lifetime.Token))
         {
+            failure = error;
             // Retirement cancellation keeps its own identity; caller/deadline cancellation crosses our link.
             throw new OperationCanceledException(error.Message, error, cancellationToken);
         }
+        catch (Exception error)
+        {
+            failure = error;
+            throw;
+        }
+        finally { InitialConnection.Complete(failure); }
     }
 
     private async ValueTask InitializeConnectionsAsync(CancellationToken cancellationToken, bool observeEstablishmentErrors,
