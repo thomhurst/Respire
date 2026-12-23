@@ -60,6 +60,26 @@ public partial class RedlockWireTests
     }
 
     [Test]
+    [Arguments(0.25, 7_498, 14_998)]
+    [Arguments(0.0, 9_998, 19_998)]
+    public async Task ConfiguredDriftFactorSetsLeaseValidity(double driftFactor, int acquiredMs, int renewedMs)
+    {
+        await using var nodes = await Nodes.StartAsync(static (_, _) => null);
+        var clock = new ManualClock();
+        var group = new RespireRedlockGroup(nodes.Clients, new RespireRedlockOptions { DriftFactor = driftFactor }, clock);
+        await using var attempt = await group.TryAcquireAsync("redlock:drift", TimeSpan.FromSeconds(10));
+        await Assert.That(attempt.Acquired).IsTrue();
+        var lease = attempt.Lock;
+        await Assert.That(lease.Validity).IsEqualTo(TimeSpan.FromMilliseconds(acquiredMs));
+        await Assert.That(lease.RemainingEstimate).IsEqualTo(TimeSpan.FromMilliseconds(acquiredMs));
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        await Assert.That(await lease.ResetExpiryAsync(TimeSpan.FromSeconds(20))).IsTrue();
+        await Assert.That(lease.Validity).IsEqualTo(TimeSpan.FromMilliseconds(renewedMs));
+        await Assert.That(lease.RemainingEstimate).IsEqualTo(TimeSpan.FromMilliseconds(renewedMs));
+    }
+
+    [Test]
     public async Task RemainingEstimateRetriesWhenLeaseChangesDuringClockRead()
     {
         await using var nodes = await Nodes.StartAsync(static (_, _) => null);
@@ -429,6 +449,19 @@ public partial class RedlockWireTests
         await Assert.That(() => new RespireRedlockGroup(nodes.Clients, new RespireRedlockOptions { NodeTimeout = TimeSpan.MaxValue }))
             .Throws<ArgumentOutOfRangeException>();
         _ = new RespireRedlockGroup(nodes.Clients, new RespireRedlockOptions { NodeTimeout = RespireRedlockNodes.MaxNodeTimeout });
+    }
+
+    [Test]
+    [Arguments(double.NaN)]
+    [Arguments(double.PositiveInfinity)]
+    [Arguments(-0.01)]
+    [Arguments(1.0)]
+    public async Task DriftFactorOutsideTheSupportedRangeIsRejected(double driftFactor)
+    {
+        await using var nodes = await Nodes.StartAsync(static (_, _) => null);
+        var options = new RespireRedlockOptions { DriftFactor = driftFactor };
+        await Assert.That(() => new RespireRedlockGroup(nodes.Clients, options)).ThrowsExactly<ArgumentOutOfRangeException>()
+            .WithMessageContaining("DriftFactor");
     }
 
     private sealed class Nodes : IAsyncDisposable
