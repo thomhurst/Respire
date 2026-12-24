@@ -170,8 +170,8 @@ public sealed partial class RespireClient
         }
     }
 
-    // A caller that binds a command itself owns the fence and passes none here. The type test is a
-    // compile-time constant, so no pipeline is compiled for a mutation bound twice.
+    // Callers that bind a command themselves keep its fence and pass none here. The type test is a
+    // compile-time constant, so a command bound twice uses the shared erased pipeline instead of its own.
     private static ValueTask<TResult> SendFencedReadyAsync<TCommand, TResult, TSend>(
         RespireConnection connection, string operation, in TCommand command, CancellationToken cancellationToken,
         TSend sender, ClientSideCacheCoordinator.MutationFence mutationFence, RespireTelemetry.OperationStart durationStarted,
@@ -181,7 +181,8 @@ public sealed partial class RespireClient
     {
         if (command is IBoundMutationCommand)
         {
-            throw new InvalidOperationException($"{operation} already carries a cache mutation fence.");
+            return sender.Send(connection, operation, new MutationCommand<ErasedCommand>(ErasedCommand.From(in command), mutationFence),
+                cancellationToken, durationStarted, commandDeadline, pinToConnection, observation);
         }
 
         return sender.Send(connection, operation, new MutationCommand<TCommand>(command, mutationFence),
