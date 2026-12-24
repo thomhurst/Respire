@@ -650,7 +650,7 @@ a delayed acquire from recreating a released permit; if this fails, it sends no 
 `IRespireClient` implementations cannot do this, so a delayed acquire can overtake cleanup.
 
 Abandoned background cleanup increments the `respire.coordination.cleanup.abandoned` counter
-(tagged with stage and reason) and logs a warning through the client's `LoggerFactory`.
+(tagged with primitive, stage and reason) and logs a warning through the client's `LoggerFactory`.
 
 :::warning
 Asynchronous failover can roll back permit state, and a replica with a skewed clock expires permits

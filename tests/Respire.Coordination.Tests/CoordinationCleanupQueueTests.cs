@@ -1,5 +1,8 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Reflection;
 using Respire.Internal;
+using Respire.Tests.Networking;
 using TUnit.Assertions;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
@@ -73,6 +76,50 @@ public class CoordinationCleanupQueueTests
         await Assert.That(client.Core.CoordinationCleanupQueue).IsNull();
         await Assert.That(attempts).IsEqualTo(0);
         await Assert.That(abandoned).IsEqualTo("client_disposed");
+    }
+
+    [Test]
+    public async Task PermitDisposedAfterItsClientCountsAnAbandonedCleanup()
+    {
+        // The tags do not name a semaphore. This cleanup inherits the value, so it selects this test's measurements.
+        var recording = new AsyncLocal<bool>();
+        var cleanups = new ConcurrentQueue<Measurement<long>>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Respire" && instrument.Name == "respire.coordination.cleanup.abandoned")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            if (recording.Value)
+            {
+                cleanups.Enqueue(new(value, tags));
+            }
+        });
+        listener.Start();
+        await using var server = new FakeRespServer(32, ":1\r\n"u8.ToArray());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var permit = (await new RespireSemaphore(client, "semaphore", 1).TryAcquireAsync(TimeSpan.FromMinutes(5))).Permit!;
+        await client.DisposeAsync();
+
+        recording.Value = true;
+        await permit.DisposeAsync();
+
+        await Assert.That(cleanups.Count).IsEqualTo(1);
+        var cleanup = cleanups.Single();
+        await Assert.That(cleanup.Value).IsEqualTo(1);
+        await Assert.That(cleanup.Tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value))
+            .IsEquivalentTo(new Dictionary<string, object?>
+            {
+                ["respire.coordination.primitive"] = "semaphore",
+                ["respire.coordination.cleanup.stage"] = "release",
+                ["respire.coordination.cleanup.reason"] = "client_disposed",
+            });
     }
 
     [Test]

@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.IO.Pipelines;
 using System.Net.WebSockets;
 using System.Text;
@@ -65,6 +67,66 @@ public class StalledConnectionTests(RedisTestContainer fixture)
 
         await WaitForAbortAsync(stalled, deadline.Token);
         await Assert.That(healthy.ConnectionAborted.IsCancellationRequested).IsFalse();
+    }
+
+    [Test]
+    public async Task ClosingASlowConnectionIsCountedOnceForItsHub()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var aborted = new ConcurrentQueue<Measurement<long>>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Respire.SignalR" && instrument.Name == "respire.signalr.connections.aborted")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            // Only this test uses the hub, so its name selects this test's connection.
+            foreach (var tag in tags)
+            {
+                if (tag.Key == "signalr.hub" && Equals(tag.Value, typeof(SlowConnectionMetricHub).FullName))
+                {
+                    aborted.Enqueue(new(value, tags));
+                }
+            }
+        });
+        listener.Start();
+        await using var client = await RespireClient.ConnectAsync(fixture.ConnectionString, deadline.Token);
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSignalR();
+        await using var provider = services.BuildServiceProvider();
+        await using var manager = new RespireHubLifetimeManager<SlowConnectionMetricHub>(client,
+            NullLogger<RespireHubLifetimeManager<SlowConnectionMetricHub>>.Instance,
+            Options.Create(new RespireSignalROptions
+            {
+                ChannelPrefix = Guid.NewGuid().ToString("N"),
+                MaxPendingMessagesPerConnection = 1,
+            }),
+            provider.GetRequiredService<IHubProtocolResolver>(), globalHubOptions: null, hubOptions: null);
+        var slow = new RecordingConnection("slow", blocked: true);
+        var healthy = new RecordingConnection("healthy");
+        await manager.OnConnectedAsync(slow);
+        await manager.OnConnectedAsync(healthy);
+
+        for (int i = 0; i < 10; i++)
+        {
+            await manager.SendAllAsync("message", [i.ToString()], deadline.Token);
+        }
+
+        await WaitForAbortAsync(slow, deadline.Token);
+        // The messages after the limit must not count the closed connection again.
+        await ExpectRangeAsync(healthy, 0, 10, deadline.Token);
+
+        await Assert.That(aborted.Count).IsEqualTo(1);
+        var measurement = aborted.Single();
+        await Assert.That(measurement.Value).IsEqualTo(1);
+        await Assert.That(measurement.Tags.Length).IsEqualTo(1);
     }
 
     [Test]
@@ -349,6 +411,8 @@ public class StalledConnectionTests(RedisTestContainer fixture)
 
         return new HubConnectionContext(context, new(), NullLoggerFactory.Instance) { Protocol = Json, UserIdentifier = "user" };
     }
+
+    private sealed class SlowConnectionMetricHub : Hub;
 
     private sealed class DuplexPipe(PipeReader input, PipeWriter output) : IDuplexPipe
     {
