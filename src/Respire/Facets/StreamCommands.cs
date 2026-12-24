@@ -284,6 +284,13 @@ public readonly record struct RespireStreamGroupInfo(
     long? Lag);
 
 /// <summary>Consumer metadata returned by Redis XINFO CONSUMERS.</summary>
+/// <param name="Name">The consumer name.</param>
+/// <param name="Pending">The number of entries delivered to the consumer but not yet acknowledged.</param>
+/// <param name="IdleTime">The time since the consumer last attempted to read or claim entries.</param>
+/// <param name="InactiveTime">
+/// The time since the consumer last read or claimed an entry. Null when the consumer has never read or claimed
+/// an entry, or when the server is older than Redis 7.2 and does not report the value.
+/// </param>
 public readonly record struct RespireStreamConsumerInfo(
     string Name,
     long Pending,
@@ -1615,9 +1622,10 @@ internal sealed partial class StreamCommands(RespireClient client) : IRespireStr
                         idle = TimeSpan.FromMilliseconds(ReadInteger(in fields[field + 1]));
                         break;
                     case "inactive":
-                        inactive = fields[field + 1].IsNull
-                            ? null
-                            : TimeSpan.FromMilliseconds(ReadInteger(in fields[field + 1]));
+                        // Redis replies -1 for a consumer that has never read or claimed an entry.
+                        inactive = ReadNullableInteger(in fields[field + 1]) is { } milliseconds and >= 0
+                            ? TimeSpan.FromMilliseconds(milliseconds)
+                            : null;
                         break;
                 }
             }

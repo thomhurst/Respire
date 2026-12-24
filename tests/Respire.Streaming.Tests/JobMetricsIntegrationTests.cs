@@ -432,10 +432,13 @@ public partial class JobQueueIntegrationTests
             return 1
             """), [queue.StreamKey + ":metrics"], []);
         var id = await PendingJobAsync(client, queue);
+        var earliest = await RedisMinuteAsync(client);
         await client.Scripts.ExecuteIntegerAsync(JobScript("CompleteWithMetrics"),
             [queue.StreamKey, queue.EventsStreamKey, queue.StreamKey + ":metrics"],
             [RespireJobQueue<string>.ConsumerGroup, "crashed", id.Value, 1, "completed", "", "", 0, Array.Empty<byte>(), 3]);
+        var latest = await RedisMinuteAsync(client);
         var buckets = await RespireJobMetrics.ReadAsync(client, queue.StreamKey, 1440);
+        await Assert.That(buckets.Single(b => b.Completed == 1).Minute).IsBetween(earliest, latest);
         await Assert.That(buckets.Count).IsEqualTo(3);
         await Assert.That(buckets.Sum(b => b.Completed)).IsEqualTo(1);
         await Assert.That(buckets.Sum(b => b.Failed)).IsEqualTo(0);
@@ -447,4 +450,71 @@ public partial class JobQueueIntegrationTests
         await client.Scripts.ExecuteIntegerAsync(RespireScript.Create("return redis.call('PEXPIREAT', KEYS[1], 1)"), [queue.StreamKey + ":metrics"], []);
         await Assert.That((await RespireJobMetrics.ReadAsync(client, queue.StreamKey)).Count).IsEqualTo(0);
     }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task MetricsReturnEachRetainedMinuteOldestFirst(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        var (minute, buckets) = await ReadSeededMetricsAsync(client, Queue(client).StreamKey, minutes: 60);
+
+        await Assert.That(buckets.SequenceEqual(
+        [
+            new(minute.AddMinutes(-4), 0, 0),
+            new(minute.AddMinutes(-3), 7, 1),
+            new(minute.AddMinutes(-2), 0, 0),
+            new(minute.AddMinutes(-1), 2, 4),
+            new(minute, 5, 3),
+        ])).IsTrue().Because(string.Join(Environment.NewLine, buckets));
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task MetricsReadShorterThanRetentionReturnsTheNewestMinutes(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        var (minute, buckets) = await ReadSeededMetricsAsync(client, Queue(client).StreamKey, minutes: 2);
+
+        await Assert.That(buckets.SequenceEqual(
+        [
+            new(minute.AddMinutes(-1), 2, 4),
+            new(minute, 5, 3),
+        ])).IsTrue().Because(string.Join(Environment.NewLine, buckets));
+    }
+
+    /// <summary>
+    /// Stores three of five retained minutes, then reads them. Starts again when the Redis minute changes before
+    /// the read ends, so the returned minute is the current minute of the returned buckets.
+    /// </summary>
+    private static async Task<(DateTimeOffset Minute, IReadOnlyList<RespireJobMetricBucket> Buckets)> ReadSeededMetricsAsync(
+        IRespireClient client, string streamKey, int minutes)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+
+        while (true)
+        {
+            var seeded = await client.Scripts.ExecuteIntegerAsync(RespireScript.Create("""
+                local minute = math.floor(tonumber(redis.call('TIME')[1]) / 60)
+                redis.call('DEL', KEYS[1])
+                redis.call('HSET', KEYS[1], 'retention', 5)
+                for _, bucket in ipairs({{minute - 3, 7, 1}, {minute - 1, 2, 4}, {minute, 5, 3}}) do
+                    redis.call('HSET', KEYS[1], tostring(bucket[1] % 5), cmsgpack.pack(bucket))
+                end
+                return minute
+                """), [streamKey + ":metrics"], [], deadline.Token);
+            var minute = DateTimeOffset.UnixEpoch.AddMinutes(seeded);
+            var buckets = await RespireJobMetrics.ReadAsync(client, streamKey, minutes, deadline.Token);
+
+            if (await RedisMinuteAsync(client, deadline.Token) == minute)
+            {
+                return (minute, buckets);
+            }
+        }
+    }
+
+    private static async Task<DateTimeOffset> RedisMinuteAsync(IRespireClient client, CancellationToken cancellationToken = default)
+        => DateTimeOffset.UnixEpoch.AddMinutes(await client.Scripts.ExecuteIntegerAsync(
+            RespireScript.Create("return math.floor(tonumber(redis.call('TIME')[1]) / 60)"), [], [], cancellationToken));
 }

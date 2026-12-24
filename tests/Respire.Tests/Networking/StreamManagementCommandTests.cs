@@ -315,6 +315,27 @@ public class StreamManagementCommandTests
         await Assert.That(server.ReceivedCommands).IsEquivalentTo(new[] { "XPENDING events workers" });
     }
 
+    [Test]
+    public async Task ConsumerInfo_MapsTheNeverActiveSentinelToNull()
+    {
+        await using var server = new FakeRespServer(Resp(
+            Arr("name", "never-active", "pending", 0, "idle", 900, "inactive", -1),
+            Arr("name", "active-now", "pending", 0, "idle", 0, "inactive", 0),
+            Arr("name", "active-before", "pending", 1, "idle", 50, "inactive", 75),
+            Arr("name", "before-redis-7.2", "pending", 0, "idle", 500)));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var consumers = await client.Streams.ConsumerInfoAsync("events", "workers");
+
+        await Assert.That(consumers.Select(consumer => consumer.Name)).IsEquivalentTo(
+            new[] { "never-active", "active-now", "active-before", "before-redis-7.2" });
+        await Assert.That(consumers[0].InactiveTime).IsNull();
+        await Assert.That(consumers[0].IdleTime).IsEqualTo(TimeSpan.FromMilliseconds(900));
+        await Assert.That(consumers[1].InactiveTime).IsEqualTo(TimeSpan.Zero);
+        await Assert.That(consumers[2].InactiveTime).IsEqualTo(TimeSpan.FromMilliseconds(75));
+        await Assert.That(consumers[3].InactiveTime).IsNull();
+    }
+
     private static byte[] Integer(long value)
         => Encoding.ASCII.GetBytes($":{value.ToString(CultureInfo.InvariantCulture)}\r\n");
 
