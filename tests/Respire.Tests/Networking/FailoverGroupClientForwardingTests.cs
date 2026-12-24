@@ -222,21 +222,27 @@ public class FailoverGroupClientForwardingTests
     }
 
     [Test]
-    public async Task PingReachesOnlyTheActiveMember()
+    public async Task PingReachesOnlyTheActiveMemberBeforeAndAfterASwitch()
     {
-        // Health probes also send PING, so keep the next probe round out of this test.
-        await using var pair = await Pair.ConnectAsync(probeInterval: TimeSpan.FromHours(1));
-        var primaryPings = Pings(pair.Primary);
-        var secondaryPings = Pings(pair.Secondary);
+        await using var pair = await Pair.ConnectAsync();
 
-        await pair.Client.PingAsync();
-        await Assert.That(async () => await pair.Client.PingAsync(new CancellationToken(canceled: true)))
-            .Throws<OperationCanceledException>();
+        await CallAsync(pair.PrimaryHook, pair.SecondaryHook);
+        await pair.SwitchAsync();
+        await CallAsync(pair.SecondaryHook, pair.PrimaryHook);
 
-        await Assert.That(Pings(pair.Primary)).IsEqualTo(primaryPings + 1);
-        await Assert.That(Pings(pair.Secondary)).IsEqualTo(secondaryPings);
+        async Task CallAsync(RecordingHook active, RecordingHook other)
+        {
+            active.Commands.Clear();
+            other.Commands.Clear();
 
-        static int Pings(FakeRespServer server) => server.ReceivedCommands.Count(static command => command == "PING");
+            // Health probes also send PING, but only application commands reach a member's command hook.
+            await pair.Client.PingAsync().AsTask().WaitAsync(Limit);
+            await Assert.That(string.Join(' ', active.Commands)).IsEqualTo("PING");
+
+            await Assert.That(async () => await pair.Client.PingAsync(new CancellationToken(canceled: true)))
+                .Throws<OperationCanceledException>();
+            await Assert.That(other.Commands).IsEmpty();
+        }
     }
 
     [Test]
