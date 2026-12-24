@@ -187,6 +187,29 @@ public sealed partial class RespireConnectionMultiplexer : IConnectionMultiplexe
     /// <inheritdoc />
     public void WaitAll(params Task[] tasks) => Wait(Task.WhenAll(tasks));
 
+    // False only when the wait runs out. A task that failed throws, even when its own failure is a TimeoutException.
+    internal bool TryWait(Task task)
+    {
+        try
+        {
+            Wait(task);
+            return true;
+        }
+        catch (TimeoutException)
+        {
+            if (!task.IsCompleted)
+            {
+                return false;
+            }
+
+            // The task failed with this exception, or finished just after the wait ran out.
+#pragma warning disable RESP009 // The task has completed, so this only reads its outcome.
+            task.GetAwaiter().GetResult();
+#pragma warning restore RESP009
+            return true;
+        }
+    }
+
     private async Task WaitCoreAsync(Task task)
     {
         if (_configuration.CommandTimeout is not { } timeout)

@@ -229,7 +229,7 @@ Each member has sync and async variants.
 | `ListRightPopLeftPush` | Atomic move between lists; original binary value or null when the source is empty |
 | `ScriptEvaluate` | String scripts only; see [locks and scripts](#locks-and-scripts) |
 | `LockTake`, `LockExtend`, `LockRelease` | See [locks and scripts](#locks-and-scripts) |
-| `Wait`, `WaitAll`, `TryWait` | Wait helpers used by the official cache; synchronous timeout follows native `CommandTimeout` |
+| `Wait`, `WaitAll`, `TryWait` | Wait helpers used by the official cache; synchronous timeout follows native `CommandTimeout`. `TryWait` returns `false` only when that timeout elapses first; if the task itself failed, it throws the task's exception |
 
 Unsupported: floating-point and bounded/expiring string increments, conditional sorted-set additions,
 profiling registration, library-name suffixes, events, non-null `asyncState`, and every unlisted member.

@@ -262,13 +262,5 @@ internal sealed partial class CompatSubscriber(RespireConnectionMultiplexer owne
 
     public void WaitAll(params Task[] tasks) => owner.WaitAll(tasks);
 
-    public bool TryWait(Task task)
-    {
-        try
-        {
-            Wait(task);
-            return true;
-        }
-        catch (TimeoutException) { return false; }
-    }
+    public bool TryWait(Task task) => owner.TryWait(task);
 }

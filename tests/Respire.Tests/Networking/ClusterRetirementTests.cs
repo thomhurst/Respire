@@ -1775,6 +1775,50 @@ public class ClusterRetirementTests
     }
 
     [Test]
+    public async Task RetirementSnapshotReportsCaptureTimeAndConnectionAttempts()
+    {
+        await using var server = new FakeRespServer(4, FakeRespServer.OkReply);
+        using var credentials = new BlockingCredentialProvider(blockedCall: 2);
+        await using var client = CreateClient(credentialProvider: credentials);
+        var router = client.Core.Cluster!;
+        var endpoint = new RespireEndpoint("127.0.0.1", server.Port);
+        Publish(router, endpoint, "old", 1);
+        var pool = router.GetDedicatedPool(endpoint);
+        // This lease keeps the old generation retained after the connection attempt ends.
+        var borrowed = await pool.RentAsync(default);
+        var connecting = Task.Run(async () => await pool.RentAsync(default));
+
+        try
+        {
+            await credentials.Blocked.WaitAsync(Limit);
+            Publish(router, endpoint, "new", 2);
+
+            var before = DateTimeOffset.UtcNow;
+            var snapshot = client.GetClusterRetirementSnapshot()!;
+            var after = DateTimeOffset.UtcNow;
+            await Assert.That(snapshot.CapturedAt.Offset).IsEqualTo(TimeSpan.Zero);
+            await Assert.That(snapshot.CapturedAt).IsGreaterThanOrEqualTo(before);
+            await Assert.That(snapshot.CapturedAt).IsLessThanOrEqualTo(after);
+            await Assert.That(snapshot.RetiringGenerationCount).IsEqualTo(1);
+            await Assert.That(snapshot.BorrowedDedicatedConnectionCount).IsEqualTo(1);
+            await Assert.That(snapshot.ConnectingDedicatedConnectionCount).IsEqualTo(1);
+        }
+        finally
+        {
+            credentials.Release();
+        }
+
+        await Assert.That(async () => await connecting.WaitAsync(Limit)).Throws<OperationCanceledException>();
+        var ended = client.GetClusterRetirementSnapshot()!;
+        await Assert.That(ended.RetiringGenerationCount).IsEqualTo(1);
+        await Assert.That(ended.BorrowedDedicatedConnectionCount).IsEqualTo(1);
+        await Assert.That(ended.ConnectingDedicatedConnectionCount).IsEqualTo(0);
+
+        pool.Return(borrowed);
+        await router.WaitForRetirementAsync().WaitAsync(Limit);
+    }
+
+    [Test]
     public async Task RepeatedCompletedChurnBoundsIndexesHandlersAndPools()
     {
         await using var server = new FakeRespServer(32, FakeRespServer.PongReply);
@@ -3013,7 +3057,8 @@ public class ClusterRetirementTests
     }
 
     private static RespireClient CreateClient(ILoggerFactory? loggerFactory = null, int maxInflightCommands = 16384,
-        bool allowAdmin = false, RespireReconnectPolicy? reconnectPolicy = null) => RespireClient.Create(new RespireOptions
+        bool allowAdmin = false, RespireReconnectPolicy? reconnectPolicy = null,
+        IRespireCredentialProvider? credentialProvider = null) => RespireClient.Create(new RespireOptions
         {
             Protocol = RespireProtocol.Resp2,
             UseCluster = true,
@@ -3023,7 +3068,33 @@ public class ClusterRetirementTests
             MaxInflightCommands = maxInflightCommands,
             AllowAdmin = allowAdmin,
             ReconnectPolicy = reconnectPolicy,
+            CredentialProvider = credentialProvider,
         });
+
+    // Blocks the calling thread, because retirement cancels an attempt that waits asynchronously.
+    private sealed class BlockingCredentialProvider(int blockedCall) : IRespireCredentialProvider, IDisposable
+    {
+        private readonly ManualResetEventSlim _release = new();
+        private readonly TaskCompletionSource _blocked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _calls;
+
+        internal Task Blocked => _blocked.Task;
+
+        public ValueTask<RespireCredentials> GetCredentialsAsync(CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Increment(ref _calls) == blockedCall)
+            {
+                _blocked.TrySetResult();
+                _release.Wait(CancellationToken.None);
+            }
+
+            return new(new RespireCredentials(null, "password"));
+        }
+
+        internal void Release() => _release.Set();
+
+        public void Dispose() => _release.Dispose();
+    }
 
     private sealed class FailingPoolDisconnectLogger(bool failRetirementLog = false, bool failNodeDisconnect = false) : ILoggerFactory, ILogger
     {
