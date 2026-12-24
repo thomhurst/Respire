@@ -17,17 +17,27 @@ public sealed class CircuitReplacementSelectionTests
     public async Task ReplacementSelectionThatOutlivesTheCommandDeadlineTimesOut()
     {
         await using var client = CreateClient(TimeSpan.FromMilliseconds(100));
-        var selectionCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var selectionCancelled = false;
 
         var selection = client.SelectCircuitReplacementAsync("SCAN", async token =>
         {
-            await using var registration = token.Register(() => selectionCancelled.TrySetResult());
-            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Read the token here. A callback registered on it can be disposed before it runs,
+                // because the delay's later registration is cancelled first.
+                selectionCancelled = token.IsCancellationRequested;
+                throw;
+            }
+
             throw new InvalidOperationException("The stalled selection returned.");
         }, CommandDeadline.After(100), CancellationToken.None).AsTask();
 
         await Assert.That(async () => await selection.WaitAsync(Limit)).Throws<RespireTimeoutException>();
-        await Assert.That(selectionCancelled.Task.IsCompleted).IsTrue();
+        await Assert.That(selectionCancelled).IsTrue();
     }
 
     [Test]

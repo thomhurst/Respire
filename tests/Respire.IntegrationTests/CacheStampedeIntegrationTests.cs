@@ -182,8 +182,11 @@ public class CacheStampedeIntegrationTests(RedisTestContainer fixture)
         var key = NewKey();
         await Assert.That(async () => await client.GetOrSetAsync<string>(key, Options with { LockTimeout = TimeSpan.FromMilliseconds(100) }, async token =>
         {
+            // Callbacks run in reverse registration order. Start the delay first, so its cancellation
+            // cannot resume this method and dispose the registration before the callback throws.
+            var delay = Task.Delay(Timeout.InfiniteTimeSpan, token);
             using var registration = token.Register(static () => throw new InvalidOperationException("callback"));
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            await delay;
             return "never";
         }, Ttl))
             .ThrowsExactly<TimeoutException>();
