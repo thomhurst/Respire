@@ -21,6 +21,7 @@ public class StreamMetadataIntegrationTests(RedisTestContainer fixture)
         var consumers = await view.Streams.ConsumerInfoAsync("events", "workers");
         consumers.Should().ContainSingle().Which.Name.Should().Be("alice");
         consumers[0].Pending.Should().Be(0);
+        consumers[0].InactiveTime.Should().BeNull();
         (await view.Streams.CountAsync("events")).Should().Be(0);
         Func<Task> missingGroup = async () => await view.Streams.CreateConsumerAsync("events", "missing", "bob");
         await missingGroup.Should().ThrowAsync<RespireServerException>();
@@ -102,5 +103,45 @@ public class StreamMetadataIntegrationTests(RedisTestContainer fixture)
         info.LastGeneratedId.Should().Be((RespireStreamId)"2-0");
         info.EntriesAdded.Should().Be(1);
         await view.Keys.DeleteAsync("events", "wrong-type");
+    }
+}
+
+[ClassDataSource<ModernRedisTestContainer>(Shared = SharedType.PerTestSession)]
+public class StreamConsumerActivityIntegrationTests(ModernRedisTestContainer fixture)
+{
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task InactiveTimeIsNullUntilTheConsumerReadsAnEntry(int protocol)
+    {
+        await using var client = await RespireClient.ConnectAsync(
+            RespireOptions.Parse(fixture.ConnectionString) with { Protocol = (RespireProtocol)protocol });
+        var key = $"consumer-activity:{Guid.NewGuid():N}";
+        await client.Streams.CreateGroupAsync(key, "workers", RespireStreamId.Beginning);
+        await client.Streams.CreateConsumerAsync(key, "workers", "alice");
+        (await client.Streams.ConsumerInfoAsync(key, "workers"))
+            .Should().ContainSingle().Which.InactiveTime.Should().BeNull();
+
+        // A read that returns no entry is an attempt, which resets IdleTime but not InactiveTime.
+        using (var empty = await client.ExecuteAsync("XREADGROUP", "GROUP", "workers", "alice", "STREAMS", key, ">"))
+        {
+            empty.IsNull.Should().BeTrue();
+        }
+
+        (await client.Streams.ConsumerInfoAsync(key, "workers"))
+            .Should().ContainSingle().Which.InactiveTime.Should().BeNull();
+
+        await client.Streams.AddAsync(key, ("value", "first"));
+
+        using (var read = await client.ExecuteAsync("XREADGROUP", "GROUP", "workers", "alice", "STREAMS", key, ">"))
+        {
+            read.IsNull.Should().BeFalse();
+        }
+
+        var active = (await client.Streams.ConsumerInfoAsync(key, "workers")).Should().ContainSingle().Which;
+        active.Pending.Should().Be(1);
+        active.InactiveTime.Should().NotBeNull();
+        active.InactiveTime!.Value.Should().BeGreaterThanOrEqualTo(TimeSpan.Zero);
+        await client.Keys.DeleteAsync(key);
     }
 }
