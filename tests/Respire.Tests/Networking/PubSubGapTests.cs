@@ -186,6 +186,32 @@ public class PubSubGapTests
     }
 
     [Test]
+    [Arguments(0, 2, 5, 9)]
+    [Arguments(5, 9, 0, 2)]
+    [Arguments(0, 9, 2, 5)]
+    [Arguments(2, 5, 0, 9)]
+    public async Task CombinedGapSpansEarliestStartToLatestEnd(int firstStart, int firstEnd, int secondStart, int secondEnd)
+    {
+        var origin = new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var buffer = new SubscriptionBuffer(1, RespireSubscriptionOverflow.DropOldest);
+        buffer.WriteGap(new(RespireSubscriptionGapReason.Reconnect, origin.AddSeconds(firstStart), origin.AddSeconds(firstEnd)));
+        buffer.WriteGap(new(RespireSubscriptionGapReason.PayloadTooLarge, origin.AddSeconds(secondStart), origin.AddSeconds(secondEnd), 1));
+        buffer.Complete();
+        var items = new List<RespireMessage>();
+
+        await foreach (var item in buffer)
+        {
+            items.Add(item);
+        }
+
+        await Assert.That(items.Count).IsEqualTo(1);
+        var gap = items[0].Gap!;
+        await Assert.That(gap.StartedAt).IsEqualTo(origin);
+        await Assert.That(gap.EndedAt).IsEqualTo(origin.AddSeconds(9));
+        await Assert.That(gap.Duration).IsEqualTo(TimeSpan.FromSeconds(9));
+    }
+
+    [Test]
     public async Task GapWakesEmptyReaderAndSurvivesEnumeratorReplacement()
     {
         var buffer = new SubscriptionBuffer(2, RespireSubscriptionOverflow.DropOldest);

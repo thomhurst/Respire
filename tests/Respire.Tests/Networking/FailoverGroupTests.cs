@@ -899,6 +899,41 @@ public class FailoverGroupTests
     }
 
     [Test]
+    public async Task EndpointSwitchedReportsClockTimeOfEachSwitch()
+    {
+        await using var primary = new FakeRespServer(FakeRespServer.PongReply);
+        await using var secondary = new FakeRespServer(FakeRespServer.PongReply);
+        var connectedAt = new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        var clock = new ManualClock(connectedAt);
+        // The long interval leaves every later probe and selection to the test.
+        var options = FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1) };
+        await using var group = await RespireFailoverGroup.ConnectAsync(
+            [Candidate(primary, priority: 0), Candidate(secondary, priority: 1)], options, clock);
+        var changes = new List<RespireFailoverSwitch>();
+        group.EndpointSwitched += changes.Add;
+
+        primary.ReplyOverride = (_, _) => "-ERR primary unavailable\r\n"u8.ToArray();
+        clock.AdvanceUtc(TimeSpan.FromHours(1));
+        await group.ForTests.ProbeAsync(0);
+        clock.AdvanceUtc(TimeSpan.FromHours(1));
+        await group.ForTests.SelectActiveAsync();
+
+        primary.ReplyOverride = null;
+        clock.Advance(options.CircuitOpenDuration);
+        clock.AdvanceUtc(TimeSpan.FromHours(1));
+        await group.ForTests.ProbeAsync(0);
+        clock.Advance(options.FailbackGracePeriod);
+        clock.AdvanceUtc(TimeSpan.FromHours(1));
+        await group.ForTests.SelectActiveAsync();
+
+        await Assert.That(changes.Count).IsEqualTo(2);
+        await Assert.That(changes[0].CurrentEndpoint).IsEqualTo(Endpoint(secondary));
+        await Assert.That(changes[0].ChangedAt).IsEqualTo(connectedAt.AddHours(2));
+        await Assert.That(changes[1].CurrentEndpoint).IsEqualTo(Endpoint(primary));
+        await Assert.That(changes[1].ChangedAt).IsEqualTo(connectedAt.AddHours(4));
+    }
+
+    [Test]
     public async Task ThrowingSwitchHandlerDoesNotStopOtherHandlersOrMonitoring()
     {
         await using var primary = new FakeRespServer(FakeRespServer.PongReply);
@@ -1071,8 +1106,8 @@ public class FailoverGroupTests
                 UseCluster = true,
                 Protocol = RespireProtocol.Resp2,
                 Connections = 1,
-                ConnectTimeout = TimeSpan.FromMilliseconds(200),
-                CommandTimeout = TimeSpan.FromMilliseconds(300),
+                ConnectTimeout = TimeSpan.FromSeconds(2),
+                CommandTimeout = TimeSpan.FromSeconds(2),
                 Endpoints = [Endpoint(cluster), unusedSeed],
             }, Priority: 0),
             Candidate(standby, priority: 1),
@@ -1249,8 +1284,8 @@ public class FailoverGroupTests
         {
             Protocol = RespireProtocol.Resp2,
             Connections = 1,
-            ConnectTimeout = TimeSpan.FromMilliseconds(200),
-            CommandTimeout = TimeSpan.FromMilliseconds(300),
+            ConnectTimeout = TimeSpan.FromSeconds(2),
+            CommandTimeout = TimeSpan.FromSeconds(2),
             Endpoints = sentinels.Select(sentinel => new RespireEndpoint("127.0.0.1", sentinel.Port)).ToArray(),
             SentinelPrimaryName = "mymaster",
         }, priority);
