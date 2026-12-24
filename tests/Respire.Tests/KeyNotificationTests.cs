@@ -143,6 +143,23 @@ public class KeyNotificationTests
     }
 
     [Test]
+    public async Task KeyStartsWithTestsTheExposedKey()
+    {
+        var message = Message("__keyspace@0__:tenant:key", "set");
+        await Assert.That(message.TryParseKeyNotification(out var physical)).IsTrue();
+        await Assert.That(physical.KeyStartsWith("tenant:"u8)).IsTrue();
+        await Assert.That(physical.KeyStartsWith("tenant:key"u8)).IsTrue();
+        await Assert.That(physical.KeyStartsWith("other:"u8)).IsFalse();
+        await Assert.That(physical.KeyStartsWith("tenant:key:longer"u8)).IsFalse();
+
+        // Once the prefix is stripped, only the rest of the key is tested.
+        await Assert.That(message.TryParseKeyNotification("tenant:"u8, out var logical)).IsTrue();
+        await Assert.That(logical.KeyStartsWith("ke"u8)).IsTrue();
+        await Assert.That(logical.KeyStartsWith("tenant:"u8)).IsFalse();
+        await Assert.That(logical.KeyStartsWith("keys"u8)).IsFalse();
+    }
+
+    [Test]
     [Arguments("__keyspace@0__:", "future.module-event")]
     [Arguments("__keyevent@0__:future.module-event", "")]
     [Arguments("__subkeyspace@0__:", "future.module-event|0:")]

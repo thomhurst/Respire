@@ -751,7 +751,9 @@ consumer activity with an event named after its kind: `MOVING`, `MIGRATING`, `MI
 `FAILING_OVER`, `FAILED_OVER`, `SMIGRATING`, or `SMIGRATED`.
 
 - Activities carry the receiving endpoint and database, `respire.maintenance.kind`,
-  `respire.maintenance.sequence_id`, and any announced seconds or target. They keep the
+  and `respire.maintenance.sequence_id`. `MOVING`, `MIGRATING`, and `FAILING_OVER` also carry
+  `respire.maintenance.announced_seconds`. A `MOVING` notification that names a target adds
+  `respire.maintenance.target.address` and `respire.maintenance.target.port`. Activities keep the
   receive timestamp and have no command parent. Information logs record kind, sequence, and
   endpoint.
 - `redis.client.maintenance.notifications` has endpoint and kind tags, never sequence IDs.

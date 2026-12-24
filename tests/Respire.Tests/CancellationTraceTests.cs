@@ -31,6 +31,7 @@ public class CancellationTraceTests
         };
         ActivitySource.AddActivityListener(listener);
 
+        var lifetime = Stopwatch.StartNew();
         await using var server = new RespireFakeServer();
 #pragma warning disable RESP010 // This client belongs to the scenario's isolated fake server and is disposed with the test.
         await using var client = await RespireClient.ConnectAsync(
@@ -44,6 +45,8 @@ public class CancellationTraceTests
             using var caller = new CancellationTokenSource();
             var pending = client.PingAsync(caller.Token).AsTask();
             await fault.Matched.WaitAsync(Limit);
+            // Replies arrive in order, so this read also waits behind the paused PING.
+            var queued = client.GetStringAsync("queued").AsTask();
             // The server can execute PING before the flush loop records the sent bytes.
             await WaitForWriteFlushAsync(client.Core.Multiplexer.GetConnection());
             await caller.CancelAsync();
@@ -57,6 +60,17 @@ public class CancellationTraceTests
             await Assert.That(span.GetTagItem("respire.command.stage")).IsEqualTo("AwaitingReply");
             await Assert.That(span.GetTagItem("respire.connection.id")).IsNotNull();
             await Assert.That(span.GetTagItem("respire.connection.pending_write_bytes")).IsEqualTo(0L);
+            await Assert.That(span.GetTagItem("respire.connection.inflight")).IsEqualTo(2);
+
+            // The handshake read and the PING write both happened after the stopwatch started.
+            foreach (var name in new[] { "respire.connection.last_read_ms", "respire.connection.last_write_ms" })
+            {
+                var elapsed = await Assert.That(span.GetTagItem(name)).IsTypeOf<double>();
+                await Assert.That(elapsed).IsBetween(0, lifetime.Elapsed.TotalMilliseconds);
+            }
+
+            gate.Release();
+            await Assert.That(await queued.WaitAsync(Limit)).IsNull();
         }
         finally
         {

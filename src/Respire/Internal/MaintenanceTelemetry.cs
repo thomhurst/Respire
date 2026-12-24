@@ -70,10 +70,20 @@ internal sealed class MaintenanceTelemetry(string host, int port, int database, 
                     { "db.namespace", database.ToString(System.Globalization.CultureInfo.InvariantCulture) },
                     { "respire.maintenance.kind", notification.Kind },
                     { "respire.maintenance.sequence_id", notification.SequenceId },
-                    { "respire.maintenance.announced_seconds", notification.Seconds },
-                    { "respire.maintenance.target.address", notification.Target?.Host },
-                    { "respire.maintenance.target.port", notification.Target?.Port },
                 };
+
+                // A null tag value would still be listed on the activity, so add only what was announced.
+                if (notification.Seconds is { } seconds)
+                {
+                    tags.Add("respire.maintenance.announced_seconds", seconds);
+                }
+
+                if (notification.Target is { } target)
+                {
+                    tags.Add("respire.maintenance.target.address", target.Host);
+                    tags.Add("respire.maintenance.target.port", target.Port);
+                }
+
                 using var activity = RespireTelemetry.Source.StartActivity("redis.maintenance", ActivityKind.Consumer,
                     default(ActivityContext), tags, startTime: item.Received);
                 activity?.AddEvent(new ActivityEvent(notification.Kind, item.Received));
