@@ -1,6 +1,7 @@
 using Respire.Networking;
 using Respire.Protocol;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -103,6 +104,39 @@ public class GeoCommandTests
             "GEOSEARCH places FROMMEMBER cafe BYRADIUS 10 km ASC COUNT 2 ANY WITHDIST WITHHASH WITHCOORD",
             "GEOSEARCHSTORE nearby places FROMLONLAT 1.5 2.5 BYBOX 10 20 mi DESC COUNT 3 ANY STOREDIST",
         });
+    }
+
+    [Test]
+    public async Task DistanceAndSearch_SendTheKeywordOfEveryUnit()
+    {
+        var keywords = new Dictionary<RespireGeoUnit, string>
+        {
+            [RespireGeoUnit.Meters] = "m",
+            [RespireGeoUnit.Kilometers] = "km",
+            [RespireGeoUnit.Miles] = "mi",
+            [RespireGeoUnit.Feet] = "ft",
+        };
+        await Assert.That(keywords.Keys).IsEquivalentTo(Enum.GetValues<RespireGeoUnit>());
+
+        await using var server = new FakeRespServer("$4\r\n12.5\r\n"u8.ToArray())
+        {
+            ReplyOverride = (_, command) => command.StartsWith("GEOSEARCH ", StringComparison.Ordinal)
+                ? "*0\r\n"u8.ToArray()
+                : null,
+        };
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+        var expected = new List<string>();
+
+        foreach (var (unit, keyword) in keywords)
+        {
+            await client.Geo.DistanceAsync("places", "cafe", "park", unit);
+            await client.Geo.SearchAsync(
+                "places", RespireGeoSearchOrigin.FromMember("cafe"), RespireGeoSearchShape.Circle(10, unit));
+            expected.Add($"GEODIST places cafe park {keyword}");
+            expected.Add($"GEOSEARCH places FROMMEMBER cafe BYRADIUS 10 {keyword}");
+        }
+
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(expected, CollectionOrdering.Matching);
     }
 
     [Test]

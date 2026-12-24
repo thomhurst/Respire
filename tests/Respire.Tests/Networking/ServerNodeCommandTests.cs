@@ -643,6 +643,42 @@ public class ServerNodeCommandTests
     }
 
     [Test]
+    public async Task ShutdownSendsTheKeywordOfEverySaveMode()
+    {
+        var commands = new Dictionary<RespireShutdownSaveMode, string>
+        {
+            [RespireShutdownSaveMode.Default] = "SHUTDOWN",
+            [RespireShutdownSaveMode.Save] = "SHUTDOWN SAVE",
+            [RespireShutdownSaveMode.NoSave] = "SHUTDOWN NOSAVE",
+        };
+        await Assert.That(commands.Keys).IsEquivalentTo(Enum.GetValues<RespireShutdownSaveMode>());
+
+        await using var seed = Server(1);
+        await using var client = await Connect(seed.Port, 2, admin: true);
+
+        foreach (var (saveMode, command) in commands)
+        {
+            await using var target = Server(1);
+            var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            target.SuppressReply = text =>
+            {
+                if (!text.StartsWith("SHUTDOWN", StringComparison.Ordinal))
+                {
+                    return false;
+                }
+
+                received.TrySetResult(text);
+                return true;
+            };
+
+            await client.Server.OnNode(new("127.0.0.1", target.Port)).SendShutdownAsync(new() { SaveMode = saveMode })
+                .AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+
+            await Assert.That(await received.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(command);
+        }
+    }
+
+    [Test]
     public async Task ShutdownLocalWriteCanCompleteBeforePeerReceivesCommand()
     {
         await using var target = Server(1);

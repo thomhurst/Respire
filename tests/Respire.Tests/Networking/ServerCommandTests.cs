@@ -1,5 +1,6 @@
 using System.Text;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -159,6 +160,63 @@ public class ServerCommandTests
     }
 
     [Test]
+    [Arguments("slave")]
+    [Arguments("replica")]
+    public async Task RoleAsync_ReadsEveryFieldOfAReplicaReply(string rawRole)
+    {
+        await using var server = new FakeRespServer(
+            Array(Bulk(rawRole), Bulk("10.0.0.7"), Integer(6391), Bulk("connected"), Integer(3_167_038)));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var role = await client.Server.RoleAsync();
+
+        await Assert.That(role.Kind).IsEqualTo(RespireServerRoleKind.Replica);
+        await Assert.That(role.RawRole).IsEqualTo(rawRole);
+        await Assert.That(role.MasterHost).IsEqualTo("10.0.0.7");
+        await Assert.That(role.MasterPort).IsEqualTo(6391);
+        await Assert.That(role.ReplicationState).IsEqualTo("connected");
+        await Assert.That(role.DataReceived).IsEqualTo(3_167_038);
+        await Assert.That(role.ReplicationOffset).IsNull();
+        await Assert.That(role.Replicas).IsEmpty();
+        await Assert.That(role.MonitoredMasters).IsEmpty();
+        await Assert.That(server.ReceivedCommands).IsEquivalentTo(["ROLE"]);
+    }
+
+    [Test]
+    public async Task RoleAsync_ReadsEveryFieldOfASentinelReply()
+    {
+        await using var server = new FakeRespServer(
+            Array(Bulk("sentinel"), Array(Bulk("orders"), Bulk("sessions"))));
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        var role = await client.Server.RoleAsync();
+
+        await Assert.That(role.Kind).IsEqualTo(RespireServerRoleKind.Sentinel);
+        await Assert.That(role.RawRole).IsEqualTo("sentinel");
+        await Assert.That(role.MonitoredMasters).IsEquivalentTo(["orders", "sessions"], CollectionOrdering.Matching);
+        await AssertNoReplicationDetails(role);
+    }
+
+    [Test]
+    public async Task RoleAsync_ReportsUnrecognizedAndEmptyRepliesAsUnknown()
+    {
+        await using var server = new FakeRespServer(
+            Array(Bulk("Arbiter"), Bulk("10.0.0.7"), Integer(6391), Bulk("connected"), Integer(12)),
+            Array());
+        await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
+
+        foreach (var rawRole in new[] { "Arbiter", string.Empty })
+        {
+            var role = await client.Server.RoleAsync();
+
+            await Assert.That(role.Kind).IsEqualTo(RespireServerRoleKind.Unknown);
+            await Assert.That(role.RawRole).IsEqualTo(rawRole);
+            await Assert.That(role.MonitoredMasters).IsEmpty();
+            await AssertNoReplicationDetails(role);
+        }
+    }
+
+    [Test]
     public async Task ServerIntrospectionParsers_HandleResp3MapsAndLegacyShapes()
     {
         await using var server = new FakeRespServer(
@@ -237,6 +295,16 @@ public class ServerCommandTests
             ["maxmemory"] = "0",
         });
         await Assert.That(server.ReceivedCommands.Single()).IsEqualTo("CONFIG GET max*");
+    }
+
+    private static async Task AssertNoReplicationDetails(RespireServerRole role)
+    {
+        await Assert.That(role.ReplicationOffset).IsNull();
+        await Assert.That(role.Replicas).IsEmpty();
+        await Assert.That(role.MasterHost).IsNull();
+        await Assert.That(role.MasterPort).IsNull();
+        await Assert.That(role.ReplicationState).IsNull();
+        await Assert.That(role.DataReceived).IsNull();
     }
 
     private static byte[] SimpleString(string value)
