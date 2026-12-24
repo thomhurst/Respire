@@ -62,6 +62,61 @@ public class LeaderElectionTests
     }
 
     [Test]
+    public async Task LeadershipChangedCarriesTheTermPassedToOnElected()
+    {
+        var clock = new Clock();
+        await using var server = new RespireFakeServer(clock);
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
+        TaskCompletionSource<RespireLeadership>[] elected = [Signal<RespireLeadership>(), Signal<RespireLeadership>()];
+        var finishFirstTerm = Signal<bool>();
+        var count = 0;
+        using var election = new RespireLeaderElection(client, "{election}:lease", "{election}:fence", new()
+        {
+            LeaseDuration = Lease,
+            OnElected = async term =>
+            {
+                var index = Interlocked.Increment(ref count) - 1;
+                elected[index].TrySetResult(term);
+
+                if (index == 0)
+                {
+                    await finishFirstTerm.Task;
+                    return;
+                }
+
+                await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, term.CancellationToken);
+            },
+        }, clock);
+        var changes = new ConcurrentQueue<RespireLeadershipChangedEventArgs>();
+        election.LeadershipChanged += (_, args) => changes.Enqueue(args);
+
+        try
+        {
+            await election.StartAsync(default);
+            var first = await elected[0].Task.WaitAsync(Timeout);
+            finishFirstTerm.TrySetResult(true);
+            // The same election campaigns again after its one-second retry delay.
+            await UntilAsync(() => clock.HasTimer(TimeSpan.FromSeconds(1)));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            var second = await elected[1].Task.WaitAsync(Timeout);
+            await election.StopAsync(default).WaitAsync(Timeout);
+
+            var recorded = changes.ToArray();
+            await Assert.That(recorded.Select(x => x.IsLeader).SequenceEqual([true, false, true, false])).IsTrue();
+            await Assert.That(recorded[0].Leadership).IsSameReferenceAs(first);
+            await Assert.That(recorded[1].Leadership).IsSameReferenceAs(first);
+            await Assert.That(recorded[2].Leadership).IsSameReferenceAs(second);
+            await Assert.That(recorded[3].Leadership).IsSameReferenceAs(second);
+            await Assert.That(second.FencingToken).IsGreaterThan(first.FencingToken);
+        }
+        finally
+        {
+            finishFirstTerm.TrySetResult(true);
+            await election.StopAsync(default).WaitAsync(Timeout);
+        }
+    }
+
+    [Test]
     public async Task RenewalPreservesFenceAndExtendsServerLease()
     {
         var clock = new Clock();

@@ -66,6 +66,47 @@ public class HashFieldLeaseTests
     }
 
     [Test]
+    public async Task LeaseReportsUnprefixedHashKeyAndRequestedField()
+    {
+        await using var client = await RespireClient.ConnectAsync(Redis74.CreateOptions() with { Connections = 1 });
+        var prefix = SharedRespireContainer.Prefix("tenant");
+        var coordination = new RespireCoordination(client.WithKeyPrefix(prefix));
+        await using var lease = await coordination.TryAcquireLeaseAsync("registry", "worker", TimeSpan.FromSeconds(30))
+            ?? throw new InvalidOperationException("Expected lease acquisition.");
+
+        await Assert.That(lease.HashKey).IsEqualTo(new RespireKey("registry"));
+        await Assert.That(lease.Field).IsEqualTo(new RespireKey("worker"));
+        // The server stores the lease under the prefixed key, which the property must not report.
+        await Assert.That(await client.Hashes.GetBytesAsync(prefix + "registry", "worker"))
+            .IsEquivalentTo(lease.OwnerToken.Bytes.ToArray());
+    }
+
+    [Test]
+    public async Task LeaseKeepsItsKeyAndFieldWhenTheCallerReusesTheBuffers()
+    {
+        await using var client = await RespireClient.ConnectAsync(Redis74.CreateOptions() with { Connections = 1 });
+        var view = client.WithKeyPrefix(SharedRespireContainer.Prefix("tenant"));
+        byte[] hashBytes = [0xff, 0, 1];
+        byte[] fieldBytes = [0xff, 0, 2];
+        RespireKey originalHash = hashBytes.ToArray();
+        RespireKey originalField = fieldBytes.ToArray();
+        await using var lease = await new RespireCoordination(view)
+            .TryAcquireLeaseAsync(hashBytes, fieldBytes, TimeSpan.FromSeconds(30))
+            ?? throw new InvalidOperationException("Expected lease acquisition.");
+
+        hashBytes.AsSpan().Fill(0x61);
+        fieldBytes.AsSpan().Fill(0x62);
+
+        await Assert.That(lease.HashKey).IsEqualTo(originalHash);
+        await Assert.That(lease.Field).IsEqualTo(originalField);
+        await Assert.That(await lease.ResetExpiryAsync(TimeSpan.FromSeconds(60))).IsTrue();
+        await Assert.That(await view.Hashes.GetBytesAsync(originalHash, originalField))
+            .IsEquivalentTo(lease.OwnerToken.Bytes.ToArray());
+        await Assert.That(await lease.ReleaseAsync()).IsEqualTo(RespireLockReleaseOutcome.Released);
+        await Assert.That(await view.Hashes.GetBytesAsync(originalHash, originalField)).IsNull();
+    }
+
+    [Test]
     public async Task OlderRedisFailsBeforeWritingAField()
     {
         var fixture = Redis72;
