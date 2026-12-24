@@ -173,7 +173,7 @@ public class CountdownLatchCommandHookTests
             After = () => cleanupComplete = server.ReceivedCommands.Contains("UNSUBSCRIBE channel"),
         };
         await using var client = await ConnectAsync(server, hook);
-        var latch = new RespireCountdownLatch(client, "latch", "generation", "channel")
+        var latch = new RespireCountdownLatch(new RespireCoordination(client), "latch", "generation", "channel")
         {
             ResyncInterval = TimeSpan.FromMilliseconds(5),
         };
@@ -231,7 +231,7 @@ public class CountdownLatchCommandHookTests
 
         if (wait)
         {
-            await Assert.That(await new RespireCountdownLatch(client, "latch", "generation", "channel").WaitAsync()).IsFalse();
+            await Assert.That(await new RespireCountdownLatch(new RespireCoordination(client), "latch", "generation", "channel").WaitAsync()).IsFalse();
         }
         else
         {
@@ -269,7 +269,7 @@ public class CountdownLatchCommandHookTests
     private static async Task InvokeAsync(RespireClient client, string operation, CancellationToken token = default)
     {
         var coordination = new RespireCoordination(client);
-        var latch = new RespireCountdownLatch(client, "latch", "generation", "channel");
+        var latch = new RespireCountdownLatch(new RespireCoordination(client), "latch", "generation", "channel");
 
         switch (operation)
         {

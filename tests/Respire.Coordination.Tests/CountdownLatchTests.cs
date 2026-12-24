@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Text;
 using Respire.Tests.Networking;
 using TUnit.Assertions;
@@ -321,12 +322,35 @@ public class CountdownLatchCompatibilityTests
         };
         await using var client = await FakeRespServer.ConnectClientAsync(server.Port);
 
-        var latch = await new RespireCoordination(client).JoinCountdownLatchAsync("compat-latch");
+        var coordination = new RespireCoordination(client);
+        var latch = await coordination.JoinCountdownLatchAsync("compat-latch");
 
         await Assert.That(latch?.Generation).IsEqualTo(generation);
-        await Assert.That(server.ReceivedCommands.Count(command => command.StartsWith("EVALSHA_RO ", StringComparison.Ordinal)))
-            .IsEqualTo(1);
-        await Assert.That(server.ReceivedCommands.Count(command => command.StartsWith("EVALSHA ", StringComparison.Ordinal)))
-            .IsEqualTo(1);
+        await Assert.That(CountScripts("EVALSHA_RO ")).IsEqualTo(1);
+        await Assert.That(CountScripts("EVALSHA ")).IsEqualTo(1);
+
+        // Later joins and waits skip the command that the server rejected.
+        await coordination.JoinCountdownLatchAsync("other-latch");
+        using var cancellation = new CancellationTokenSource();
+        var wait = latch!.WaitAsync(cancellation.Token).AsTask();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        while (CountScripts("EVALSHA ") < 3)
+        {
+            await Task.Delay(5, deadline.Token);
+        }
+
+        await cancellation.CancelAsync();
+        await Assert.That(async () => await wait).Throws<OperationCanceledException>();
+        await Assert.That(CountScripts("EVALSHA_RO ")).IsEqualTo(1);
+
+        // An expired result is checked again, so an upgraded server is detected.
+        typeof(RespireCoordination).GetField("_readOnlyScriptsUnsupportedUntil", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .SetValue(coordination, Stopwatch.GetTimestamp() - 1);
+        await coordination.JoinCountdownLatchAsync("compat-latch");
+        await Assert.That(CountScripts("EVALSHA_RO ")).IsEqualTo(2);
+
+        int CountScripts(string prefix)
+            => server.ReceivedCommands.Count(command => command.StartsWith(prefix, StringComparison.Ordinal));
     }
 }

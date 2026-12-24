@@ -7,13 +7,14 @@ namespace Respire.Coordination;
 /// <remarks>Reset creates a new generation. Waiters on the old generation return <see langword="false"/>. Redis owns the count; the client is not owned or disposed by this object.</remarks>
 public sealed class RespireCountdownLatch
 {
+    private readonly RespireCoordination _coordination;
     private readonly IRespireClient _client;
     private readonly RespireKey _key;
     private readonly string _generation;
     private readonly string _channel;
 
-    internal RespireCountdownLatch(IRespireClient client, RespireKey key, string generation, string channel)
-        => (_client, _key, _generation, _channel) = (client, key, generation, channel);
+    internal RespireCountdownLatch(RespireCoordination coordination, RespireKey key, string generation, string channel)
+        => (_coordination, _client, _key, _generation, _channel) = (coordination, coordination.Client, key, generation, channel);
 
     /// <summary>The key before the client's configured prefix.</summary>
     public RespireKey Key => _key;
@@ -152,7 +153,7 @@ public sealed class RespireCountdownLatch
 
     private async ValueTask<(string Generation, long Remaining)> ReadStateAsync(CancellationToken cancellationToken)
     {
-        using var result = await RespireCoordination.ReadLatchStateAsync(_client, _key, cancellationToken).ConfigureAwait(false);
+        using var result = await _coordination.ReadLatchStateAsync(_key, cancellationToken).ConfigureAwait(false);
 
         if (result[0].AsString() == "0")
         {

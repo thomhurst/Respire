@@ -122,18 +122,34 @@ public sealed class RespireCoordination
     // Shared per connection so every limiter (for example, one per PartitionedRateLimiter partition) skips the
     // failing INCREX probe after an unknown-command reply from a pre-8.8 server. The result expires so that
     // upgraded nodes (rolling Cluster upgrades, failover to a newer primary) regain the INCREX fast path.
-    private static readonly long IncrexRecheckInterval = (long)(Stopwatch.Frequency * TimeSpan.FromMinutes(5).TotalSeconds);
     private long _increxUnsupportedUntil;
 
     internal bool IncrexUnsupported
     {
-        get
-        {
-            var until = Volatile.Read(ref _increxUnsupportedUntil);
-            return until != 0 && Stopwatch.GetTimestamp() < until;
-        }
-        set => Volatile.Write(ref _increxUnsupportedUntil, value ? Stopwatch.GetTimestamp() + IncrexRecheckInterval : 0);
+        get => IsUnsupported(ref _increxUnsupportedUntil);
+        set => SetUnsupported(ref _increxUnsupportedUntil, value);
     }
+
+    // Servers before Redis 7.0 reject EVALSHA_RO. Latch reads and waits on this instance share the result,
+    // which expires for the same reason as the INCREX one.
+    private long _readOnlyScriptsUnsupportedUntil;
+
+    internal bool ReadOnlyScriptsUnsupported
+    {
+        get => IsUnsupported(ref _readOnlyScriptsUnsupportedUntil);
+        private set => SetUnsupported(ref _readOnlyScriptsUnsupportedUntil, value);
+    }
+
+    private static readonly long CapabilityRecheckInterval = (long)(Stopwatch.Frequency * TimeSpan.FromMinutes(5).TotalSeconds);
+
+    private static bool IsUnsupported(ref long unsupportedUntil)
+    {
+        var until = Volatile.Read(ref unsupportedUntil);
+        return until != 0 && Stopwatch.GetTimestamp() < until;
+    }
+
+    private static void SetUnsupported(ref long unsupportedUntil, bool value)
+        => Volatile.Write(ref unsupportedUntil, value ? Stopwatch.GetTimestamp() + CapabilityRecheckInterval : 0);
 
     internal ValueTask<RespireResult> ExecuteRateLimitScriptAsync(
         RespireScript script, RespireKey key, RespireValue[] args, CancellationToken cancellationToken)
@@ -205,7 +221,7 @@ public sealed class RespireCoordination
         RespireKey snapshot, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        using var result = await ReadLatchStateAsync(_client, snapshot, cancellationToken).ConfigureAwait(false);
+        using var result = await ReadLatchStateAsync(snapshot, cancellationToken).ConfigureAwait(false);
 
         if (result[0].AsString() == "0")
         {
@@ -223,22 +239,26 @@ public sealed class RespireCoordination
             throw new RespireProtocolException("Redis returned invalid countdown-latch state.");
         }
 
-        return new RespireCountdownLatch(_client, snapshot, generation, channel);
+        return new RespireCountdownLatch(this, snapshot, generation, channel);
     }
 
-    internal static async ValueTask<RespireResult> ReadLatchStateAsync(
-        IRespireClient client, RespireKey key, CancellationToken cancellationToken)
+    internal async ValueTask<RespireResult> ReadLatchStateAsync(RespireKey key, CancellationToken cancellationToken)
     {
-        try
+        if (!ReadOnlyScriptsUnsupported)
         {
-            return await CoordinationCommandHooks.ExecuteAsync(client, ReadCountdownLatch, [key], [], cancellationToken)
-                .ConfigureAwait(false);
+            try
+            {
+                return await CoordinationCommandHooks.ExecuteAsync(_client, ReadCountdownLatch, [key], [], cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
+            {
+                ReadOnlyScriptsUnsupported = true;
+            }
         }
-        catch (RespireServerException error) when (ServerErrorReply.IsUnknownCommand(error.Message))
-        {
-            return await CoordinationCommandHooks.ExecuteAsync(client, ReadCountdownLatchCompatibility, [key], [], cancellationToken)
-                .ConfigureAwait(false);
-        }
+
+        return await CoordinationCommandHooks.ExecuteAsync(_client, ReadCountdownLatchCompatibility, [key], [], cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>Atomically replaces the latch state with a fresh generation and count.</summary>
@@ -270,7 +290,7 @@ public sealed class RespireCoordination
         using var result = await CoordinationCommandHooks.ExecuteAsync(_client,
             reset ? ResetCountdownLatch : CreateCountdownLatch,
             [snapshot], [generation, count, channel], cancellationToken).ConfigureAwait(false);
-        return new RespireCountdownLatch(_client, snapshot, generation, channel);
+        return new RespireCountdownLatch(this, snapshot, generation, channel);
     }
 
     internal static readonly RespireScript AcquireFencedLock = RespireScript.CreateWithEffectsReplication("""

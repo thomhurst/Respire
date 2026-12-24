@@ -52,14 +52,18 @@ internal static class StreamWorkerScripts
     internal static readonly RespireScript Ack = RespireScript.CreateWithEffectsReplication(AckSource);
 
     // Discovery executes inside the operation's script, on its actual serving server.
-    // No capability evidence survives a redirect, failover, or reconnect. Denied INFO
-    // and non-Redis implementations conservatively retain the compatible path.
+    // No capability evidence survives a redirect, failover, or reconnect. The version comes
+    // from the script engine because running INFO on every call is expensive. Redis before 7.0
+    // has no version constant and Valkey reports 7.2.4, so both keep the compatible path.
+    // A user denied INFO also keeps it: the ACL is checked without running the command.
     internal const string CapabilitySource = """
         local function supports(minor)
-            local info = redis.pcall('INFO', 'SERVER')
-            if type(info) ~= 'string' or string.find(info, 'valkey_version:', 1, true) then return false end
-            local major, version = string.match(info, 'redis_version:(%d+)%.(%d+)%.')
-            return major and (tonumber(major) > 8 or (tonumber(major) == 8 and tonumber(version) >= minor))
+            -- REDIS_VERSION_NUM is 0x00MMmmpp.
+            local version = redis.REDIS_VERSION_NUM
+            if type(version) ~= 'number' or version < 0x080000 + minor * 0x100 then return false end
+            -- acl_check_cmd raises an error when INFO is renamed or disabled.
+            local known, allowed = pcall(redis.acl_check_cmd, 'INFO', 'SERVER')
+            return known and allowed
         end
         local function unavailable(reply)
             return type(reply) == 'table' and reply.err
