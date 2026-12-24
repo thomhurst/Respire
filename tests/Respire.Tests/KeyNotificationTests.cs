@@ -11,6 +11,89 @@ public class KeyNotificationTests
 {
     private static readonly RespireSystemTextJsonSerializer Serializer = new();
 
+    // Literal names, not KeyNotificationTypes.Format: a round trip through the client's own table hides a wrong name.
+    private static readonly Dictionary<RespireKeyNotificationType, string> ServerEventNames = new()
+    {
+        [RespireKeyNotificationType.Append] = "append",
+        [RespireKeyNotificationType.ArDel] = "ardel",
+        [RespireKeyNotificationType.ArDelRange] = "ardelrange",
+        [RespireKeyNotificationType.ArInsert] = "arinsert",
+        [RespireKeyNotificationType.ArMSet] = "armset",
+        [RespireKeyNotificationType.ArRing] = "arring",
+        [RespireKeyNotificationType.ArSeek] = "arseek",
+        [RespireKeyNotificationType.ArSet] = "arset",
+        [RespireKeyNotificationType.Bless] = "bless",
+        [RespireKeyNotificationType.CopyTo] = "copy_to",
+        [RespireKeyNotificationType.Del] = "del",
+        [RespireKeyNotificationType.Evicted] = "evicted",
+        [RespireKeyNotificationType.Expire] = "expire",
+        [RespireKeyNotificationType.Expired] = "expired",
+        [RespireKeyNotificationType.HDel] = "hdel",
+        [RespireKeyNotificationType.HExpire] = "hexpire",
+        [RespireKeyNotificationType.HExpired] = "hexpired",
+        [RespireKeyNotificationType.HIncrBy] = "hincrby",
+        [RespireKeyNotificationType.HIncrByFloat] = "hincrbyfloat",
+        [RespireKeyNotificationType.HPersist] = "hpersist",
+        [RespireKeyNotificationType.HSet] = "hset",
+        [RespireKeyNotificationType.IncrBy] = "incrby",
+        [RespireKeyNotificationType.IncrByFloat] = "incrbyfloat",
+        [RespireKeyNotificationType.KeyMiss] = "keymiss",
+        [RespireKeyNotificationType.LInsert] = "linsert",
+        [RespireKeyNotificationType.LPop] = "lpop",
+        [RespireKeyNotificationType.LPush] = "lpush",
+        [RespireKeyNotificationType.LRem] = "lrem",
+        [RespireKeyNotificationType.LSet] = "lset",
+        [RespireKeyNotificationType.LTrim] = "ltrim",
+        [RespireKeyNotificationType.MoveFrom] = "move_from",
+        [RespireKeyNotificationType.MoveTo] = "move_to",
+        [RespireKeyNotificationType.New] = "new",
+        [RespireKeyNotificationType.Overwritten] = "overwritten",
+        [RespireKeyNotificationType.Persist] = "persist",
+        [RespireKeyNotificationType.PfAdd] = "pfadd",
+        [RespireKeyNotificationType.PfMerge] = "pfmerge",
+        [RespireKeyNotificationType.RenameFrom] = "rename_from",
+        [RespireKeyNotificationType.RenameTo] = "rename_to",
+        [RespireKeyNotificationType.Restore] = "restore",
+        [RespireKeyNotificationType.RPop] = "rpop",
+        [RespireKeyNotificationType.RPush] = "rpush",
+        [RespireKeyNotificationType.SAdd] = "sadd",
+        [RespireKeyNotificationType.SDiffStore] = "sdiffstore",
+        [RespireKeyNotificationType.Set] = "set",
+        [RespireKeyNotificationType.SetBit] = "setbit",
+        [RespireKeyNotificationType.SetRange] = "setrange",
+        [RespireKeyNotificationType.SExpire] = "sexpire",
+        [RespireKeyNotificationType.SExpired] = "sexpired",
+        [RespireKeyNotificationType.SInterStore] = "sinterstore",
+        [RespireKeyNotificationType.SPersist] = "spersist",
+        [RespireKeyNotificationType.SortStore] = "sortstore",
+        [RespireKeyNotificationType.SPop] = "spop",
+        [RespireKeyNotificationType.SRem] = "srem",
+        [RespireKeyNotificationType.SUnionStore] = "sunionstore",
+        [RespireKeyNotificationType.TypeChanged] = "type_changed",
+        [RespireKeyNotificationType.Unbless] = "unbless",
+        [RespireKeyNotificationType.XAdd] = "xadd",
+        [RespireKeyNotificationType.XDel] = "xdel",
+        [RespireKeyNotificationType.XGroupCreate] = "xgroup-create",
+        [RespireKeyNotificationType.XGroupCreateConsumer] = "xgroup-createconsumer",
+        [RespireKeyNotificationType.XGroupDelConsumer] = "xgroup-delconsumer",
+        [RespireKeyNotificationType.XGroupDestroy] = "xgroup-destroy",
+        [RespireKeyNotificationType.XGroupSetId] = "xgroup-setid",
+        [RespireKeyNotificationType.XSetId] = "xsetid",
+        [RespireKeyNotificationType.XTrim] = "xtrim",
+        [RespireKeyNotificationType.ZAdd] = "zadd",
+        [RespireKeyNotificationType.ZDiffStore] = "zdiffstore",
+        [RespireKeyNotificationType.ZIncr] = "zincr",
+        [RespireKeyNotificationType.ZInterStore] = "zinterstore",
+        [RespireKeyNotificationType.ZPopMax] = "zpopmax",
+        [RespireKeyNotificationType.ZPopMin] = "zpopmin",
+        [RespireKeyNotificationType.ZRangeStore] = "zrangestore",
+        [RespireKeyNotificationType.ZRem] = "zrem",
+        [RespireKeyNotificationType.ZRemByLex] = "zremrangebylex",
+        [RespireKeyNotificationType.ZRemByRank] = "zremrangebyrank",
+        [RespireKeyNotificationType.ZRemByScore] = "zremrangebyscore",
+        [RespireKeyNotificationType.ZUnionStore] = "zunionstore",
+    };
+
     [Test]
     [Arguments("__keyspace@12__:tenant:key", "hset", RespireKeyNotificationKind.KeySpace)]
     [Arguments("__keyevent@12__:hset", "tenant:key", RespireKeyNotificationKind.KeyEvent)]
@@ -88,20 +171,19 @@ public class KeyNotificationTests
     }
 
     [Test]
-    public async Task KnownEventsRoundTripThroughFactories()
+    public async Task EveryKnownEventUsesTheNameTheServerSends()
     {
-        foreach (var type in Enum.GetValues<RespireKeyNotificationType>())
-        {
-            if (type == RespireKeyNotificationType.Unknown)
-            {
-                continue;
-            }
+        var known = Enum.GetValues<RespireKeyNotificationType>()
+            .Where(static type => type != RespireKeyNotificationType.Unknown);
+        await Assert.That(known.Except(ServerEventNames.Keys)).IsEmpty();
 
-            var channel = RespireChannel.KeyEvent(type, 0);
-            var message = new RespireMessage(channel, null, "key"u8.ToArray(), Serializer);
-            await Assert.That(message.TryParseKeyNotification(out var notification)).IsTrue();
+        foreach (var (type, name) in ServerEventNames)
+        {
+            await Assert.That(RespireChannel.KeyEvent(type, 0).ToString()).IsEqualTo($"__keyevent@0__:{name}");
+
+            await Assert.That(Message($"__keyevent@0__:{name}", "key").TryParseKeyNotification(out var notification)).IsTrue();
             await Assert.That(notification.Type).IsEqualTo(type);
-            await Assert.That(notification.RawType.Span.SequenceEqual(KeyNotificationTypes.Format(type))).IsTrue();
+            await Assert.That(Encoding.UTF8.GetString(notification.RawType.Span)).IsEqualTo(name);
         }
     }
 
