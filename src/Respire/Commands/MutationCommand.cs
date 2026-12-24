@@ -3,9 +3,14 @@ using Respire.Protocol;
 
 namespace Respire.Commands;
 
+/// <summary>Marks a command that already carries the fence of its logical mutation.</summary>
+internal interface IBoundMutationCommand
+{
+}
+
 /// <summary>Keeps a mutation's owned fence on every native attempt, including redirects.</summary>
 internal readonly struct MutationCommand<TCommand>(TCommand command,
-    ClientSideCacheCoordinator.MutationFence fence) : IRespCommandWrapper
+    ClientSideCacheCoordinator.MutationFence fence) : IRespCommandWrapper, IBoundMutationCommand
     where TCommand : struct, IRespCommand
 {
     public void Write(ref RespWriter writer) => command.Write(ref writer);

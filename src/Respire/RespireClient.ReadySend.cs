@@ -129,20 +129,20 @@ public sealed partial class RespireClient
         try
         {
             var deadline = CreateCircuitDeadline();
-            var snapshot = new BacklogCommand<TCommand>(command, operation);
+            var snapshot = CreateBacklogSnapshot(command, operation);
             return await RunPrimaryBacklogAsync(operation, cancellationToken, deadline, (connection, originalDeadline) =>
             {
                 dispatched = true;
 
                 if (sender.ObserveDuration && _core.Circuits is not null && !_snapshotPrefixedBinaryKeys)
                 {
-                    return SendCircuitReadyAsync<BacklogCommand<TCommand>, TResult, TSend>(operation, connection, snapshot,
+                    return SendCircuitReadyAsync<ErasedCommand, TResult, TSend>(operation, connection, snapshot,
                         cancellationToken, sender, durationStarted, cache, mutationFence, observation, originalDeadline);
                 }
 
                 if (mutationFence.IsRequired)
                 {
-                    return SendReadyMutationAsync<BacklogCommand<TCommand>, TResult, TSend>(connection, operation, snapshot,
+                    return SendReadyMutationAsync<ErasedCommand, TResult, TSend>(connection, operation, snapshot,
                         cancellationToken, sender, cache!, mutationFence, durationStarted, observation, originalDeadline);
                 }
 
@@ -170,6 +170,24 @@ public sealed partial class RespireClient
         }
     }
 
+    // A caller that binds a command itself owns the fence and passes none here. The type test is a
+    // compile-time constant, so no pipeline is compiled for a mutation bound twice.
+    private static ValueTask<TResult> SendFencedReadyAsync<TCommand, TResult, TSend>(
+        RespireConnection connection, string operation, in TCommand command, CancellationToken cancellationToken,
+        TSend sender, ClientSideCacheCoordinator.MutationFence mutationFence, RespireTelemetry.OperationStart durationStarted,
+        RespireTelemetry.ErrorObservation observation, CommandDeadline commandDeadline, bool pinToConnection)
+        where TCommand : struct, IRespCommand
+        where TSend : struct, IReadySend<TResult>
+    {
+        if (command is IBoundMutationCommand)
+        {
+            throw new InvalidOperationException($"{operation} already carries a cache mutation fence.");
+        }
+
+        return sender.Send(connection, operation, new MutationCommand<TCommand>(command, mutationFence),
+            cancellationToken, durationStarted, commandDeadline, pinToConnection, observation);
+    }
+
     // A typed source reports in GetResult, while the awaiting fence is still open. The fenced
     // path lends it an owner instead and reports once, after the logical mutation completes.
     private static ValueTask<TResult> SendReadyMutationAsync<TCommand, TResult, TSend>(
@@ -184,8 +202,8 @@ public sealed partial class RespireClient
 
         try
         {
-            response = sender.Send(connection, operation, new MutationCommand<TCommand>(command, mutationFence),
-                cancellationToken, durationStarted, commandDeadline, errorObservation: observation);
+            response = SendFencedReadyAsync<TCommand, TResult, TSend>(connection, operation, in command, cancellationToken,
+                sender, mutationFence, durationStarted, observation, commandDeadline, pinToConnection: false);
         }
         catch (Exception error)
         {

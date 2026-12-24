@@ -57,6 +57,22 @@ public class ImmediateRetryStateTests
     }
 
     [Test]
+    [NotInParallel] // Inspects a state after returning it to the process-wide pool that client retries also rent from.
+    public async Task RentalHoldsTheTypedCommandUntilReturn()
+    {
+        var command = new Cmd1(Verbs.StrLen, "key");
+        var state = ImmediateRetryState.Rent(in command);
+        await Assert.That(state.TryGetArgument(0, out var argument) && argument.ToString() == "key").IsTrue();
+        await Assert.That(state.TryGetPrimaryKey(out var key) && key.ToString() == "key").IsTrue();
+        await Assert.That(state.ReadKind).IsEqualTo(command.ReadKind);
+        await Assert.That(state.RetryCategory).IsEqualTo(((IRespCommand)command).RetryCategory);
+        await Assert.That(state.GetCacheMutation("STRLEN")).IsEqualTo(RespireCacheMutation.ReadOnly);
+        state.Return();
+        // The pool must not keep the caller's arguments alive.
+        await Assert.That(state.TryGetArgument(0, out argument) && !argument.IsNull).IsFalse();
+    }
+
+    [Test]
     public async Task SerializationFailureDoesNotPoisonTheNextRental()
     {
         await Assert.That(() => ImmediateRetryState.Rent(new FailingCommand())).ThrowsExactly<InvalidOperationException>();

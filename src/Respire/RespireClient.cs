@@ -3033,7 +3033,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 if (connection is null)
                 {
                     var deadline = CreateCircuitDeadline();
-                    var snapshot = new BacklogCommand<TCommand>(command, operation);
+                    var snapshot = CreateBacklogSnapshot(command, operation);
                     response = await RunPrimaryBacklogAsync(operation, cancellationToken, deadline,
                         (ready, originalDeadline) => SendTrackedOnConnectionAsync(operation, ready, snapshot,
                             cancellationToken, sendAsking: false, track, observation, originalDeadline,
@@ -3590,7 +3590,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         if (connection is null)
         {
-            var snapshot = new BacklogCommand<TCommand>(command, operation);
+            var snapshot = CreateBacklogSnapshot(command, operation);
             return await RunReplicaBacklogAsync(operation, cancellationToken, readDeadline,
                 (ready, deadline) => SendSelectedReadFromAsync(operation, ready, snapshot, cancellationToken,
                     deadline, pinned, continuation, affinity, observation),
@@ -3697,7 +3697,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
             {
                 // The queue hands over the connection that will carry the page, so the pin
                 // names the primary that serves it even when it was elected during the wait.
-                var snapshot = new BacklogCommand<TCommand>(command, operation);
+                var snapshot = CreateBacklogSnapshot(command, operation);
                 return await RunPrimaryBacklogAsync(operation, cancellationToken, CreateCircuitDeadline(),
                     (ready, deadline) => SendPinnedPrimaryCursorPageAsync(operation, ready, snapshot, cancellationToken,
                         deadline, affinity, observation), observation).ConfigureAwait(false);
@@ -4014,10 +4014,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
                     if (connection is null)
                     {
-                        var snapshot = new BacklogCommand<TCommand>(command, operation);
+                        var snapshot = CreateBacklogSnapshot(command, operation);
                         return await RunReplicaBacklogAsync(operation, cancellationToken, readDeadline,
                             (ready, deadline) => SendOnConnectionAsync(operation, ready,
-                                new MutationCommand<BacklogCommand<TCommand>>(snapshot, mutationFence), cancellationToken,
+                                new MutationCommand<ErasedCommand>(snapshot, mutationFence), cancellationToken,
                                 storedProcedureName, commandDeadline: deadline, observation: observation), observation).ConfigureAwait(false);
                     }
                 }
@@ -4036,10 +4036,10 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
                 if (connection is null)
                 {
                     var deadline = CreateCircuitDeadline();
-                    var snapshot = new BacklogCommand<TCommand>(command, operation);
+                    var snapshot = CreateBacklogSnapshot(command, operation);
                     return await RunPrimaryBacklogAsync(operation, cancellationToken, deadline,
                         (ready, originalDeadline) => SendOnConnectionAsync(operation, ready,
-                            new MutationCommand<BacklogCommand<TCommand>>(snapshot, mutationFence), cancellationToken,
+                            new MutationCommand<ErasedCommand>(snapshot, mutationFence), cancellationToken,
                             storedProcedureName, commandDeadline: originalDeadline, observation: observation), observation).ConfigureAwait(false);
                 }
 
@@ -4812,7 +4812,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         if (connection is null)
         {
-            var snapshot = new BacklogCommand<TCommand>(command, operation);
+            var snapshot = CreateBacklogSnapshot(command, operation);
             await RunReplicaBacklogAsync(operation, cancellationToken, deadline, async (ready, originalDeadline) =>
             {
                 await SendFireAndForgetOnConnectionAsync(operation, ready, snapshot, cancellationToken,
@@ -5180,7 +5180,7 @@ public sealed partial class RespireClient : IRespireClient, IRespireNameResolver
 
         if (connection is null)
         {
-            var snapshot = new BacklogCommand<TCommand>(command, operation);
+            var snapshot = CreateBacklogSnapshot(command, operation);
             return await RunReplicaBacklogAsync(operation, cancellationToken, deadline,
                 (ready, originalDeadline) => SendBulkStreamOnConnectionAsync(operation, ready, snapshot,
                     cancellationToken, observation: observation, commandDeadline: originalDeadline), observation).ConfigureAwait(false);

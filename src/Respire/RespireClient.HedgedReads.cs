@@ -69,7 +69,7 @@ public sealed partial class RespireClient
 
             if (connection is null)
             {
-                var queued = new BacklogCommand<TCommand>(command, operation);
+                var queued = CreateBacklogSnapshot(command, operation);
                 return await RunReplicaBacklogAsync(operation, cancellationToken, commandDeadline,
                     (ready, deadline) => SendSelectedHedgedReadAsync(operation, queued, budget, flags, cancellationToken,
                         observation, ready, deadline), observation).ConfigureAwait(false);
