@@ -265,6 +265,32 @@ public class KeyNotificationIntegrationTests(KeyNotificationRedisContainer fixtu
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task SortedSetRangeRemovalsReachTypedKeyEventSubscriptions(int protocol)
+    {
+        var options = fixture.Options(protocol);
+        await using var client = await RespireClient.ConnectAsync(options);
+        var key = Encoding.UTF8.GetBytes($"zremrange:{Guid.NewGuid():N}");
+
+        using (var reply = await client.ExecuteAsync("ZADD", key, "1", "a", "2", "b", "3", "c", "4", "d"))
+        {
+        }
+
+        foreach (var scenario in new (string Command, RespireValue[] Args, RespireKeyNotificationType Type)[]
+        {
+            ("ZREMRANGEBYSCORE", [key, "1", "1"], RespireKeyNotificationType.ZRemByScore),
+            ("ZREMRANGEBYRANK", [key, "0", "0"], RespireKeyNotificationType.ZRemByRank),
+            ("ZREMRANGEBYLEX", [key, "-", "[c"], RespireKeyNotificationType.ZRemByLex),
+        })
+        {
+            await using var subscription = await client.SubscribeAsync(RespireChannel.KeyEvent(scenario.Type, options.Database));
+            using var reply = await client.ExecuteAsync(scenario.Command, scenario.Args);
+            await ReadMatchingAsync(subscription, key, scenario.Type);
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task ReservedLookingOrdinaryChannelsRemainPublishable(int protocol)
     {
         var options = fixture.Options(protocol);

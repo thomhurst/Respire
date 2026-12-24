@@ -75,7 +75,7 @@ public enum RespireKeyNotificationType
     Persist,
     /// <summary>The Redis <c>pfadd</c> event.</summary>
     PfAdd,
-    /// <summary>The Redis <c>pfmerge</c> event.</summary>
+    /// <summary>The <c>pfmerge</c> event. Redis does not send it: <c>PFMERGE</c> is reported as <see cref="PfAdd"/>.</summary>
     PfMerge,
     /// <summary>The Redis <c>rename_from</c> event.</summary>
     RenameFrom,
@@ -143,11 +143,11 @@ public enum RespireKeyNotificationType
     ZRangeStore,
     /// <summary>The Redis <c>zrem</c> event.</summary>
     ZRem,
-    /// <summary>The Redis <c>zrembylex</c> event.</summary>
+    /// <summary>The Redis <c>zremrangebylex</c> event.</summary>
     ZRemByLex,
-    /// <summary>The Redis <c>zrembyrank</c> event.</summary>
+    /// <summary>The Redis <c>zremrangebyrank</c> event.</summary>
     ZRemByRank,
-    /// <summary>The Redis <c>zrembyscore</c> event.</summary>
+    /// <summary>The Redis <c>zremrangebyscore</c> event.</summary>
     ZRemByScore,
     /// <summary>The Redis <c>zunionstore</c> event.</summary>
     ZUnionStore,
@@ -410,10 +410,6 @@ internal static class KeyNotificationTypes
                 {
                     return RespireKeyNotificationType.SortStore;
                 }
-                if (value.SequenceEqual("zrembylex"u8))
-                {
-                    return RespireKeyNotificationType.ZRemByLex;
-                }
                 break;
             case 10:
                 if (value.SequenceEqual("ardelrange"u8))
@@ -427,10 +423,6 @@ internal static class KeyNotificationTypes
                 if (value.SequenceEqual("zdiffstore"u8))
                 {
                     return RespireKeyNotificationType.ZDiffStore;
-                }
-                if (value.SequenceEqual("zrembyrank"u8))
-                {
-                    return RespireKeyNotificationType.ZRemByRank;
                 }
                 break;
             case 11:
@@ -462,10 +454,6 @@ internal static class KeyNotificationTypes
                 {
                     return RespireKeyNotificationType.ZRangeStore;
                 }
-                if (value.SequenceEqual("zrembyscore"u8))
-                {
-                    return RespireKeyNotificationType.ZRemByScore;
-                }
                 if (value.SequenceEqual("zunionstore"u8))
                 {
                     return RespireKeyNotificationType.ZUnionStore;
@@ -495,6 +483,22 @@ internal static class KeyNotificationTypes
                 if (value.SequenceEqual("xgroup-destroy"u8))
                 {
                     return RespireKeyNotificationType.XGroupDestroy;
+                }
+                if (value.SequenceEqual("zremrangebylex"u8))
+                {
+                    return RespireKeyNotificationType.ZRemByLex;
+                }
+                break;
+            case 15:
+                if (value.SequenceEqual("zremrangebyrank"u8))
+                {
+                    return RespireKeyNotificationType.ZRemByRank;
+                }
+                break;
+            case 16:
+                if (value.SequenceEqual("zremrangebyscore"u8))
+                {
+                    return RespireKeyNotificationType.ZRemByScore;
                 }
                 break;
             case 18:
@@ -590,9 +594,9 @@ internal static class KeyNotificationTypes
         RespireKeyNotificationType.ZPopMin => "zpopmin"u8,
         RespireKeyNotificationType.ZRangeStore => "zrangestore"u8,
         RespireKeyNotificationType.ZRem => "zrem"u8,
-        RespireKeyNotificationType.ZRemByLex => "zrembylex"u8,
-        RespireKeyNotificationType.ZRemByRank => "zrembyrank"u8,
-        RespireKeyNotificationType.ZRemByScore => "zrembyscore"u8,
+        RespireKeyNotificationType.ZRemByLex => "zremrangebylex"u8,
+        RespireKeyNotificationType.ZRemByRank => "zremrangebyrank"u8,
+        RespireKeyNotificationType.ZRemByScore => "zremrangebyscore"u8,
         RespireKeyNotificationType.ZUnionStore => "zunionstore"u8,
         _ => throw new ArgumentOutOfRangeException(nameof(value), "Use raw event bytes for unknown notification types."),
     };
