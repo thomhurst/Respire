@@ -1451,6 +1451,8 @@ Respire.RespireKeyNotificationType.Unbless = 75 -> Respire.RespireKeyNotificatio
 Respire.RespireKeyNotificationType.SExpire = 76 -> Respire.RespireKeyNotificationType
 Respire.RespireKeyNotificationType.SExpired = 77 -> Respire.RespireKeyNotificationType
 Respire.RespireKeyNotificationType.SPersist = 78 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.GeoSearchStore = 79 -> Respire.RespireKeyNotificationType
+Respire.RespireKeyNotificationType.GeoRadiusStore = 80 -> Respire.RespireKeyNotificationType
 Respire.RespireKeyType.Bitmap = 10 -> Respire.RespireKeyType
 static readonly Respire.RespireCommands.Bitmap.BITCONVERT -> Respire.RespireCommand
 static readonly Respire.RespireCommands.Bitmap.BITRANGEINTARRAY -> Respire.RespireCommand

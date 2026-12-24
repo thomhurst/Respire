@@ -161,6 +161,10 @@ public enum RespireKeyNotificationType
     SExpired,
     /// <summary>The Redis <c>spersist</c> event, raised when set members lose their expiration time. Redis 8.12 or later.</summary>
     SPersist,
+    /// <summary>The Redis <c>geosearchstore</c> event, raised when GEOSEARCHSTORE stores a result.</summary>
+    GeoSearchStore,
+    /// <summary>The Redis <c>georadiusstore</c> event, raised when GEORADIUS or GEORADIUSBYMEMBER stores a result.</summary>
+    GeoRadiusStore,
 }
 
 internal static class KeyNotificationTypes
@@ -480,6 +484,14 @@ internal static class KeyNotificationTypes
                 }
                 break;
             case 14:
+                if (value.SequenceEqual("georadiusstore"u8))
+                {
+                    return RespireKeyNotificationType.GeoRadiusStore;
+                }
+                if (value.SequenceEqual("geosearchstore"u8))
+                {
+                    return RespireKeyNotificationType.GeoSearchStore;
+                }
                 if (value.SequenceEqual("xgroup-destroy"u8))
                 {
                     return RespireKeyNotificationType.XGroupDestroy;
@@ -534,6 +546,8 @@ internal static class KeyNotificationTypes
         RespireKeyNotificationType.Evicted => "evicted"u8,
         RespireKeyNotificationType.Expire => "expire"u8,
         RespireKeyNotificationType.Expired => "expired"u8,
+        RespireKeyNotificationType.GeoRadiusStore => "georadiusstore"u8,
+        RespireKeyNotificationType.GeoSearchStore => "geosearchstore"u8,
         RespireKeyNotificationType.HDel => "hdel"u8,
         RespireKeyNotificationType.HExpire => "hexpire"u8,
         RespireKeyNotificationType.HExpired => "hexpired"u8,
