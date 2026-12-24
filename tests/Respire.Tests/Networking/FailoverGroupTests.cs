@@ -955,6 +955,137 @@ public class FailoverGroupTests
     }
 
     [Test]
+    public async Task ThrowingSwitchHandlerIsCountedAsAMonitorError()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)],
+            FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1) });
+        group.EndpointSwitched += _ => throw new SwitchHandlerException();
+        var errors = new System.Collections.Concurrent.ConcurrentQueue<Measurement<long>>();
+        // Only this test throws the exception type, so its name selects this group's errors.
+        using var listener = Observe<long>("respire.failover.monitor.errors", measurement =>
+        {
+            if (Equals(Tags(measurement).GetValueOrDefault("error.type"), typeof(SwitchHandlerException).FullName))
+            {
+                errors.Enqueue(measurement);
+            }
+        });
+
+        server.ReplyOverride = (_, _) => "-ERR unavailable\r\n"u8.ToArray();
+        await group.ForTests.ProbeAsync(0);
+        await group.ForTests.SelectActiveAsync();
+
+        await Assert.That(errors.Count).IsEqualTo(1);
+        var error = errors.Single();
+        await Assert.That(error.Value).IsEqualTo(1);
+        await Assert.That(Tags(error)).IsEquivalentTo(new Dictionary<string, object?>
+        {
+            ["respire.failover.error.source"] = "handler",
+            ["error.type"] = typeof(SwitchHandlerException).FullName,
+        });
+    }
+
+    [Test]
+    public async Task ProbeDurationReportsSecondsEndpointAndResult()
+    {
+        await using var server = new FakeRespServer(FakeRespServer.PongReply);
+        await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)],
+            FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1), ProbeTimeout = TimeSpan.FromSeconds(30) });
+        var durations = new System.Collections.Concurrent.ConcurrentQueue<Measurement<double>>();
+        // The server's port is unique while it runs, so it selects this group's probes.
+        using var listener = Observe<double>("respire.failover.probe.duration", measurement =>
+        {
+            if (Equals(Tags(measurement).GetValueOrDefault("server.port"), server.Port))
+            {
+                durations.Enqueue(measurement);
+            }
+        });
+
+        var success = await MeasureProbeAsync();
+        server.ReplyOverride = (_, _) => "-ERR unavailable\r\n"u8.ToArray();
+        var failure = await MeasureProbeAsync();
+
+        var recorded = durations.ToArray();
+        await Assert.That(recorded.Length).IsEqualTo(2);
+        await CheckAsync(recorded[0], "success", success);
+        await CheckAsync(recorded[1], "failure", failure);
+
+        // The probe runs for at least as long as the server holds its reply, and no longer than the whole call.
+        async Task<(TimeSpan Held, TimeSpan Total)> MeasureProbeAsync()
+        {
+            var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.GateCommand("PING", release.Task, () => received.TrySetResult());
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var probe = group.ForTests.ProbeAsync(0);
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var heldFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+            await Task.Delay(50);
+            var held = System.Diagnostics.Stopwatch.GetElapsedTime(heldFrom);
+            release.SetResult();
+            await probe;
+            return (held, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+        }
+
+        async Task CheckAsync(Measurement<double> measurement, string result, (TimeSpan Held, TimeSpan Total) probe)
+        {
+            await Assert.That(measurement.Value).IsGreaterThanOrEqualTo(probe.Held.TotalSeconds);
+            await Assert.That(measurement.Value).IsLessThanOrEqualTo(probe.Total.TotalSeconds);
+            await Assert.That(Tags(measurement)).IsEquivalentTo(new Dictionary<string, object?>
+            {
+                ["server.address"] = "127.0.0.1",
+                ["server.port"] = server.Port,
+                ["respire.failover.probe.result"] = result,
+            });
+        }
+    }
+
+    [Test]
+    public async Task EndpointSwitchesReportReasonAndBothEndpoints()
+    {
+        await using var primary = new FakeRespServer(FakeRespServer.PongReply);
+        await using var secondary = new FakeRespServer(FakeRespServer.PongReply);
+        var first = $"127.0.0.1:{primary.Port}";
+        var second = $"127.0.0.1:{secondary.Port}";
+        var switches = new System.Collections.Concurrent.ConcurrentQueue<Measurement<long>>();
+        // Every switch in this test names at least one of its two servers.
+        using var listener = Observe<long>("respire.failover.endpoint.switches", measurement =>
+        {
+            if (Tags(measurement).Values.Any(value => Equals(value, first) || Equals(value, second)))
+            {
+                switches.Enqueue(measurement);
+            }
+        });
+        await using var group = await RespireFailoverGroup.ConnectAsync(
+        [Candidate(primary, priority: 0), Candidate(secondary, priority: 1)],
+            FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1) });
+
+        primary.ReplyOverride = (_, _) => "-ERR unavailable\r\n"u8.ToArray();
+        await group.ForTests.ProbeAsync(0);
+        await group.ForTests.SelectActiveAsync();
+        secondary.ReplyOverride = (_, _) => "-ERR unavailable\r\n"u8.ToArray();
+        await group.ForTests.ProbeAsync(1);
+        await group.ForTests.SelectActiveAsync();
+
+        var recorded = switches.ToArray();
+        await Assert.That(recorded.Length).IsEqualTo(3);
+        await CheckAsync(recorded[0], "first-healthy", "none", first);
+        await CheckAsync(recorded[1], "active-endpoint-unhealthy", first, second);
+        await CheckAsync(recorded[2], "no-healthy-endpoint", second, "none");
+
+        static async Task CheckAsync(Measurement<long> measurement, string reason, string previous, string current)
+        {
+            await Assert.That(measurement.Value).IsEqualTo(1);
+            await Assert.That(Tags(measurement)).IsEquivalentTo(new Dictionary<string, object?>
+            {
+                ["respire.failover.switch.reason"] = reason,
+                ["respire.failover.endpoint.previous"] = previous,
+                ["respire.failover.endpoint.current"] = current,
+            });
+        }
+    }
+
+    [Test]
     public async Task ConnectAsync_RejectsProbeTimeoutBeyondTimerLimit()
     {
         var options = FastOptions() with { ProbeTimeout = TimeSpan.FromDays(50) };
@@ -1297,6 +1428,24 @@ public class FailoverGroupTests
         }
     }
 
+    private static Dictionary<string, object?> Tags<T>(Measurement<T> measurement) where T : struct
+        => measurement.Tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value);
+
+    private static MeterListener Observe<T>(string name, Action<Measurement<T>> observer) where T : struct
+    {
+        var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, current) =>
+        {
+            if (instrument.Meter.Name == "Respire" && instrument.Name == name)
+            {
+                current.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<T>((_, value, tags, _) => observer(new(value, tags)));
+        listener.Start();
+        return listener;
+    }
+
     private static MeterListener ObserveFailedProbe(RespireEndpoint endpoint, Action observer)
     {
         var listener = new MeterListener();
@@ -1326,6 +1475,8 @@ public class FailoverGroupTests
         listener.Start();
         return listener;
     }
+
+    private sealed class SwitchHandlerException : Exception;
 
     private sealed class CapturingLogger : ILoggerFactory
     {

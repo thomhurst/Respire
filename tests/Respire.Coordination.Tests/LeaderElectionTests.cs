@@ -301,6 +301,69 @@ public class LeaderElectionTests
     }
 
     [Test]
+    public async Task EachTransientAcquisitionFailureIsCountedWithoutTags()
+    {
+        // The metric has no tags. The election's loop inherits this value, so it selects this test's measurements.
+        var recording = new AsyncLocal<bool>();
+        var failures = new ConcurrentQueue<Measurement<long>>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Respire.Coordination.LeaderElection"
+                    && instrument.Name == "respire.leader_election.acquire_failures")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            if (recording.Value)
+            {
+                failures.Enqueue(new(value, tags));
+            }
+        });
+        listener.Start();
+        var clock = new Clock();
+        await using var server = new RespireFakeServer(clock);
+        await using var client = await RespireClient.ConnectAsync(server.CreateOptions());
+        var elected = Signal<RespireLeadership>();
+        using var election = Election(client, clock, elected);
+        recording.Value = true;
+
+        try
+        {
+            using (server.InjectFault("EVAL", RespireFakeFault.Loading()))
+            {
+                await election.StartAsync(default);
+                await UntilAsync(() => clock.HasTimer(TimeSpan.FromSeconds(1)));
+            }
+
+            await Assert.That(failures.Count).IsEqualTo(1);
+
+            using (server.InjectFault("EVAL", RespireFakeFault.ReadOnly()))
+            {
+                clock.Advance(TimeSpan.FromSeconds(1));
+                await UntilAsync(() => failures.Count == 2 && clock.HasTimer(TimeSpan.FromSeconds(1)));
+            }
+
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await elected.Task.WaitAsync(Timeout);
+        }
+        finally { await election.StopAsync(default).WaitAsync(Timeout); }
+
+        // The successful acquisition adds nothing.
+        await Assert.That(failures.Count).IsEqualTo(2);
+
+        foreach (var failure in failures)
+        {
+            await Assert.That(failure.Value).IsEqualTo(1);
+            await Assert.That(failure.Tags.Length).IsEqualTo(0);
+        }
+    }
+
+    [Test]
     [Arguments(0, 1)]
     [Arguments(30, 0)]
     [Arguments(30, 31)]
