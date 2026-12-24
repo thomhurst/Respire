@@ -91,6 +91,8 @@ Other index commands: `FT.ALTER`, `FT.DROPINDEX` and `FT.INFO`. `GetIndexInfoAsy
 
 `RespireSearchQueryOptions` covers projections, scores, sorting, limits, named parameters, timeout and dialect. Named parameters need dialect 2 or later. `RespireSearchResult` holds the total, document IDs, fields, scores and server warnings. `ExplainAsync` (`FT.EXPLAIN`/`FT.EXPLAINCLI`) takes `RespireSearchExplainOptions` for CLI output or a dialect.
 
+`TimeoutMilliseconds`, here and on `RespireHybridSearchQuery`, limits how long the server works on one query. `0` removes the server's limit, and `null` (the default) uses the server's `search-timeout` setting. The client's `CommandTimeout` still limits how long the call waits, so raise it too for a long query.
+
 Query helpers build exact text, tag, numeric range (inclusive or exclusive, infinite bounds allowed), AND and OR expressions, escaping field names and values. For prefix, fuzzy, wildcard and other syntax, wrap trusted query text in `RespireSearchExpression.FromRaw`.
 
 To match an empty string, add `INDEXEMPTY` to the text or tag field's `Options` at index creation and query with `Dialect = 2`. Pass `""` to `Text`, `TextField` or `Tag`. Generated text `Matches` and tag `EqualTo` filters also accept `""`.

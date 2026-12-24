@@ -226,6 +226,61 @@ public class ProbabilisticIntegrationTests(ModernRedisTestContainer fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task ACuckooFilterWithZeroExpansionDoesNotGrow(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        string key = $"probabilistic:{Guid.NewGuid():N}:cuckoo";
+        var probabilistic = new RespireProbabilisticClient(client);
+        RespireValue[] items = [.. Enumerable.Range(0, 200).Select(static index => (RespireValue)$"item:{index}")];
+
+        await probabilistic.CuckooReserveAsync(key, 8, new() { BucketSize = 1, Expansion = 0 });
+        (await probabilistic.CuckooInsertAsync(key, items)).Should().Contain(RespireCuckooInsertResult.FilterFull);
+
+        await probabilistic.CuckooReserveAsync(key + ":growing", 8, new() { BucketSize = 1, Expansion = 1 });
+        (await probabilistic.CuckooInsertAsync(key + ":growing", items)).Should().OnlyContain(static result => result == RespireCuckooInsertResult.Inserted);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task CountMinMergeWeightsCanSubtractOrIgnoreASource(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        var prefix = $"probabilistic:{Guid.NewGuid():N}:";
+        var probabilistic = new RespireProbabilisticClient(client.WithKeyPrefix(prefix));
+
+        foreach (var name in new[] { "a", "b", "merged" })
+        {
+            await probabilistic.CountMinInitializeByDimensionsAsync(name, 100, 5);
+        }
+
+        await probabilistic.CountMinIncrementAsync("a", new Dictionary<RespireValue, long> { ["x"] = 5 });
+        await probabilistic.CountMinIncrementAsync("b", new Dictionary<RespireValue, long> { ["x"] = 2 });
+
+        await probabilistic.CountMinMergeAsync("merged", ["a", "b"], new() { Weights = [1, -1] });
+        (await probabilistic.CountMinQueryAsync("merged", ["x"])).Should().Equal(3);
+
+        await probabilistic.CountMinMergeAsync("merged", ["a", "b"], new() { Weights = [1, 0] });
+        (await probabilistic.CountMinQueryAsync("merged", ["x"])).Should().Equal(5);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task ServersBefore812RejectNegativeCountMinIncrements(int protocol)
+    {
+        await using var client = await ConnectAsync(protocol);
+        string key = $"probabilistic:{Guid.NewGuid():N}:cms";
+        var probabilistic = new RespireProbabilisticClient(client);
+        await probabilistic.CountMinInitializeByDimensionsAsync(key, 100, 5);
+
+        (await probabilistic.Awaiting(p => p.CountMinIncrementAsync(key, new Dictionary<RespireValue, long> { ["x"] = -2 }).AsTask())
+            .Should().ThrowAsync<RespireServerException>()).Which.Message.Should().Contain("cannot be negative");
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task DigestQueriesAcceptInfiniteProbes(int protocol)
     {
         await using var client = await ConnectAsync(protocol);

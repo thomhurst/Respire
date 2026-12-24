@@ -141,19 +141,10 @@ public class ProbabilisticClientTests
     }
 
     [Test]
-    public async Task CountMinMergeRejectsNonPositiveWeightsBeforeSending()
-    {
-#pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
-        await using var client = RespireClient.Create(DisconnectedOptions());
-#pragma warning restore RESP010
-        var probabilistic = new RespireProbabilisticClient(client);
-
-        await Assert.That(async () => await probabilistic.CountMinMergeAsync("destination", ["source"],
-            new() { Weights = [0] })).Throws<ArgumentOutOfRangeException>();
-    }
-
-    [Test]
-    public async Task CountMinMergeWritesPositiveIntegerWeightsOnly()
+    [Arguments(2, 3)]
+    [Arguments(1, -1)]
+    [Arguments(0, 1)]
+    public async Task CountMinMergeWritesIntegerWeights(long first, long second)
     {
         await using var server = Server();
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
@@ -161,10 +152,10 @@ public class ProbabilisticClientTests
 #pragma warning restore RESP010
         var probabilistic = new RespireProbabilisticClient(client);
 
-        await probabilistic.CountMinMergeAsync("destination", ["source-a", "source-b"], new() { Weights = [2, 3] });
+        await probabilistic.CountMinMergeAsync("destination", ["source-a", "source-b"], new() { Weights = [first, second] });
 
-        await Assert.That(server.ReceivedCommands.Contains(
-            "CMS.MERGE destination 2 source-a source-b WEIGHTS 2 3")).IsTrue();
+        await Assert.That(server.ReceivedCommands).Contains(
+            $"CMS.MERGE destination 2 source-a source-b WEIGHTS {first} {second}");
     }
 
     [Test]
@@ -193,7 +184,7 @@ public class ProbabilisticClientTests
     }
 
     [Test]
-    public async Task SketchIncrementCommandsRejectNegativeAmountsBeforeSending()
+    public async Task TopKIncrementRejectsNegativeAmountsBeforeSending()
     {
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
         await using var client = RespireClient.Create(DisconnectedOptions());
@@ -201,8 +192,6 @@ public class ProbabilisticClientTests
         var probabilistic = new RespireProbabilisticClient(client);
         var increments = new Dictionary<RespireValue, long> { ["item"] = -1 };
 
-        await Assert.That(async () => await probabilistic.CountMinIncrementAsync("sketch", increments))
-            .Throws<ArgumentOutOfRangeException>();
         await Assert.That(async () => await probabilistic.TopKIncrementAsync("sketch", increments))
             .Throws<ArgumentOutOfRangeException>();
     }
@@ -279,6 +268,26 @@ public class ProbabilisticClientTests
     }
 
     [Test]
+    [Arguments(false, RespireCuckooInsertResult.FilterFull)]
+    [Arguments(true, RespireCuckooInsertResult.AlreadyExists)]
+    public async Task CuckooInsertReadsAFalseReplyByCommand(bool onlyIfAbsent, RespireCuckooInsertResult expected)
+    {
+        string command = onlyIfAbsent ? "CF.INSERTNX" : "CF.INSERT";
+        await using var server = CuckooServer($"{command} filter ITEMS a b", "*2\r\n#t\r\n#f\r\n"u8.ToArray());
+#pragma warning disable RESP010 // This module-command scenario owns its client and isolated scripted reply state.
+        await using var client = await RespireClient.ConnectAsync(Options(server));
+#pragma warning restore RESP010
+        var probabilistic = new RespireProbabilisticClient(client);
+        RespireValue[] items = ["a", "b"];
+
+        var results = await (onlyIfAbsent
+            ? probabilistic.CuckooInsertIfAbsentAsync("filter", items)
+            : probabilistic.CuckooInsertAsync("filter", items));
+
+        await Assert.That(results).IsEquivalentTo([RespireCuckooInsertResult.Inserted, expected], CollectionOrdering.Matching);
+    }
+
+    [Test]
     [Arguments(false, "+PONG\r\n")]
     [Arguments(true, "+PONG\r\n")]
     [Arguments(true, "*2\r\n:1\r\n:0\r\n")]
@@ -327,7 +336,87 @@ public class ProbabilisticClientTests
     }
 
     [Test]
-    public async Task InvalidTopKDecayAndTDigestCompressionAreRejected()
+    public async Task CountMinIncrementSendsNegativeAmounts()
+    {
+        await using var server = Server();
+        server.ReplyOverride = (_, command) => command switch
+        {
+            "HELLO 3" => Hello,
+            "CMS.INCRBY sketch item -2" => "*1\r\n:3\r\n"u8.ToArray(),
+            _ => null,
+        };
+#pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
+        await using var client = await RespireClient.ConnectAsync(Options(server));
+#pragma warning restore RESP010
+        var probabilistic = new RespireProbabilisticClient(client);
+
+        var estimates = await probabilistic.CountMinIncrementAsync("sketch", new Dictionary<RespireValue, long> { ["item"] = -2 });
+
+        await Assert.That(estimates.SequenceEqual([3L])).IsTrue();
+    }
+
+    [Test]
+    public async Task CountMinIncrementReportsAnItemErrorAsAServerError()
+    {
+        await using var server = Server();
+        server.ReplyOverride = (_, command) => command switch
+        {
+            "HELLO 3" => Hello,
+            "CMS.INCRBY sketch first 1 second -2" => "*2\r\n:1\r\n-CMS: INCRBY underflow\r\n"u8.ToArray(),
+            _ => null,
+        };
+#pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
+        await using var client = await RespireClient.ConnectAsync(Options(server));
+#pragma warning restore RESP010
+        var probabilistic = new RespireProbabilisticClient(client);
+        var increments = new Dictionary<RespireValue, long> { ["first"] = 1, ["second"] = -2 };
+
+        var error = await Assert.That(async () => await probabilistic.CountMinIncrementAsync("sketch", increments))
+            .Throws<RespireServerException>();
+
+        await Assert.That(error!.Message).IsEqualTo("CMS: INCRBY underflow");
+        await Assert.That(error.CommandName).IsEqualTo("CMS.INCRBY");
+    }
+
+    [Test]
+    public async Task OptionValuesAtTheServerLimitsAreSent()
+    {
+        await using var server = Server();
+        server.ReplyOverride = (_, command) => command switch
+        {
+            "HELLO 3" => Hello,
+            _ when command.StartsWith("BF.INSERT ", StringComparison.Ordinal) => "*1\r\n:1\r\n"u8.ToArray(),
+            _ => "+OK\r\n"u8.ToArray(),
+        };
+#pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
+        await using var client = await RespireClient.ConnectAsync(Options(server));
+#pragma warning restore RESP010
+        var probabilistic = new RespireProbabilisticClient(client);
+
+        await probabilistic.TopKReserveAsync("topk", 3, new() { Width = 8, Depth = 7, Decay = 1 });
+        await probabilistic.CuckooReserveAsync("cuckoo", 8, new() { BucketSize = 1, Expansion = 0 });
+        await probabilistic.BloomReserveAsync("bloom", 0.01, 100, new() { Expansion = 0 });
+        await probabilistic.BloomInsertAsync("inserted", ["a"], new() { Expansion = 0 });
+        await probabilistic.TDigestCreateAsync("digest", new() { Compression = 100_000 });
+        await probabilistic.TDigestMergeAsync("merged", ["digest"], new() { Compression = 100_000 });
+
+        await Assert.That(server.ReceivedCommands.Where(static command => command.Contains('.'))).IsEquivalentTo(
+            [
+                "TOPK.RESERVE topk 3 8 7 1",
+                "CF.RESERVE cuckoo 8 BUCKETSIZE 1 EXPANSION 0",
+                "BF.RESERVE bloom 0.01 100 EXPANSION 0",
+                "BF.INSERT inserted EXPANSION 0 ITEMS a",
+                "TDIGEST.CREATE digest COMPRESSION 100000",
+                "TDIGEST.MERGE merged 1 digest COMPRESSION 100000",
+            ], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    [Arguments(0)]
+    [Arguments(-0.5)]
+    [Arguments(1.01)]
+    [Arguments(double.NaN)]
+    public async Task InvalidTopKDecayIsRejected(double decay)
     {
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
         await using var client = RespireClient.Create(DisconnectedOptions());
@@ -335,13 +424,29 @@ public class ProbabilisticClientTests
         var probabilistic = new RespireProbabilisticClient(client);
 
         await Assert.That(async () => await probabilistic.TopKReserveAsync("sketch", 10,
-            new() { Decay = double.NaN })).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(async () => await probabilistic.TDigestCreateAsync("digest",
-            new() { Compression = 1001 })).Throws<ArgumentOutOfRangeException>();
+            new() { Decay = decay })).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]
-    public async Task BloomExpansionRejectsValuesAboveRedisMaximum()
+    [Arguments(0)]
+    [Arguments(-1)]
+    public async Task InvalidTDigestCompressionIsRejected(int compression)
+    {
+#pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
+        await using var client = RespireClient.Create(DisconnectedOptions());
+#pragma warning restore RESP010
+        var probabilistic = new RespireProbabilisticClient(client);
+
+        await Assert.That(async () => await probabilistic.TDigestCreateAsync("digest",
+            new() { Compression = compression })).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(async () => await probabilistic.TDigestMergeAsync("digest", ["source"],
+            new() { Compression = compression })).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    [Arguments(-1)]
+    [Arguments(32769)]
+    public async Task ExpansionOutsideTheRedisRangeIsRejected(int expansion)
     {
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
         await using var client = RespireClient.Create(DisconnectedOptions());
@@ -349,13 +454,19 @@ public class ProbabilisticClientTests
         var probabilistic = new RespireProbabilisticClient(client);
 
         await Assert.That(async () => await probabilistic.BloomReserveAsync("filter", 0.01, 100,
-            new() { Expansion = 32769 })).Throws<ArgumentOutOfRangeException>();
+            new() { Expansion = expansion })).Throws<ArgumentOutOfRangeException>();
         await Assert.That(async () => await probabilistic.BloomInsertAsync("filter", ["item"],
-            new() { Expansion = 32769 })).Throws<ArgumentOutOfRangeException>();
+            new() { Expansion = expansion })).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(async () => await probabilistic.CuckooReserveAsync("filter", 100,
+            new() { Expansion = expansion })).Throws<ArgumentOutOfRangeException>();
     }
 
     [Test]
-    public async Task CuckooReserveRejectsValuesAboveRedisMaxima()
+    [Arguments(0, 1)]
+    [Arguments(256, 1)]
+    [Arguments(1, 0)]
+    [Arguments(1, 65536)]
+    public async Task CuckooBucketSizeAndIterationsOutsideTheRedisRangeAreRejected(int bucketSize, int maximumIterations)
     {
 #pragma warning disable RESP010 // This module-command scenario owns its client and isolated argument-validation or scripted reply state.
         await using var client = RespireClient.Create(DisconnectedOptions());
@@ -363,11 +474,7 @@ public class ProbabilisticClientTests
         var probabilistic = new RespireProbabilisticClient(client);
 
         await Assert.That(async () => await probabilistic.CuckooReserveAsync("filter", 100,
-            new() { BucketSize = 256 })).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(async () => await probabilistic.CuckooReserveAsync("filter", 100,
-            new() { MaximumIterations = 65536 })).Throws<ArgumentOutOfRangeException>();
-        await Assert.That(async () => await probabilistic.CuckooReserveAsync("filter", 100,
-            new() { Expansion = 32769 })).Throws<ArgumentOutOfRangeException>();
+            new() { BucketSize = bucketSize, MaximumIterations = maximumIterations })).Throws<ArgumentOutOfRangeException>();
     }
 
     private static FakeRespServer Server()
