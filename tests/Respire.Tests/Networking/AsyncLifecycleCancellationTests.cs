@@ -22,13 +22,16 @@ public class AsyncLifecycleCancellationTests
         var disposalReturned = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
         var cleanup = queue.EnqueueAsync(async token =>
         {
+            // Callbacks run in reverse registration order. Start the delay first, so its cancellation
+            // cannot resume this method and dispose the registration before the callback runs.
+            var delay = Task.Delay(Timeout.InfiniteTimeSpan, token);
             using var registration = token.Register(() =>
             {
                 callbackStarted.TrySetResult();
                 releaseCallback.Task.GetAwaiter().GetResult();
             });
             attemptStarted.TrySetResult();
-            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            await delay;
             return CleanupAttemptResult.Succeeded;
         }, null, TimeSpan.FromMinutes(1), TimeSpan.Zero, TimeSpan.Zero, _ =>
         {
