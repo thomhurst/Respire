@@ -440,6 +440,123 @@ public class ServerPubSubCommandTests
             .Throws<RespireConnectionException>();
     }
 
+    [Test]
+    [Arguments("b 10.0.0.2:6380@16380 slave a 0 0 0")]
+    [Arguments("b")]
+    public async Task TopologyParsingRejectsIncompleteRows(string row)
+    {
+        await Assert.That(() => ParseWithSelf(row))
+            .Throws<RespireProtocolException>()
+            .WithMessage("CLUSTER NODES contains an incomplete node row.");
+    }
+
+    [Test]
+    [Arguments("?:6380@16380")]
+    [Arguments("?:6380@16380,")]
+    [Arguments("?:6380@16380,?")]
+    [Arguments("[]:6380@16380")]
+    public async Task TopologyParsingRejectsNodesWithoutAUsableHost(string address)
+    {
+        await Assert.That(() => ParseWithSelf($"b {address} slave a 0 0 0 connected"))
+            .Throws<RespireConnectionException>()
+            .WithMessage("Cluster node b has no usable host; fan-out was not started.");
+    }
+
+    [Test]
+    [Arguments("10.0.0.3:6380@16380")]
+    [Arguments("10.0.0.2:6381@16381")]
+    public async Task TopologyParsingRejectsConflictingAddressesForOneNodeId(string secondAddress)
+    {
+        await Assert.That(() => ParseWithSelf(
+                "b 10.0.0.2:6380@16380 slave a 0 0 0 connected\n" +
+                $"b {secondAddress} slave a 0 0 0 connected"))
+            .Throws<RespireProtocolException>()
+            .WithMessage("CLUSTER NODES contains conflicting endpoints for a node id.");
+    }
+
+    [Test]
+    [Arguments("10.0.0.2:6380@16380", "10.0.0.2:6380@16380")]
+    [Arguments("10.0.0.2:6380@16380,replica.example", "10.0.0.3:6380@16380,Replica.EXAMPLE")]
+    public async Task TopologyParsingRejectsOneAddressForTwoNodeIds(string firstAddress, string secondAddress)
+    {
+        await Assert.That(() => ParseWithSelf(
+                $"b {firstAddress} slave a 0 0 0 connected\n" +
+                $"c {secondAddress} slave a 0 0 0 connected"))
+            .Throws<RespireProtocolException>()
+            .WithMessage("CLUSTER NODES associates multiple node ids with one endpoint.");
+    }
+
+    [Test]
+    [Arguments("")]
+    [Arguments("a 10.0.0.1:6379@16379 handshake - 0 0 0 connected\nb 10.0.0.2:6380@16380 master,handshake - 0 0 0 connected\n")]
+    public async Task TopologyParsingRejectsListsWithoutUsableMembers(string topology)
+    {
+        await Assert.That(() => ServerCommands.ParseServerEndpoints(topology, new RespireEndpoint("mapped", 9000)))
+            .Throws<RespireProtocolException>()
+            .WithMessage("CLUSTER NODES returned no usable members.");
+    }
+
+    [Test]
+    [Arguments("replica.example")]
+    [Arguments("Replica.EXAMPLE")]
+    public async Task TopologyParsingAcceptsARepeatedRowOnce(string repeatedHost)
+    {
+        var endpoints = ParseWithSelf(
+            "b 10.0.0.2:6380@16380,replica.example slave a 0 0 0 connected\n" +
+            $"b 10.0.0.2:6380@16380,{repeatedHost} slave a 0 0 0 connected");
+
+        await Assert.That(endpoints).IsEquivalentTo([new RespireEndpoint("mapped", 9000), new RespireEndpoint("replica.example", 6380)]);
+    }
+
+    [Test]
+    public async Task RejectedTopologySendsTheCommandToNoNode()
+    {
+        await using var replica = new FakeRespServer("+OK\r\n"u8.ToArray());
+        await using var seed = new FakeRespServer(2, "+OK\r\n"u8.ToArray());
+        // The first two rows are valid, so a fan-out that ignored the damaged third row would reach both servers.
+        var topology = "a :0@0 myself,master - 0 0 1 connected 0-16383\n" +
+            $"b 127.0.0.1:{replica.Port}@2 slave a 0 0 1 connected\n" +
+            "c 127.0.0.1\n";
+        seed.SuppressReply = command =>
+        {
+            if (command == "CLUSTER SLOTS")
+            {
+                _ = seed.SendRawAsync(Slots(seed.Port));
+                return true;
+            }
+
+            if (command == "CLUSTER NODES")
+            {
+                _ = seed.SendRawAsync(Bulk(Encoding.ASCII.GetBytes(topology)));
+                return true;
+            }
+
+            return false;
+        };
+#pragma warning disable RESP010 // This fan-out test owns its cluster client and both fake nodes to inspect every command they receive.
+        await using var client = await RespireClient.ConnectAsync(new RespireOptions
+        {
+            Protocol = RespireProtocol.Resp2,
+            UseCluster = true,
+            AllowAdmin = true,
+            Connections = 1,
+            Endpoints = [new("127.0.0.1", seed.Port)],
+        });
+#pragma warning restore RESP010
+        var allNodes = (IRespireServerAllNodesCommands)client.Server;
+
+        await Assert.That(async () => await allNodes.SetConfigOnAllNodesAsync("maxmemory-policy", "allkeys-lru"))
+            .Throws<RespireProtocolException>()
+            .WithMessage("CLUSTER NODES contains an incomplete node row.");
+        await Assert.That(seed.ReceivedCommands).Contains("CLUSTER NODES");
+        await Assert.That(seed.ReceivedCommands.Where(command => command.StartsWith("CONFIG", StringComparison.Ordinal))).IsEmpty();
+        await Assert.That(replica.ReceivedCommands).IsEmpty();
+    }
+
+    private static RespireEndpoint[] ParseWithSelf(string otherRows)
+        => ServerCommands.ParseServerEndpoints(
+            $"a :0@0 myself,master - 0 0 0 connected\n{otherRows}\n", new RespireEndpoint("mapped", 9000));
+
     private sealed class DisconnectLogger : ILoggerFactory, ILogger
     {
         internal int DisconnectCount;
