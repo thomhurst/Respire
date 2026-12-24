@@ -291,6 +291,33 @@ public class KeyNotificationIntegrationTests(KeyNotificationRedisContainer fixtu
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task GeoStoresReachTypedKeyEventSubscriptions(int protocol)
+    {
+        var options = fixture.Options(protocol);
+        await using var client = await RespireClient.ConnectAsync(options);
+        var source = $"{{geostore:{Guid.NewGuid():N}}}:source";
+        var destination = Encoding.UTF8.GetBytes($"{source}:destination");
+
+        using (var reply = await client.ExecuteAsync("GEOADD", source, "13.361389", "38.115556", "Palermo"))
+        {
+        }
+
+        foreach (var scenario in new (string Command, RespireValue[] Args, RespireKeyNotificationType Type)[]
+        {
+            ("GEOSEARCHSTORE", [destination, source, "FROMMEMBER", "Palermo", "BYRADIUS", "1", "km"], RespireKeyNotificationType.GeoSearchStore),
+            ("GEORADIUS", [source, "13.361389", "38.115556", "1", "km", "STORE", destination], RespireKeyNotificationType.GeoRadiusStore),
+            ("GEORADIUSBYMEMBER", [source, "Palermo", "1", "km", "STORE", destination], RespireKeyNotificationType.GeoRadiusStore),
+        })
+        {
+            await using var subscription = await client.SubscribeAsync(RespireChannel.KeyEvent(scenario.Type, options.Database));
+            using var reply = await client.ExecuteAsync(scenario.Command, scenario.Args);
+            await ReadMatchingAsync(subscription, destination, scenario.Type);
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task ReservedLookingOrdinaryChannelsRemainPublishable(int protocol)
     {
         var options = fixture.Options(protocol);

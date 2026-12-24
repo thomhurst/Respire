@@ -28,6 +28,8 @@ public class KeyNotificationTests
         [RespireKeyNotificationType.Evicted] = "evicted",
         [RespireKeyNotificationType.Expire] = "expire",
         [RespireKeyNotificationType.Expired] = "expired",
+        [RespireKeyNotificationType.GeoRadiusStore] = "georadiusstore",
+        [RespireKeyNotificationType.GeoSearchStore] = "geosearchstore",
         [RespireKeyNotificationType.HDel] = "hdel",
         [RespireKeyNotificationType.HExpire] = "hexpire",
         [RespireKeyNotificationType.HExpired] = "hexpired",
