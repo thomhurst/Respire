@@ -96,6 +96,42 @@ public class SubscriptionTeardownTests(RedisTestContainer fixture)
     [Test]
     [Arguments(2)]
     [Arguments(3)]
+    public async Task SynchronousUnsubscribeAllEndsDeliveryForEveryChannel(int protocol)
+    {
+        await using var connection = RespireConnectionMultiplexer.Create(Options(protocol));
+        using var control = await ConnectionMultiplexer.ConnectAsync(fixture.IsolatedStackExchangeConnectionString);
+        var subscriber = connection.GetSubscriber();
+        var publisher = control.GetSubscriber();
+        var channels = new Dictionary<RedisChannel, TaskCompletionSource<RedisValue>>();
+
+        for (int i = 0; i < 3; i++)
+        {
+            var channel = RedisChannel.Literal($"unsubscribe-all-sync-{Guid.NewGuid():N}");
+            var delivered = new TaskCompletionSource<RedisValue>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await subscriber.SubscribeAsync(channel, (_, value) => delivered.TrySetResult(value));
+            channels.Add(channel, delivered);
+        }
+
+        foreach (var (channel, delivered) in channels)
+        {
+            Assert.Equal(1, await publisher.PublishAsync(channel, "before"));
+            Assert.Equal("before", (string?)await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        }
+
+#pragma warning disable SER308 // This test exercises the required synchronous interface.
+        subscriber.UnsubscribeAll();
+
+#pragma warning restore SER308
+
+        foreach (var channel in channels.Keys)
+        {
+            Assert.Equal(0, await publisher.PublishAsync(channel, "after"));
+        }
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
     public async Task RejectedCloseDetachesCallbacksAndCanBeRetried(int protocol)
     {
         var hook = new RejectNthUnsubscribe(1);
@@ -184,7 +220,7 @@ public class SubscriptionTeardownTests(RedisTestContainer fixture)
         await native.PingAsync();
     }
 
-    private RespireOptions Options(int protocol, RespireCommandHook hook)
+    private RespireOptions Options(int protocol, RespireCommandHook? hook = null)
     {
         return RespireOptions.Parse(fixture.IsolatedConnectionString) with
         {

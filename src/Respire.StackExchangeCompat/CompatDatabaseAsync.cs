@@ -220,13 +220,5 @@ internal abstract partial class CompatDatabaseAsync : IDatabaseAsync
 
     public void WaitAll(params Task[] tasks) => DatabaseOwner.Owner.WaitAll(tasks);
 
-    public bool TryWait(Task task)
-    {
-        try
-        {
-            Wait(task);
-            return true;
-        }
-        catch (TimeoutException) { return false; }
-    }
+    public bool TryWait(Task task) => DatabaseOwner.Owner.TryWait(task);
 }
