@@ -259,6 +259,21 @@ version. Clear the property in the new project's `.csproj` until its first stabl
 
 Remove that override when the shared baseline advances to a version that includes the package.
 
+## ReadyToRun image size
+
+An application that publishes with `PublishReadyToRun` compiles `Respire.dll` ahead of time, for
+every command. The ReadyToRun size workflow fails a pull request that makes the result larger than
+the limit in `scripts/Verify-ReadyToRunSize.ps1`. To measure it locally:
+
+```powershell
+pwsh scripts/Verify-ReadyToRunSize.ps1
+```
+
+A sudden jump usually means that a struct wrapping a command goes back through the generic send
+methods. The compiler then produces the whole send path again for every combination of command and
+wrapper. Hide the wrapped command type before sending it again. Raise the limit only for growth that
+is understood, such as many new commands, and give the measured size in the pull request.
+
 ## Intentional breaks
 
 For stable APIs, preserve compatibility in minor and patch releases. Schedule an intentional

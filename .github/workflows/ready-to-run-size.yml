@@ -1,0 +1,42 @@
+name: ReadyToRun size
+
+# Fails when a ReadyToRun publish makes Respire.dll larger than the limit in
+# scripts/Verify-ReadyToRunSize.ps1.
+on:
+  workflow_dispatch:
+  pull_request:
+    # Drafts skip every job before a runner starts; marking the PR ready runs them on the reviewed head.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+    paths:
+      - 'src/Respire/**'
+      - 'scripts/Verify-ReadyToRunSize.ps1'
+      - '.github/workflows/ready-to-run-size.yml'
+      - 'Directory.Build.props'
+      - 'Directory.Build.targets'
+      - 'Directory.Packages.props'
+      - 'global.json'
+
+permissions:
+  contents: read
+
+# A newer push supersedes an older run, and converting the PR to draft cancels it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    name: ReadyToRun image size
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-dotnet
+        with:
+          net10: 'false'
+      - name: Publish with ReadyToRun and check the size of Respire.dll
+        shell: pwsh
+        run: ./scripts/Verify-ReadyToRunSize.ps1
