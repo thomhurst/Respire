@@ -288,9 +288,8 @@ public sealed partial class RespireClient
                     admission = AcquireCircuit(connection, cancellationToken);
                     durationOwnedByTransport = true;
                     var response = mutationFence.IsRequired
-                        ? await sender.Send(connection, operation, new MutationCommand<TCommand>(command, mutationFence),
-                            cancellationToken, attemptStarted, commandDeadline, pinToConnection: true,
-                            errorObservation: observation).ConfigureAwait(false)
+                        ? await SendFencedReadyAsync<TCommand, TResult, TSend>(connection, operation, in command, cancellationToken,
+                            sender, mutationFence, attemptStarted, observation, commandDeadline, pinToConnection: true).ConfigureAwait(false)
                         : await sender.Send(connection, operation, command, cancellationToken, attemptStarted,
                             commandDeadline, pinToConnection: true, errorObservation: observation).ConfigureAwait(false);
                     succeeded = true;

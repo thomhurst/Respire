@@ -17,7 +17,7 @@ public sealed partial class RespireClient
         TrackedScriptExecution? execution = null, Action? onTrackingReady = null) where TCommand : struct, IRespCommand
     {
         // Copy borrowed data before the first send or asynchronous routing wait.
-        var snapshot = new BacklogCommand<TCommand>(command, operation);
+        var snapshot = CreateBacklogSnapshot(command, operation);
         deadline = CreateCircuitDeadline(deadline);
         return FollowReplicaRedirectsAsync(operation, connection, snapshot, cancellationToken,
             deadline, observation, storedProcedureName, instrument, onEndpointSelected,

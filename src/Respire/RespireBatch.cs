@@ -1936,7 +1936,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
             if (SnapshotState is { } snapshot)
             {
-                return client.SendOnConnectionAsync(Operation, connection, new SnapshotCommand<TCommand>(bound, snapshot), cancellationToken,
+                return client.SendOnConnectionAsync(Operation, connection, new SnapshotCommand(snapshot, MutationFence), cancellationToken,
                     observation: observation, commandDeadline: deadline);
             }
 
@@ -2100,7 +2100,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 if (SnapshotState is { } snapshot)
                 {
-                    return ResumeCommandAsync(new SnapshotCommand<TCommand>(bound, snapshot), error, retired);
+                    return ResumeCommandAsync(new SnapshotCommand(snapshot, MutationFence), error, retired);
                 }
 
                 return ResumeCommandAsync(bound, error, retired);
@@ -2147,7 +2147,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
             {
                 // CanAdmitWithoutObservation keeps snapshot ops on observed admission.
                 Debug.Assert(!observation.IsEmpty, "A snapshot replay needs its pending's observation.");
-                var replay = new SnapshotCommand<TCommand>(bound, snapshot);
+                var replay = new SnapshotCommand(snapshot, MutationFence);
                 return connection.SendAsync(in replay, cancellationToken,
                     commandName: Operation, observation: observation, commandDeadline: deadline, admittedUnderWriteGate: admittedUnderWriteGate);
             }
@@ -2197,7 +2197,7 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
 
                 if (SnapshotState is { } snapshot)
                 {
-                    var replay = new SnapshotCommand<TCommand>(bound, snapshot);
+                    var replay = new SnapshotCommand(snapshot, MutationFence);
 
                     if (circuits is not null)
                     {
@@ -2332,40 +2332,39 @@ public sealed partial class RespireBatch : IAsyncDisposable, IDisposable, IRespi
         }
     }
 
-    private readonly struct SnapshotCommand<TCommand>(MutationCommand<TCommand> command, ImmediateRetryState snapshot) : IRespCommandWrapper
-        where TCommand : struct, IRespCommand
+    private readonly struct SnapshotCommand(ImmediateRetryState snapshot, ClientSideCacheCoordinator.MutationFence fence) : IRespCommandWrapper
     {
         public void Write(ref RespWriter writer) => writer.WriteRaw(snapshot.Frame.Span);
 
         public int GetWriteSizeHint() => snapshot.Frame.Length;
 
-        public void ValidateAdmission() => command.ValidateAdmission();
+        public void ValidateAdmission() => snapshot.ValidateAdmission();
 
-        public void OnAccepted() => command.OnAccepted();
+        public void OnAccepted() => snapshot.OnAccepted();
 
-        public CancellationToken GetResponseCancellationToken(CancellationToken token) => command.GetResponseCancellationToken(token);
+        public CancellationToken GetResponseCancellationToken(CancellationToken token) => snapshot.GetResponseCancellationToken(token);
 
-        public ClientSideCacheCoordinator.MutationFence GetMutationFence() => command.GetMutationFence();
+        public ClientSideCacheCoordinator.MutationFence GetMutationFence() => fence;
 
-        public ReadCommandKind ReadKind => command.ReadKind;
+        public ReadCommandKind ReadKind => snapshot.ReadKind;
 
-        public RespireCommandRetryCategory RetryCategory => command.RetryCategory;
+        public RespireCommandRetryCategory RetryCategory => snapshot.RetryCategory;
 
-        public bool IsConnectionProtocol => command.IsConnectionProtocol;
+        public bool IsConnectionProtocol => snapshot.IsConnectionProtocol;
 
-        public RespireCacheMutation GetCacheMutation(string operation) => command.GetCacheMutation(operation);
+        public RespireCacheMutation GetCacheMutation(string operation) => snapshot.GetCacheMutation(operation);
 
-        public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => command.GetClientCacheMetadata(operation);
+        public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => snapshot.GetClientCacheMetadata(operation);
 
-        public int CursorArgumentIndex => command.CursorArgumentIndex;
+        public int CursorArgumentIndex => snapshot.CursorArgumentIndex;
 
-        public bool HasOpaqueCursor => command.HasOpaqueCursor;
+        public bool HasOpaqueCursor => snapshot.HasOpaqueCursor;
 
-        public bool TryGetArgument(int index, out RespireValue value) => command.TryGetArgument(index, out value);
+        public bool TryGetArgument(int index, out RespireValue value) => snapshot.TryGetArgument(index, out value);
 
-        public bool TryGetPrimaryKey(out RespireValue key) => command.TryGetPrimaryKey(out key);
+        public bool TryGetPrimaryKey(out RespireValue key) => snapshot.TryGetPrimaryKey(out key);
 
-        public bool TryGetTraceKey(out RespireValue key) => command.TryGetTraceKey(out key);
+        public bool TryGetTraceKey(out RespireValue key) => snapshot.TryGetCommandTraceKey(out key);
 
         public bool TryGetClusterSlot(out int slot) => snapshot.TryGetClusterSlot(out slot);
     }

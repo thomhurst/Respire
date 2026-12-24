@@ -20,7 +20,7 @@ public sealed partial class RespireClient
         }
 
         var deadline = CreateCircuitDeadline();
-        var snapshot = new BacklogCommand<TCommand>(command, operation);
+        var snapshot = CreateBacklogSnapshot(command, operation);
         return RunPrimaryBacklogAsync(operation, cancellationToken, deadline, (ready, originalDeadline) =>
             SendBulkStreamOnConnectionAsync(operation, ready, snapshot, cancellationToken,
                 observation: observation, commandDeadline: originalDeadline), observation);
@@ -49,7 +49,7 @@ public sealed partial class RespireClient
         bool awaitReply) where TCommand : struct, IRespCommand
     {
         var deadline = CreateCircuitDeadline();
-        var snapshot = new BacklogCommand<TCommand>(command, operation);
+        var snapshot = CreateBacklogSnapshot(command, operation);
         await RunPrimaryBacklogAsync(operation, cancellationToken, deadline, async (ready, originalDeadline) =>
         {
             if (!awaitReply)
@@ -231,6 +231,12 @@ public sealed partial class RespireClient
             return dispatch(connection, deadline);
         }
     }
+
+    // Queued and redirected sends re-enter generic dispatch. Erasing the snapshot's type there
+    // compiles that dispatch once, instead of once per command and wrapper combination.
+    private static ErasedCommand CreateBacklogSnapshot<TCommand>(TCommand command, string operation)
+        where TCommand : struct, IRespCommand
+        => ErasedCommand.From(new BacklogCommand<TCommand>(command, operation));
 
     // Snapshot wire bytes and borrowed keys before suspending, but retain admission, acceptance and fence
     // ownership on the original command (plain SnapshotCommand deliberately drops callbacks).

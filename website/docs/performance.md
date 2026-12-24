@@ -95,6 +95,24 @@ memory that you must dispose.
 `BLPOP`, `BLMOVE`, and blocking stream reads use a dedicated connection pool, so they do not
 delay other commands.
 
+## ReadyToRun publishing
+
+Publishing with `PublishReadyToRun` compiles every assembly ahead of time to shorten startup.
+Respire compiles a specialized send path for each command shape, so that most commands allocate
+little or nothing. A ReadyToRun image contains all of those paths, including the ones your
+application never calls, so `Respire.dll` grows to roughly ten times its normal size, from about
+4 MB to about 40 MB for `linux-x64` on .NET 11. The size varies by platform and .NET version.
+
+If image size matters more than startup time, leave Respire out of ReadyToRun compilation:
+
+```xml
+<ItemGroup>
+  <PublishReadyToRunExclude Include="Respire.dll" />
+</ItemGroup>
+```
+
+The JIT then compiles only the paths your application uses, the first time each one runs.
+
 ## Measure your workload
 
 Published numbers are a starting point. Your payload sizes, concurrency, serializer, server and

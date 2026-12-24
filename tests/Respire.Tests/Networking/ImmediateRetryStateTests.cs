@@ -57,16 +57,58 @@ public class ImmediateRetryStateTests
     }
 
     [Test]
-    public async Task SerializationFailureDoesNotPoisonTheNextRental()
+    [NotInParallel] // Inspects a state after returning it to the process-wide pool that client retries also rent from.
+    public async Task RentalHoldsTheTypedCommandUntilReturn()
     {
-        await Assert.That(() => ImmediateRetryState.Rent(new FailingCommand())).ThrowsExactly<InvalidOperationException>();
         var command = new Cmd1(Verbs.StrLen, "key");
         var state = ImmediateRetryState.Rent(in command);
+        await Assert.That(state.TryGetArgument(0, out var argument) && argument.ToString() == "key").IsTrue();
+        await Assert.That(state.TryGetPrimaryKey(out var key) && key.ToString() == "key").IsTrue();
+        await Assert.That(state.ReadKind).IsEqualTo(command.ReadKind);
+        await Assert.That(state.RetryCategory).IsEqualTo(((IRespCommand)command).RetryCategory);
+        await Assert.That(state.GetCacheMutation("STRLEN")).IsEqualTo(RespireCacheMutation.ReadOnly);
+        state.Return();
+    }
+
+    [Test]
+    [NotInParallel] // Inspects a state after returning it to its process-wide pool.
+    public async Task ReturnReleasesTheTypedCommand()
+    {
+        var state = ImmediateRetryState.Rent(new ProbeCommand("key"));
+        await Assert.That(state.TryGetPrimaryKey(out _)).IsTrue();
+        state.Return();
+        // The pool must not keep the caller's arguments alive.
+        await Assert.That(state.TryGetPrimaryKey(out _)).IsFalse();
+    }
+
+    [Test]
+    [NotInParallel] // Needs the same pooled state for all three rentals.
+    public async Task SerializationFailureDoesNotPoisonTheNextRental()
+    {
+        // Each command type has its own pool, so every rental uses the same type. No await separates
+        // the rentals: the pool can prefer the current thread's last returned state.
+        var original = ImmediateRetryState.Rent(new ProbeCommand("first"));
+        original.Return();
+        InvalidOperationException? failure = null;
 
         try
         {
-            await Assert.That(System.Text.Encoding.ASCII.GetString(state.Frame.Span))
-                .IsEqualTo("*2\r\n$6\r\nSTRLEN\r\n$3\r\nkey\r\n");
+            ImmediateRetryState.Rent(new ProbeCommand("secret", fail: true));
+        }
+        catch (InvalidOperationException error)
+        {
+            failure = error;
+        }
+
+        var failedStateHoldsKey = original.TryGetPrimaryKey(out _);
+        var state = ImmediateRetryState.Rent(new ProbeCommand("key"));
+
+        try
+        {
+            await Assert.That(failure).IsNotNull();
+            await Assert.That(failedStateHoldsKey).IsFalse();
+            await Assert.That(ReferenceEquals(state, original)).IsTrue();
+            await Assert.That(System.Text.Encoding.ASCII.GetString(state.Frame.Span)).IsEqualTo("key");
         }
         finally { state.Return(); }
     }
@@ -143,14 +185,24 @@ public class ImmediateRetryStateTests
         return GC.GetAllocatedBytesForCurrentThread() - before;
     }
 
-    private readonly struct FailingCommand : IRespCommand
+    private readonly struct ProbeCommand(string? key, bool fail = false) : IRespCommand
     {
         public ReadCommandKind ReadKind => ReadCommandKind.None;
 
+        public bool TryGetPrimaryKey(out RespireValue value)
+        {
+            value = key is null ? default : key;
+            return key is not null;
+        }
+
         public void Write(ref RespWriter writer)
         {
-            writer.WriteRaw("secret"u8);
-            throw new InvalidOperationException("Serialization failed.");
+            writer.WriteRaw(System.Text.Encoding.ASCII.GetBytes(key!));
+
+            if (fail)
+            {
+                throw new InvalidOperationException("Serialization failed.");
+            }
         }
     }
 }

@@ -54,7 +54,7 @@ public sealed partial class RespireClient
         var backlogConnection = UsesPrimaryBacklog ? SelectPrimaryBacklogConnection(cancellationToken) : null;
         var state = ImmediateRetryState.Rent(in command);
         state.CursorPin = cursorPin;
-        var retryCommand = new ImmediateRetryCommand<TCommand>(command, state, track, optOut);
+        var retryCommand = new ImmediateRetryCommand(state, track, optOut);
         ClientSideCacheCoordinator.QueryRequest? trackingRead;
 
         try
@@ -76,10 +76,10 @@ public sealed partial class RespireClient
             state, cancellationToken, deadline, observation, track, backlogConnection, onTrackingReady, retainTracking, cacheRead, trackingRead);
     }
 
-    private async ValueTask<RespValue> SendBackloggedImmediateRetryAsync<TCommand>(string operation, ImmediateRetryCommand<TCommand> command,
+    private async ValueTask<RespValue> SendBackloggedImmediateRetryAsync(string operation, ImmediateRetryCommand command,
         ImmediateRetryState state, CancellationToken token, CommandDeadline deadline,
         RespireTelemetry.ErrorObservation observation, bool track, Action? onTrackingReady, bool retainTracking, bool cacheRead,
-        ClientSideCacheCoordinator.QueryRequest? trackingRead) where TCommand : struct, IRespCommand
+        ClientSideCacheCoordinator.QueryRequest? trackingRead)
     {
         var dispatched = false;
 
@@ -97,11 +97,11 @@ public sealed partial class RespireClient
 
     // Keep redirect ownership and its asynchronous cleanup out of the option-off state machine.
     // Pool misses allocate the entire state machine, including fields for branches never taken.
-    private ValueTask<RespValue> SendImmediateRetryCoreAsync<TCommand>(string operation, ImmediateRetryCommand<TCommand> command,
+    private ValueTask<RespValue> SendImmediateRetryCoreAsync(string operation, ImmediateRetryCommand command,
         ImmediateRetryState state, CancellationToken callerToken, CommandDeadline deadline,
         RespireTelemetry.ErrorObservation observation, bool track, RespireConnection? backlogConnection = null,
         Action? onTrackingReady = null, bool retainTracking = false, bool cacheRead = false,
-        ClientSideCacheCoordinator.QueryRequest? trackingRead = null) where TCommand : struct, IRespCommand
+        ClientSideCacheCoordinator.QueryRequest? trackingRead = null)
         => _core.Options.EnableReplicaRedirects
             ? SendImmediateRedirectRetryCoreAsync(operation, command, state, callerToken, deadline, observation, track,
                 backlogConnection, onTrackingReady, retainTracking, cacheRead, trackingRead)
@@ -109,9 +109,9 @@ public sealed partial class RespireClient
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendImmediateRetryWithoutRedirectsAsync<TCommand>(string operation, TCommand command,
+    private async ValueTask<RespValue> SendImmediateRetryWithoutRedirectsAsync(string operation, ImmediateRetryCommand command,
         ImmediateRetryState state, CancellationToken callerToken, CommandDeadline deadline,
-        RespireTelemetry.ErrorObservation observation, bool track, RespireConnection? backlogConnection) where TCommand : struct, IRespCommand
+        RespireTelemetry.ErrorObservation observation, bool track, RespireConnection? backlogConnection)
     {
         IDisposable? timeout = null;
         var token = callerToken;
@@ -270,11 +270,11 @@ public sealed partial class RespireClient
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendImmediateRedirectRetryCoreAsync<TCommand>(string operation, ImmediateRetryCommand<TCommand> command,
+    private async ValueTask<RespValue> SendImmediateRedirectRetryCoreAsync(string operation, ImmediateRetryCommand command,
         ImmediateRetryState state, CancellationToken callerToken, CommandDeadline deadline,
         RespireTelemetry.ErrorObservation observation, bool track, RespireConnection? backlogConnection,
         Action? onTrackingReady, bool retainTracking, bool cacheRead,
-        ClientSideCacheCoordinator.QueryRequest? trackingRead) where TCommand : struct, IRespCommand
+        ClientSideCacheCoordinator.QueryRequest? trackingRead)
     {
         IDisposable? timeout = null;
         var token = callerToken;
@@ -613,15 +613,15 @@ public sealed partial class RespireClient
     {
         cancellationToken.ThrowIfCancellationRequested();
         var state = ImmediateRetryState.Rent(in command);
-        return SendClusterRetryCoreAsync(operation, cluster, new ImmediateRetryCommand<TCommand>(command, state, track: false),
+        return SendClusterRetryCoreAsync(operation, cluster, new ImmediateRetryCommand(state, track: false),
             state, cancellationToken, noRedirect, observeErrors, observation);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendClusterRetryCoreAsync<TCommand>(string operation, ClusterRouter cluster,
-        TCommand command, ImmediateRetryState state, CancellationToken cancellationToken, bool noRedirect,
-        bool observeErrors, RespireTelemetry.ErrorObservation observation) where TCommand : struct, IRespCommand
+    private async ValueTask<RespValue> SendClusterRetryCoreAsync(string operation, ClusterRouter cluster,
+        ImmediateRetryCommand command, ImmediateRetryState state, CancellationToken cancellationToken, bool noRedirect,
+        bool observeErrors, RespireTelemetry.ErrorObservation observation)
     {
         // Attempts borrow one logical owner, so handled attempt failures never publish as final errors.
         var ownsObservation = observeErrors && observation.IsEmpty;
@@ -663,9 +663,8 @@ public sealed partial class RespireClient
 
     // Every attempt takes this path. Initialization alone does not wait for an established socket's
     // replacement, so later attempts first give the routed owner a bounded chance to reconnect.
-    private ValueTask<RespValue> SendClusterAttemptAsync<TCommand>(string operation, ClusterRouter cluster,
-        TCommand command, bool noRedirect, LogicalCommandRetry.Attempt attempt, RespireTelemetry.ErrorObservation observation)
-        where TCommand : struct, IRespCommand
+    private ValueTask<RespValue> SendClusterAttemptAsync(string operation, ClusterRouter cluster,
+        ImmediateRetryCommand command, bool noRedirect, LogicalCommandRetry.Attempt attempt, RespireTelemetry.ErrorObservation observation)
     {
         var wait = attempt.Number > 1
             ? cluster.WaitForRouteReplacementAsync(command.TryGetClusterSlot(out var slot) ? slot : null, attempt.Token)
@@ -678,9 +677,9 @@ public sealed partial class RespireClient
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendClusterAfterRouteReplacementAsync<TCommand>(ValueTask wait, string operation,
-        ClusterRouter cluster, TCommand command, bool noRedirect, LogicalCommandRetry.Attempt attempt,
-        RespireTelemetry.ErrorObservation observation) where TCommand : struct, IRespCommand
+    private async ValueTask<RespValue> SendClusterAfterRouteReplacementAsync(ValueTask wait, string operation,
+        ClusterRouter cluster, ImmediateRetryCommand command, bool noRedirect, LogicalCommandRetry.Attempt attempt,
+        RespireTelemetry.ErrorObservation observation)
     {
         await wait.ConfigureAwait(false);
         return await SendClusterAsync(operation, cluster, command, attempt.Token,
@@ -696,15 +695,15 @@ public sealed partial class RespireClient
         cancellationToken.ThrowIfCancellationRequested();
         var state = ImmediateRetryState.Rent(in command);
         return SendTrackedClusterRetryCoreAsync(operation, cluster,
-            new ImmediateRetryCommand<TCommand>(command, state, track: false), state,
+            new ImmediateRetryCommand(state, track: false), state,
             cancellationToken, onRedirect, track, observation);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendTrackedClusterRetryCoreAsync<TCommand>(string operation, ClusterRouter cluster,
-        TCommand command, ImmediateRetryState state, CancellationToken cancellationToken, Action? onRedirect, bool track,
-        RespireTelemetry.ErrorObservation observation) where TCommand : struct, IRespCommand
+    private async ValueTask<RespValue> SendTrackedClusterRetryCoreAsync(string operation, ClusterRouter cluster,
+        ImmediateRetryCommand command, ImmediateRetryState state, CancellationToken cancellationToken, Action? onRedirect, bool track,
+        RespireTelemetry.ErrorObservation observation)
     {
         try
         {
@@ -720,9 +719,9 @@ public sealed partial class RespireClient
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     [RuntimeAsyncMethodGeneration(false)]
-    private async ValueTask<RespValue> SendTrackedClusterRetryAttemptAsync<TCommand>(string operation, ClusterRouter cluster,
-        TCommand command, Action? onRedirect, bool track, LogicalCommandRetry.Attempt attempt,
-        RespireTelemetry.ErrorObservation observation) where TCommand : struct, IRespCommand
+    private async ValueTask<RespValue> SendTrackedClusterRetryAttemptAsync(string operation, ClusterRouter cluster,
+        ImmediateRetryCommand command, Action? onRedirect, bool track, LogicalCommandRetry.Attempt attempt,
+        RespireTelemetry.ErrorObservation observation)
     {
         if (attempt.Number > 1)
         {
@@ -826,8 +825,7 @@ public sealed partial class RespireClient
         }
     }
 
-    private readonly struct ImmediateRetryCommand<TCommand>(TCommand command, ImmediateRetryState state,
-        bool track, bool optOut = false) : IRespCommandWrapper where TCommand : struct, IRespCommand
+    private readonly struct ImmediateRetryCommand(ImmediateRetryState state, bool track, bool optOut = false) : IRespCommandWrapper
     {
         public int GetWriteSizeHint() => checked(state.Frame.Length + (track ? new ClientCachingCommand(optOut).GetWriteSizeHint() : 0));
 
@@ -841,13 +839,13 @@ public sealed partial class RespireClient
             writer.WriteRaw(state.Frame.Span);
         }
 
-        public ReadCommandKind ReadKind => command.ReadKind;
+        public ReadCommandKind ReadKind => state.ReadKind;
 
-        public int CursorArgumentIndex => command.CursorArgumentIndex;
+        public int CursorArgumentIndex => state.CursorArgumentIndex;
 
-        public bool HasOpaqueCursor => command.HasOpaqueCursor;
+        public bool HasOpaqueCursor => state.HasOpaqueCursor;
 
-        public RespireCommandRetryCategory RetryCategory => command.RetryCategory;
+        public RespireCommandRetryCategory RetryCategory => state.RetryCategory;
 
         public bool TryGetClusterSlot(out int slot) => state.TryGetClusterSlot(out slot);
 
@@ -855,7 +853,7 @@ public sealed partial class RespireClient
 
         public bool IsConnectionProtocol => false;
 
-        public void ValidateAdmission() => CommandDispatchAdmission<TCommand>.ValidateAdmission(in command);
+        public void ValidateAdmission() => state.ValidateAdmission();
 
         public CancellationToken GetResponseCancellationToken(CancellationToken admissionToken) => admissionToken;
 
@@ -866,19 +864,19 @@ public sealed partial class RespireClient
                 state.Accepted();
             }
 
-            CommandDispatchAdmission<TCommand>.OnAccepted(in command);
+            state.OnAccepted();
         }
 
-        internal ImmediateRetryCommand<TCommand> WithoutTracking() => new(command, state, track: false);
+        internal ImmediateRetryCommand WithoutTracking() => new(state, track: false);
 
         internal ClientSideCacheCoordinator.QueryRequest? SnapshotTrackingRead(string operation)
-            => ClientSideCacheCoordinator.TryCreateQuery(operation, in command, out var request) && request.Query.Operation == operation
+            => state.TryCreateQuery(operation, out var request) && request.Query.Operation == operation
                 ? new(request.Query.Snapshot(), request.PrimaryKey.Snapshot()) : null;
 
-        public ClientSideCacheCoordinator.MutationFence GetMutationFence() => CommandDispatchAdmission<TCommand>.GetMutationFence(in command);
+        public ClientSideCacheCoordinator.MutationFence GetMutationFence() => state.GetMutationFence();
 
-        public RespireCacheMutation GetCacheMutation(string operation) => command.GetCacheMutation(operation);
+        public RespireCacheMutation GetCacheMutation(string operation) => state.GetCacheMutation(operation);
 
-        public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => command.GetClientCacheMetadata(operation);
+        public ClientCacheCommandMetadata GetClientCacheMetadata(string operation) => state.GetClientCacheMetadata(operation);
     }
 }

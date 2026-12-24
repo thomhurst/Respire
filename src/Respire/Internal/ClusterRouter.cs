@@ -1762,6 +1762,8 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
 
     internal static int RedirectLimit => MaxRedirects;
 
+    // An ASK redirect already costs a round trip, so every ASKING send boxes its command instead of
+    // compiling the prefixed pipeline again for each command type.
     internal static ValueTask<Respire.Protocol.RespValue> SendAskingAsync<TCommand>(
         RespireConnection connection,
         in TCommand command,
@@ -1780,7 +1782,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
                 streamingRoute, observation.Attempts);
         }
 
-        return CheckAskingReplyAsync(connection.SendValidatedPrefixedAsync(in Asking, in command,
+        return CheckAskingReplyAsync(connection.SendValidatedPrefixedAsync(in Asking, ErasedCommand.From(in command),
             cancellationToken, commandName ?? "(command)", preferredZone, pinToConnection, commandDeadline, observation), commandName,
             pinToConnection ? new RespireEndpoint(connection.Host, connection.Port) : (RespireEndpoint?)null);
     }
@@ -1820,7 +1822,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         }
 
         return connection.SendValidatedPrefixedAsync(
-            in Asking, in command, cancellationToken, commandName, preferredZone, pinToConnection,
+            in Asking, ErasedCommand.From(in command), cancellationToken, commandName, preferredZone, pinToConnection,
             commandDeadline, observation);
     }
 
@@ -1834,7 +1836,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         CommandDeadline commandDeadline = default)
         where TCommand : struct, Respire.Protocol.IRespCommand
          => connection.SendPrefixedBulkStreamAsync(
-             in Asking, in command, cancellationToken, commandName, onFrameCompleted, preferredZone, observation,
+             in Asking, ErasedCommand.From(in command), cancellationToken, commandName, onFrameCompleted, preferredZone, observation,
              pinToConnection, commandDeadline);
 
     internal static ValueTask<Respire.Protocol.RespValue> SendAskingUncheckedAsync<TCommand>(
@@ -1845,7 +1847,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         bool pinToConnection = false)
         where TCommand : struct, Respire.Protocol.IRespCommand
         => connection.SendPrefixedAsync(
-            in Asking, in command, throwOnError: false, cancellationToken,
+            in Asking, ErasedCommand.From(in command), throwOnError: false, cancellationToken,
             commandName: null, armCommandDeadline, pinToConnection);
 
     internal static ValueTask<Respire.Protocol.RespValue> SendBlockingAskingUncheckedAsync<TCommand>(
@@ -1855,7 +1857,7 @@ internal sealed partial class ClusterRouter : IAsyncDisposable
         RespireTelemetry.ErrorObservation observation = default)
         where TCommand : struct, Respire.Protocol.IRespCommand
         => connection.SendValidatedPrefixedWithoutResponseTimeoutAsync(
-            Asking, command, cancellationToken, errorAttempts, pinToConnection, observation);
+            Asking, ErasedCommand.From(in command), cancellationToken, errorAttempts, pinToConnection, observation);
 
     internal async ValueTask<RespireConnection[]> GetMasterConnectionsAsync(
         CancellationToken cancellationToken, DiscoveryRound? discovery,
