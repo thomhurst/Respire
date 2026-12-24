@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text;
 using Respire.Internal;
 using Respire.Protocol;
@@ -427,6 +428,60 @@ public class ClientSideCacheCoalescingTests
         await Assert.That(await fresh.WaitAsync(Timeout)).IsEqualTo("new");
         await Assert.That(await client.GetStringAsync("key")).IsEqualTo("new");
         await Assert.That(cache.ActiveSharedReadCount).IsEqualTo(0);
+    }
+
+    [Test]
+    [NotInParallel] // The retirement counter covers the whole process, so no other test may retire shared reads.
+    public async Task InvalidationCountsEachJoinableSharedReadItRetires()
+    {
+        await using var server = CreateServer();
+        await using var client = await ConnectAsync(server);
+        long total = 0;
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name == "Respire" && instrument.Name == "respire.client_cache.shared_read.retirements")
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => total = value);
+        listener.Start();
+
+        long Retirements()
+        {
+            total = -1;
+            listener.RecordObservableInstruments();
+            return total;
+        }
+
+        var before = Retirements();
+        await Assert.That(before).IsGreaterThanOrEqualTo(0);
+        var first = client.GetStringAsync("first").AsTask();
+        var joined = client.GetStringAsync("first").AsTask();
+        var second = client.GetStringAsync("second").AsTask();
+        await BarrierAsync(server, client, 2);
+        await Assert.That(Retirements()).IsEqualTo(before);
+
+        // Two reads are joinable; the third caller joined one of them. An invalidation retires both.
+        var cache = client.Core.ClientCache!;
+        var invalidation = ">2\r\n+invalidate\r\n*1\r\n$5\r\nfirst\r\n"u8.ToArray();
+        await server.SendRawAsync(invalidation);
+        await WaitUntilAsync(() => cache.GetStatistics().Invalidations == 1);
+        await Assert.That(Retirements()).IsEqualTo(before + 2);
+
+        // Both reads are still in flight but no longer joinable, so they are not counted again.
+        await server.SendRawAsync(invalidation);
+        await WaitUntilAsync(() => cache.GetStatistics().Invalidations == 2);
+        await Assert.That(Retirements()).IsEqualTo(before + 2);
+
+        await server.SendRawAsync("+OK\r\n$1\r\na\r\n+OK\r\n$1\r\nb\r\n+PONG\r\n"u8.ToArray());
+        await Assert.That(await first.WaitAsync(Timeout)).IsEqualTo("a");
+        await Assert.That(await joined.WaitAsync(Timeout)).IsEqualTo("a");
+        await Assert.That(await second.WaitAsync(Timeout)).IsEqualTo("b");
+        await Assert.That(Retirements()).IsEqualTo(before + 2);
     }
 
     [Test]

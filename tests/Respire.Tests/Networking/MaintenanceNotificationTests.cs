@@ -2767,17 +2767,19 @@ public class MaintenanceNotificationTests
     }
 
     [Test]
-    [Arguments("MOVING", ">4\r\n+MOVING\r\n:1\r\n:3\r\n_\r\n")]
-    [Arguments("MIGRATING", ">3\r\n+MIGRATING\r\n:1\r\n:1\r\n")]
-    [Arguments("MIGRATED", ">2\r\n+MIGRATED\r\n:1\r\n")]
-    [Arguments("FAILING_OVER", ">3\r\n+FAILING_OVER\r\n:1\r\n:1\r\n")]
-    [Arguments("FAILED_OVER", ">2\r\n+FAILED_OVER\r\n:1\r\n")]
-    [Arguments("SMIGRATING", ">3\r\n+SMIGRATING\r\n:1\r\n+0-10\r\n")]
-    [Arguments("SMIGRATED", ">3\r\n+SMIGRATED\r\n:1\r\n*1\r\n*3\r\n+old:6379\r\n+new:6380\r\n+0-10\r\n")]
-    public async Task EveryNotificationHasTelemetryAndPreservesReplyFifo(string kind, string wire)
+    [Arguments("MOVING", ">4\r\n+MOVING\r\n:41\r\n:3\r\n_\r\n", 41L, 3L, null, null)]
+    [Arguments("MOVING", ">4\r\n+MOVING\r\n:42\r\n:15\r\n+replacement.example:6390\r\n", 42L, 15L, "replacement.example", 6390)]
+    [Arguments("MIGRATING", ">3\r\n+MIGRATING\r\n:43\r\n:4\r\n", 43L, 4L, null, null)]
+    [Arguments("MIGRATED", ">2\r\n+MIGRATED\r\n:44\r\n", 44L, null, null, null)]
+    [Arguments("FAILING_OVER", ">3\r\n+FAILING_OVER\r\n:45\r\n:5\r\n", 45L, 5L, null, null)]
+    [Arguments("FAILED_OVER", ">2\r\n+FAILED_OVER\r\n:46\r\n", 46L, null, null, null)]
+    [Arguments("SMIGRATING", ">3\r\n+SMIGRATING\r\n:47\r\n+0-10\r\n", 47L, null, null, null)]
+    [Arguments("SMIGRATED", ">3\r\n+SMIGRATED\r\n:48\r\n*1\r\n*3\r\n+old:6379\r\n+new:6380\r\n+0-10\r\n", 48L, null, null, null)]
+    public async Task EveryNotificationHasTelemetryAndPreservesReplyFifo(
+        string kind, string wire, long sequenceId, long? announcedSeconds, string? targetAddress, int? targetPort)
     {
         await using var server = Server();
-        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new TaskCompletionSource<Activity>(TaskCreationOptions.RunContinuationsAsynchronously);
         using var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == "Respire",
@@ -2787,7 +2789,7 @@ public class MaintenanceNotificationTests
                 if (activity.OperationName == "redis.maintenance" && Equals(activity.GetTagItem("server.port"), server.Port)
                     && Equals(activity.GetTagItem("respire.maintenance.kind"), kind))
                 {
-                    observed.TrySetResult();
+                    observed.TrySetResult(activity);
                 }
             },
         };
@@ -2796,7 +2798,22 @@ public class MaintenanceNotificationTests
         await server.SendRawAsync(Encoding.UTF8.GetBytes(wire));
         using var result = await connection.SendAsync(new RawCommand(FakeRespServer.PingFrame));
         await Assert.That(result.AsString()).IsEqualTo("PONG");
-        await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var tags = (await observed.Task.WaitAsync(TimeSpan.FromSeconds(5))).TagObjects.ToDictionary();
+
+        // An absent value must leave the attribute out, not record it as null.
+        var expected = new Dictionary<string, object?>
+        {
+            ["respire.maintenance.sequence_id"] = sequenceId,
+            ["respire.maintenance.announced_seconds"] = announcedSeconds,
+            ["respire.maintenance.target.address"] = targetAddress,
+            ["respire.maintenance.target.port"] = targetPort,
+        };
+
+        foreach (var (name, value) in expected)
+        {
+            await Assert.That(tags.ContainsKey(name)).IsEqualTo(value is not null);
+            await Assert.That(tags.GetValueOrDefault(name)).IsEqualTo(value);
+        }
     }
 
     [Test]
