@@ -41,8 +41,11 @@ public class ServerClusterInspectionCommandTests
         await Assert.That(shards[0].Nodes[0].Role).IsEqualTo("replica");
         await Assert.That(shards[0].Nodes[0].Endpoint).IsEqualTo("?");
         await Assert.That(shards[0].Nodes[0].AdditionalFields["future"].AsBytes()).IsEquivalentTo(binary);
+        await Assert.That(links[0].Direction).IsEqualTo("from");
         await Assert.That(links[0].NodeId).IsEqualTo("peer");
         await Assert.That(links[0].CreatedUnixMilliseconds).IsEqualTo(1234);
+        await Assert.That(links[0].Events).IsEqualTo("r");
+        await Assert.That(links[0].SendBufferAllocated).IsEqualTo(512);
         await Assert.That(links[0].SendBufferUsed).IsEqualTo(4);
         await Assert.That(links[0].AdditionalFields["future"].AsBytes()).IsEquivalentTo(binary);
         await Assert.That(slots[0].Slot).IsEqualTo(2);

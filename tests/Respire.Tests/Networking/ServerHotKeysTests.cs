@@ -86,6 +86,8 @@ public class ServerHotKeysTests
         await Assert.That(snapshot.ByCpuTime![0].Key).IsEquivalentTo(new byte[] { 255, 0 });
         await Assert.That(snapshot.ByNetworkBytes![0].Bytes).IsEqualTo(100);
         await Assert.That(snapshot.ByCpuTime[0].Microseconds).IsEqualTo(7);
+        await Assert.That(snapshot.AllCommandsAllSlotsMicroseconds).IsEqualTo(10);
+        await Assert.That(snapshot.NetworkBytesAllCommandsAllSlots).IsEqualTo(200);
         await Assert.That(snapshot.TotalCpuUserMilliseconds).IsEqualTo(2);
         await Assert.That(snapshot.SampledCommandsSelectedSlotsMicroseconds).IsNull();
         await Assert.That(snapshot.AdditionalFields["future"][0].AsBytes()).IsEquivalentTo(new byte[] { 254, 0 });
@@ -372,7 +374,7 @@ public class ServerHotKeysTests
         RespValue.BulkString("tracking-active"), RespValue.Integer(1), RespValue.BulkString("sample-ratio"), RespValue.Integer(1),
         RespValue.BulkString("selected-slots"), RespValue.Array(RespValue.Array(RespValue.Integer(0), RespValue.Integer(16383))),
         RespValue.BulkString("collection-start-time-unix-ms"), RespValue.Integer(1000), RespValue.BulkString("collection-duration-ms"), RespValue.Integer(4),
-        RespValue.BulkString("all-commands-all-slots-us"), RespValue.Integer(10), RespValue.BulkString("net-bytes-all-commands-all-slots"), RespValue.Integer(100),
+        RespValue.BulkString("all-commands-all-slots-us"), RespValue.Integer(10), RespValue.BulkString("net-bytes-all-commands-all-slots"), RespValue.Integer(200),
         RespValue.BulkString("total-cpu-time-user-ms"), RespValue.Integer(2), RespValue.BulkString("total-net-bytes"), RespValue.Integer(100),
         RespValue.BulkString("by-cpu-time-us"), RespValue.Array(RespValue.BulkString(key), RespValue.Integer(7)),
         RespValue.BulkString("by-net-bytes"), RespValue.Array(RespValue.BulkString(key), RespValue.Integer(100)),
