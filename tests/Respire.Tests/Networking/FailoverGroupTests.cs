@@ -990,7 +990,7 @@ public class FailoverGroupTests
     {
         await using var server = new FakeRespServer(FakeRespServer.PongReply);
         await using var group = await RespireFailoverGroup.ConnectAsync([Candidate(server, priority: 0)],
-            FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1) });
+            FastOptions() with { ProbeInterval = TimeSpan.FromMinutes(1), ProbeTimeout = TimeSpan.FromSeconds(30) });
         var durations = new System.Collections.Concurrent.ConcurrentQueue<Measurement<double>>();
         // The server's port is unique while it runs, so it selects this group's probes.
         using var listener = Observe<double>("respire.failover.probe.duration", measurement =>
@@ -1001,23 +1001,36 @@ public class FailoverGroupTests
             }
         });
 
-        var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        await group.ForTests.ProbeAsync(0);
-        var successLimit = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        var success = await MeasureProbeAsync();
         server.ReplyOverride = (_, _) => "-ERR unavailable\r\n"u8.ToArray();
-        started = System.Diagnostics.Stopwatch.GetTimestamp();
-        await group.ForTests.ProbeAsync(0);
-        var failureLimit = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+        var failure = await MeasureProbeAsync();
 
         var recorded = durations.ToArray();
         await Assert.That(recorded.Length).IsEqualTo(2);
-        await CheckAsync(recorded[0], "success", successLimit);
-        await CheckAsync(recorded[1], "failure", failureLimit);
+        await CheckAsync(recorded[0], "success", success);
+        await CheckAsync(recorded[1], "failure", failure);
 
-        async Task CheckAsync(Measurement<double> measurement, string result, TimeSpan limit)
+        // The probe runs for at least as long as the server holds its reply, and no longer than the whole call.
+        async Task<(TimeSpan Held, TimeSpan Total)> MeasureProbeAsync()
         {
-            await Assert.That(measurement.Value).IsGreaterThan(0);
-            await Assert.That(measurement.Value).IsLessThanOrEqualTo(limit.TotalSeconds);
+            var received = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            server.GateCommand("PING", release.Task, () => received.TrySetResult());
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            var probe = group.ForTests.ProbeAsync(0);
+            await received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var heldFrom = System.Diagnostics.Stopwatch.GetTimestamp();
+            await Task.Delay(50);
+            var held = System.Diagnostics.Stopwatch.GetElapsedTime(heldFrom);
+            release.SetResult();
+            await probe;
+            return (held, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+        }
+
+        async Task CheckAsync(Measurement<double> measurement, string result, (TimeSpan Held, TimeSpan Total) probe)
+        {
+            await Assert.That(measurement.Value).IsGreaterThanOrEqualTo(probe.Held.TotalSeconds);
+            await Assert.That(measurement.Value).IsLessThanOrEqualTo(probe.Total.TotalSeconds);
             await Assert.That(Tags(measurement)).IsEquivalentTo(new Dictionary<string, object?>
             {
                 ["server.address"] = "127.0.0.1",
