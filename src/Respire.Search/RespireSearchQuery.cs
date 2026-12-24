@@ -380,7 +380,10 @@ public sealed record RespireSearchQueryOptions
         get; init;
     }
 
-    /// <summary>Maximum server execution time in milliseconds.</summary>
+    /// <summary>
+    /// Maximum server execution time in milliseconds. Zero removes the server's time limit for this query,
+    /// and null uses the server's <c>search-timeout</c> setting.
+    /// </summary>
     public int? TimeoutMilliseconds
     {
         get; init;
@@ -519,7 +522,7 @@ public sealed record RespireSearchQueryOptions
 
         if (TimeoutMilliseconds is { } timeout)
         {
-            if (timeout <= 0)
+            if (timeout < 0)
             {
                 throw new ArgumentOutOfRangeException(nameof(TimeoutMilliseconds));
             }
@@ -688,7 +691,10 @@ public sealed record RespireHybridSearchQuery(RespireSearchExpression TextExpres
         get; init;
     } = RespireSearchEmpty.Values;
 
-    /// <summary>Maximum server execution time in milliseconds.</summary>
+    /// <summary>
+    /// Maximum server execution time in milliseconds. Zero removes the server's time limit for this query,
+    /// and null uses the server's <c>search-timeout</c> setting.
+    /// </summary>
     public int? TimeoutMilliseconds
     {
         get; init;
@@ -731,7 +737,7 @@ public sealed record RespireHybridSearchQuery(RespireSearchExpression TextExpres
             throw new ArgumentOutOfRangeException(nameof(RrfWindow));
         }
 
-        if (TimeoutMilliseconds is <= 0)
+        if (TimeoutMilliseconds is < 0)
         {
             throw new ArgumentOutOfRangeException(nameof(TimeoutMilliseconds));
         }

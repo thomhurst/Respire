@@ -233,7 +233,7 @@ public sealed class RespireProbabilisticClient
         var arguments = (options ?? new()).ToArguments(items);
         int itemCount = items.Count;
         using var result = await DispatchAsync(CuckooInsertCommand, [key, .. arguments], cancellationToken).ConfigureAwait(false);
-        return ReadCuckooInsertResults(result, itemCount);
+        return ReadCuckooInsertResults(result, itemCount, RespireCuckooInsertResult.FilterFull);
     }
 
     /// <summary>Creates a Cuckoo filter when needed and inserts only absent items, reporting per item whether it was inserted, already present, or the filter was full.</summary>
@@ -249,7 +249,7 @@ public sealed class RespireProbabilisticClient
         var arguments = (options ?? new()).ToArguments(items);
         int itemCount = items.Count;
         using var result = await DispatchAsync(CuckooInsertIfAbsentCommand, [key, .. arguments], cancellationToken).ConfigureAwait(false);
-        return ReadCuckooInsertResults(result, itemCount);
+        return ReadCuckooInsertResults(result, itemCount, RespireCuckooInsertResult.AlreadyExists);
     }
 
     /// <summary>Deletes one item from a Cuckoo filter.</summary>
@@ -386,7 +386,12 @@ public sealed class RespireProbabilisticClient
         using var result = await DispatchAsync(CountMinInitializeByProbabilityCommand, [key, errorRate, probability], cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Increments one or more Count-Min Sketch item estimates.</summary>
+    /// <summary>
+    /// Changes one or more Count-Min Sketch item estimates. Negative amounts lower an estimate and require Redis 8.12 or later.
+    /// </summary>
+    /// <exception cref="RespireServerException">
+    /// Redis rejected an amount, for example because the estimate would fall below zero. Amounts for other items can already have been applied.
+    /// </exception>
     public ValueTask<long[]> CountMinIncrementAsync(RespireKey key, IReadOnlyDictionary<RespireValue, long> increments, CancellationToken cancellationToken = default)
         => _client is RespireClient client && client.Core.Options.CommandHook is { } hook
             ? CommandHookScope.RunAsync(hook, "CMS.INCRBY", cancellationToken,
@@ -396,8 +401,18 @@ public sealed class RespireProbabilisticClient
 
     private async ValueTask<long[]> CountMinIncrementUnhookedAsync(RespireKey key, IReadOnlyDictionary<RespireValue, long> increments, CancellationToken cancellationToken = default)
     {
-        var args = BuildIncrementArguments(increments);
+        var args = BuildIncrementArguments(increments, long.MinValue, long.MaxValue);
         using var result = await DispatchAsync(CountMinIncrementCommand, [key, .. args], cancellationToken).ConfigureAwait(false);
+
+        // Redis 8.12 reports an underflow as an error element beside the estimates of the other items.
+        for (var index = 0; index < result.Count; index++)
+        {
+            if (result[index].IsError)
+            {
+                throw new RespireServerException(result[index].ErrorMessage, "CMS.INCRBY");
+            }
+        }
+
         return ReadIntegers(result);
     }
 
@@ -491,7 +506,7 @@ public sealed class RespireProbabilisticClient
 
     private async ValueTask<byte[]?[]> TopKIncrementUnhookedAsync(RespireKey key, IReadOnlyDictionary<RespireValue, long> increments, CancellationToken cancellationToken = default)
     {
-        var args = BuildIncrementArguments(increments, MaximumTopKIncrement);
+        var args = BuildIncrementArguments(increments, 0, MaximumTopKIncrement);
         using var result = await DispatchAsync(TopKIncrementCommand, [key, .. args], cancellationToken).ConfigureAwait(false);
         return ReadNullableBytes(result);
     }
@@ -864,7 +879,7 @@ public sealed class RespireProbabilisticClient
         return new(result[0].AsInteger(), result[1].IsNull ? null : result[1].AsBytes());
     }
 
-    private static RespireValue[] BuildIncrementArguments(IReadOnlyDictionary<RespireValue, long> increments, long maximum = long.MaxValue)
+    private static RespireValue[] BuildIncrementArguments(IReadOnlyDictionary<RespireValue, long> increments, long minimum, long maximum)
     {
         ArgumentNullException.ThrowIfNull(increments);
 
@@ -878,7 +893,7 @@ public sealed class RespireProbabilisticClient
 
         foreach (var (item, amount) in increments)
         {
-            if (amount < 0 || amount > maximum)
+            if (amount < minimum || amount > maximum)
             {
                 throw new ArgumentOutOfRangeException(nameof(increments));
             }
@@ -1027,7 +1042,7 @@ public sealed class RespireProbabilisticClient
         };
     }
 
-    private static RespireCuckooInsertResult[] ReadCuckooInsertResults(RespireResult result, int itemCount)
+    private static RespireCuckooInsertResult[] ReadCuckooInsertResults(RespireResult result, int itemCount, RespireCuckooInsertResult falseOutcome)
     {
         if (result.Type != RespireDataType.Array || result.Count != itemCount)
         {
@@ -1039,11 +1054,17 @@ public sealed class RespireProbabilisticClient
 
         for (var i = 0; i < values.Length; i++)
         {
-            // RESP3 replies with booleans for success/presence and keeps -1 for a full filter.
             var item = result[i];
+
+            // On RESP3, CF.INSERT replies with booleans. It never checks for duplicates, so false means a full filter.
+            if (item.Type == RespireDataType.Boolean)
+            {
+                values[i] = item.AsBoolean() ? RespireCuckooInsertResult.Inserted : falseOutcome;
+                continue;
+            }
+
             long outcome = item.Type switch
             {
-                RespireDataType.Boolean => item.AsBoolean() ? 1 : 0,
                 RespireDataType.Integer => item.AsInteger(),
                 _ => throw new RespireProtocolException(
                     $"Unexpected Cuckoo insert reply: outcome at index {i} has type {item.Type}."),

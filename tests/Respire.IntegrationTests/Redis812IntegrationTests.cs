@@ -1,5 +1,6 @@
 using System.Text;
 using FluentAssertions;
+using Respire.Probabilistic;
 using Testcontainers.Redis;
 using TUnit.Core;
 using TUnit.Core.Interfaces;
@@ -55,6 +56,25 @@ public class Redis812IntegrationTests(Redis812Container fixture)
         }
 
         keys.Should().Equal(bitmap);
+    }
+
+    [Test]
+    [Arguments(2)]
+    [Arguments(3)]
+    public async Task CountMinIncrementsCanLowerAnEstimateButNotBelowZero(int protocol)
+    {
+        await using var client = await RespireClient.ConnectAsync(fixture.Options(protocol));
+        string key = $"count-min:{Guid.NewGuid():N}";
+        var probabilistic = new RespireProbabilisticClient(client);
+        await probabilistic.CountMinInitializeByDimensionsAsync(key, 100, 5);
+        await probabilistic.CountMinIncrementAsync(key, new Dictionary<RespireValue, long> { ["x"] = 5 });
+
+        (await probabilistic.CountMinIncrementAsync(key, new Dictionary<RespireValue, long> { ["x"] = -2 })).Should().Equal(3);
+
+        var underflow = new Dictionary<RespireValue, long> { ["y"] = 1, ["x"] = -20 };
+        (await probabilistic.Awaiting(p => p.CountMinIncrementAsync(key, underflow).AsTask())
+            .Should().ThrowAsync<RespireServerException>()).Which.Message.Should().Contain("underflow");
+        (await probabilistic.CountMinQueryAsync(key, ["x", "y"])).Should().Equal(3, 1);
     }
 
     [Test]

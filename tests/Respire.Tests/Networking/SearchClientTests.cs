@@ -1352,6 +1352,47 @@ public class SearchClientTests
     }
 
     [Test]
+    public async Task ZeroTimeoutIsSentToRemoveTheServerLimit()
+    {
+        await using var server = new FakeRespServer(1, FakeRespServer.PongReply)
+        {
+            ReplyOverride = (_, command) => command.StartsWith("FT.", StringComparison.Ordinal)
+                ? "-ERR stop after capture\r\n"u8.ToArray()
+                : null,
+        };
+#pragma warning disable RESP010 // This Search wire-format scenario owns its client and scripted RESP replies.
+        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp2));
+#pragma warning restore RESP010
+        var search = new RespireSearchClient(client);
+        var expression = RespireSearchExpression.FromRaw("hello");
+
+        await Assert.That(async () => await search.SearchAsync("idx", new RespireSearchQuery(expression,
+            new RespireSearchQueryOptions { TimeoutMilliseconds = 0 }))).Throws<RespireServerException>();
+        await Assert.That(LastArguments(server)).IsEquivalentTo(
+            ["FT.SEARCH", "idx", "hello", "TIMEOUT", "0"], CollectionOrdering.Matching);
+
+        await Assert.That(async () => await search.HybridSearchAsync("idx",
+            new(expression, "embedding", "ab"u8.ToArray(), 3) { TimeoutMilliseconds = 0 })).Throws<RespireServerException>();
+        var hybrid = server.ReceivedArguments.Single(static command => Encoding.UTF8.GetString(command[0]) == "FT.HYBRID")
+            .Select(Encoding.UTF8.GetString).ToArray();
+        await Assert.That(hybrid.TakeLast(2)).IsEquivalentTo(["TIMEOUT", "0"], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task SearchRejectsANegativeTimeoutBeforeSending()
+    {
+        await using var server = new FakeRespServer(1, FakeRespServer.PongReply);
+#pragma warning disable RESP010 // This Search validation scenario owns its client.
+        await using var client = await RespireClient.ConnectAsync(Options(server, RespireProtocol.Resp2));
+#pragma warning restore RESP010
+        var search = new RespireSearchClient(client);
+
+        await Assert.That(async () => await search.SearchAsync("idx", new RespireSearchQuery(RespireSearchExpression.FromRaw("hello"),
+            new RespireSearchQueryOptions { TimeoutMilliseconds = -1 }))).Throws<ArgumentOutOfRangeException>();
+        await Assert.That(server.ReceivedCommands.Any(static command => command.StartsWith("FT.", StringComparison.Ordinal))).IsFalse();
+    }
+
+    [Test]
     public async Task HybridSearchRejectsOutOfRangeSettingsBeforeSending()
     {
         var valid = new RespireHybridSearchQuery(RespireSearchExpression.FromRaw("title:foo"), "embedding", "ab"u8.ToArray(), 1, Limit: 0);
@@ -1362,7 +1403,7 @@ public class SearchClientTests
             valid with { Skip = -1 },
             valid with { RrfConstant = 0 },
             valid with { RrfWindow = 0 },
-            valid with { TimeoutMilliseconds = 0 },
+            valid with { TimeoutMilliseconds = -1 },
         ];
         await using var server = new FakeRespServer(1, FakeRespServer.PongReply);
 #pragma warning disable RESP010 // This Search validation scenario owns its client.

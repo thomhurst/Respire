@@ -4,9 +4,9 @@ internal static class ProbabilisticValueValidation
 {
     internal const int MaximumExpansion = 32768;
 
-    internal static void ThrowIfOutOfRange(int value, string parameterName, int maximum)
+    internal static void ThrowIfOutOfRange(int value, string parameterName, int minimum, int maximum)
     {
-        if (value <= 0 || value > maximum)
+        if (value < minimum || value > maximum)
         {
             throw new ArgumentOutOfRangeException(parameterName);
         }
@@ -24,7 +24,7 @@ internal static class ProbabilisticValueValidation
 /// <summary>Options accepted by BF.RESERVE.</summary>
 public sealed record RespireBloomReserveOptions
 {
-    /// <summary>Filter expansion factor.</summary>
+    /// <summary>Filter expansion factor, from 0 to 32768. With 0 the filter does not grow.</summary>
     public int? Expansion
     {
         get; init;
@@ -47,7 +47,7 @@ public sealed record RespireBloomReserveOptions
 
         if (Expansion is { } expansion)
         {
-            ProbabilisticValueValidation.ThrowIfOutOfRange(expansion, nameof(Expansion), ProbabilisticValueValidation.MaximumExpansion);
+            ProbabilisticValueValidation.ThrowIfOutOfRange(expansion, nameof(Expansion), 0, ProbabilisticValueValidation.MaximumExpansion);
             args.Add("EXPANSION");
             args.Add(expansion);
         }
@@ -76,7 +76,7 @@ public sealed record RespireBloomInsertOptions
         get; init;
     }
 
-    /// <summary>Expansion factor when creating a filter.</summary>
+    /// <summary>Expansion factor when creating a filter, from 0 to 32768. With 0 the filter does not grow.</summary>
     public int? Expansion
     {
         get; init;
@@ -139,7 +139,7 @@ public sealed record RespireBloomInsertOptions
 
         if (Expansion is { } expansion)
         {
-            ProbabilisticValueValidation.ThrowIfOutOfRange(expansion, nameof(Expansion), ProbabilisticValueValidation.MaximumExpansion);
+            ProbabilisticValueValidation.ThrowIfOutOfRange(expansion, nameof(Expansion), 0, ProbabilisticValueValidation.MaximumExpansion);
             args.Add("EXPANSION");
             args.Add(expansion);
         }
@@ -175,7 +175,7 @@ public sealed record RespireCuckooReserveOptions
         get; init;
     }
 
-    /// <summary>Filter expansion factor.</summary>
+    /// <summary>Filter expansion factor, from 0 to 32768. With 0 the filter does not grow.</summary>
     public int? Expansion
     {
         get; init;
@@ -184,19 +184,19 @@ public sealed record RespireCuckooReserveOptions
     internal RespireValue[] ToArguments()
     {
         var args = new List<RespireValue>();
-        Add("BUCKETSIZE", BucketSize, 255);
-        Add("MAXITERATIONS", MaximumIterations, 65535);
-        Add("EXPANSION", Expansion, ProbabilisticValueValidation.MaximumExpansion);
+        Add("BUCKETSIZE", BucketSize, 1, 255);
+        Add("MAXITERATIONS", MaximumIterations, 1, 65535);
+        Add("EXPANSION", Expansion, 0, ProbabilisticValueValidation.MaximumExpansion);
         return [.. args];
 
-        void Add(string name, int? value, int maximum)
+        void Add(string name, int? value, int minimum, int maximum)
         {
             if (value is not { } selected)
             {
                 return;
             }
 
-            ProbabilisticValueValidation.ThrowIfOutOfRange(selected, name, maximum);
+            ProbabilisticValueValidation.ThrowIfOutOfRange(selected, name, minimum, maximum);
             args.Add(name);
             args.Add(selected);
         }
@@ -270,7 +270,10 @@ public enum RespireCuckooInsertResult
 /// <summary>Options accepted by CMS.MERGE.</summary>
 public sealed record RespireCountMinMergeOptions
 {
-    /// <summary>Weights for each source sketch.</summary>
+    /// <summary>
+    /// Weights for each source sketch. A negative weight subtracts that sketch, and zero ignores it.
+    /// Redis rejects a merge that would make a count negative.
+    /// </summary>
     public IReadOnlyList<long>? Weights
     {
         get; init;
@@ -285,14 +288,6 @@ public sealed record RespireCountMinMergeOptions
             if (Weights.Count != sourceCount)
             {
                 throw new ArgumentException("Weights must match source count.", nameof(Weights));
-            }
-
-            foreach (var weight in Weights)
-            {
-                if (weight <= 0)
-                {
-                    throw new ArgumentOutOfRangeException(nameof(Weights));
-                }
             }
 
             args.Add("WEIGHTS");
@@ -318,7 +313,7 @@ public sealed record RespireTopKReserveOptions
         get; init;
     }
 
-    /// <summary>Counter decay factor. Redis default is 0.9.</summary>
+    /// <summary>Counter decay factor, greater than 0 and at most 1. Redis default is 0.9.</summary>
     public double? Decay
     {
         get; init;
@@ -345,7 +340,7 @@ public sealed record RespireTopKReserveOptions
             throw new ArgumentOutOfRangeException(nameof(Depth));
         }
 
-        if (!double.IsFinite(decay) || decay <= 0 || decay >= 1)
+        if (!double.IsFinite(decay) || decay <= 0 || decay > 1)
         {
             throw new ArgumentOutOfRangeException(nameof(Decay));
         }
@@ -357,7 +352,7 @@ public sealed record RespireTopKReserveOptions
 /// <summary>Options accepted by TDIGEST.CREATE and TDIGEST.MERGE.</summary>
 public sealed record RespireTDigestOptions
 {
-    /// <summary>Compression and accuracy tradeoff.</summary>
+    /// <summary>Compression and accuracy tradeoff, at least 1. Higher values use more memory.</summary>
     public int? Compression
     {
         get; init;
@@ -375,7 +370,7 @@ public sealed record RespireTDigestOptions
 
         if (Compression is { } compression)
         {
-            if (compression is < 1 or > 1000)
+            if (compression < 1)
             {
                 throw new ArgumentOutOfRangeException(nameof(Compression));
             }

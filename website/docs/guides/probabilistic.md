@@ -38,13 +38,16 @@ var percentiles = await probabilistic.TDigestQuantileAsync("latency:api", [0.5, 
 | --- | --- |
 | Bloom | Reserve, add, exists, multi-add, multi-exists, insert (capacity and error rate set independently), cardinality, info, incremental dump/load |
 | Cuckoo | Reserve, add/add-if-absent, insert/insert-if-absent, delete, exists, multi-exists, count, info, incremental dump/load |
-| Count-Min | Initialize by dimensions or probability, batched increment and query, info, merge with positive integer weights |
+| Count-Min | Initialize by dimensions or probability, batched increment and query, info, merge with integer weights |
 | Top-K | Reserve options, add, weighted increment, query, count, list (optionally with counts), info |
 | t-digest | Create/reset, merge options, add, min/max, quantile, CDF, rank/reverse rank, by-rank/by-reverse-rank, trimmed mean, info |
 
 - `BloomInsertAsync` and `BloomMultiAddAsync` throw `RespireBloomBatchException` when Redis returns an error for an individual item. Earlier writes can already have taken effect. `ItemResults` lists the replies in input order. `true` means inserted, `false` means the filter reported the item as already present, and `null` means Redis rejected that item. `ItemErrors` gives the Redis error text by zero-based input index. `SkippedCount` counts the inputs at the end of the batch that Redis did not process.
 - Cuckoo insert and insert-if-absent return a `RespireCuckooInsertResult` per item (`Inserted`, `AlreadyExists` or `FilterFull`), so a full filter is not reported as success.
+- Bloom and Cuckoo `Expansion` accepts 0 to 32768. With `Expansion = 0`, the filter does not grow when it is full.
 - Count-Min and Top-K increment batches accept zero deltas. Each zero delta is sent to Redis with its item.
+- `CountMinIncrementAsync` accepts negative deltas, which lower an estimate. They need Redis 8.12 or later; earlier versions reject them. A delta that would take an estimate below zero throws `RespireServerException`, but Redis can already have applied the other deltas in the batch.
+- Count-Min merge weights can be zero, which ignores that source, or negative, which subtracts it. Redis rejects a merge that would make a count negative.
 - `TopKIncrementAsync` accepts deltas from 0 to 100,000. A delta outside this range rejects the whole batch before sending it to Redis. Top-K add and increment return evicted items as nullable byte arrays, preserving binary items.
 - t-digest CDF, rank, and reverse-rank queries accept `double.NegativeInfinity` and `double.PositiveInfinity` as probes for the distribution bounds. Observations added to a t-digest must be finite.
 - Keys receive the `WithKeyPrefix` prefix. Multi-key merges route by destination and source keys and enforce Cluster slot rules.
