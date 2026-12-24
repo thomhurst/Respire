@@ -45,6 +45,8 @@ public class ServerClusterInspectionParserTests
         await Assert.That(nodes[0].Address).IsEqualTo("::1:6380@16380,host.example");
         await Assert.That(nodes[0].PrimaryId).IsNull();
         await Assert.That(nodes[0].Flags).Contains("new-flag");
+        await Assert.That(nodes[0].PingSentMilliseconds).IsEqualTo(10);
+        await Assert.That(nodes[0].PongReceivedMilliseconds).IsEqualTo(20);
         await Assert.That(nodes[0].Slots).IsEquivalentTo([new RespireClusterSlotRange(0, 4), new RespireClusterSlotRange(8, 8)]);
         await Assert.That(nodes[0].Transitions).IsEquivalentTo([
             new RespireClusterSlotTransition(9, "migrating", "peer-a"), new RespireClusterSlotTransition(10, "importing", "peer-b")]);

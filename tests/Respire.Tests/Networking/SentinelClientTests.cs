@@ -3,6 +3,7 @@ using System.Text;
 using Respire.Internal;
 using Respire.Protocol;
 using TUnit.Assertions;
+using TUnit.Assertions.Enums;
 using TUnit.Assertions.Extensions;
 using TUnit.Core;
 
@@ -228,7 +229,84 @@ public class SentinelClientTests
     }
 
     [Test]
-    public async Task ParsesReplicaStatesCachedInfoAndPendingScripts()
+    public async Task DownStateReportsAFailedPrimaryAndItsElectionLeader()
+    {
+        using var reply = new RespireResult(RespValue.Array(
+            RespValue.Integer(1), RespValue.BulkString("leader-run-id"), RespValue.Integer(7)));
+        var state = SentinelReply.DownState(reply);
+        await Assert.That(state.IsDown).IsTrue();
+        await Assert.That(state.LeaderId).IsEqualTo("leader-run-id");
+        await Assert.That(state.LeaderEpoch).IsEqualTo(7);
+    }
+
+    [Test]
+    public async Task PeerReportsItsIdentityAndEndpoint()
+    {
+        using var reply = new RespireResult(RespValue.Array(RespValue.Array(
+            RespValue.BulkString("name"), RespValue.BulkString("peer-name"),
+            RespValue.BulkString("ip"), RespValue.BulkString("127.0.0.2"),
+            RespValue.BulkString("port"), RespValue.BulkString("26380"),
+            RespValue.BulkString("runid"), RespValue.BulkString("peer-run-id"),
+            RespValue.BulkString("flags"), RespValue.BulkString("sentinel,s_down"),
+            RespValue.BulkString("voted-leader"), RespValue.BulkString("?"))));
+        var peer = SentinelReply.Peers(reply).Single();
+        await Assert.That(peer.Name).IsEqualTo("peer-name");
+        await Assert.That(peer.Endpoint).IsEqualTo(new RespireEndpoint("127.0.0.2", 26380));
+        await Assert.That(peer.Flags).IsEqualTo("sentinel,s_down");
+        await Assert.That(peer.RunId).IsEqualTo("peer-run-id");
+        await Assert.That(peer.Attributes["voted-leader"]).IsEqualTo("?");
+    }
+
+    [Test]
+    public async Task InfoCacheNamesThePrimaryOfEveryEntry()
+    {
+        using var reply = new RespireResult(RespValue.Array(
+            RespValue.BulkString("first"), RespValue.Array(
+                RespValue.Array(RespValue.Integer(11), RespValue.BulkString("first primary")),
+                RespValue.Array(RespValue.Integer(12), RespValue.BulkString("first replica"))),
+            RespValue.BulkString("second"), RespValue.Array(
+                RespValue.Array(RespValue.Integer(21), RespValue.BulkString("second primary")))));
+        var entries = SentinelReply.InfoCache(reply);
+        await Assert.That(entries).IsEquivalentTo([
+            new RespireSentinelInfo("first", 11, "first primary"),
+            new RespireSentinelInfo("first", 12, "first replica"),
+            new RespireSentinelInfo("second", 21, "second primary")], CollectionOrdering.Matching);
+    }
+
+    [Test]
+    public async Task PendingScriptsReportRunTimeWhenRunningAndDelayWhenScheduled()
+    {
+        using var reply = new RespireResult(RespValue.Array(
+            RespValue.Array(
+                RespValue.BulkString("argv"), RespValue.Array(RespValue.BulkString("/notify"), RespValue.BulkString("+sdown")),
+                RespValue.BulkString("flags"), RespValue.BulkString("running"),
+                RespValue.BulkString("pid"), RespValue.BulkString("4321"),
+                RespValue.BulkString("run-time"), RespValue.BulkString("250"),
+                RespValue.BulkString("retry-num"), RespValue.BulkString("3")),
+            RespValue.Array(
+                RespValue.BulkString("argv"), RespValue.Array(RespValue.BulkString("/reconfigure"), RespValue.BulkString("main")),
+                RespValue.BulkString("flags"), RespValue.BulkString("scheduled"),
+                RespValue.BulkString("pid"), RespValue.BulkString("0"),
+                RespValue.BulkString("run-delay"), RespValue.BulkString("50"),
+                RespValue.BulkString("retry-num"), RespValue.BulkString("2"))));
+        var scripts = SentinelReply.Scripts(reply);
+        await Assert.That(scripts.Length).IsEqualTo(2);
+
+        await Assert.That(scripts[0].Arguments).IsEquivalentTo(["/notify", "+sdown"], CollectionOrdering.Matching);
+        await Assert.That(scripts[0].Flags).IsEqualTo("running");
+        await Assert.That(scripts[0].ProcessId).IsEqualTo(4321);
+        await Assert.That(scripts[0].TimeMilliseconds).IsEqualTo(250);
+        await Assert.That(scripts[0].RetryCount).IsEqualTo(3);
+
+        await Assert.That(scripts[1].Arguments).IsEquivalentTo(["/reconfigure", "main"], CollectionOrdering.Matching);
+        await Assert.That(scripts[1].Flags).IsEqualTo("scheduled");
+        await Assert.That(scripts[1].ProcessId).IsEqualTo(0);
+        await Assert.That(scripts[1].TimeMilliseconds).IsEqualTo(50);
+        await Assert.That(scripts[1].RetryCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task ParsesReplicaStatesAndMissingCachedInfo()
     {
         using var replica = new RespireResult(RespValue.Array(RespValue.Array(
             RespValue.BulkString("name"), RespValue.BulkString("replica"),
@@ -248,15 +326,6 @@ public class SentinelClientTests
         var cached = SentinelReply.InfoCache(cache);
         await Assert.That(cached[0].AgeMilliseconds).IsEqualTo(123);
         await Assert.That(cached[1].Info).IsNull();
-        using var scripts = new RespireResult(RespValue.Array(RespValue.Array(
-            RespValue.BulkString("argv"), RespValue.Array(RespValue.BulkString("/script"), RespValue.BulkString("argument")),
-            RespValue.BulkString("flags"), RespValue.BulkString("scheduled"),
-            RespValue.BulkString("pid"), RespValue.BulkString("0"),
-            RespValue.BulkString("run-delay"), RespValue.BulkString("50"),
-            RespValue.BulkString("retry-num"), RespValue.BulkString("2"))));
-        var script = SentinelReply.Scripts(scripts)[0];
-        await Assert.That(script.Arguments).IsEquivalentTo(["/script", "argument"]);
-        await Assert.That(script.TimeMilliseconds).IsEqualTo(50);
     }
 
     [Test]
