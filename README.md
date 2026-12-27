@@ -54,8 +54,8 @@ await using var redis = await RespireClient.ConnectAsync(new RespireOptions
 
 **What it does for performance:** in our benchmarks against a local Redis container, a `GET`
 served from the cache took **<!-- benchmark:cache-get-hit -->89 ns<!-- /benchmark -->** with no allocation. The same
-read from Redis took <!-- benchmark:cache-get-server -->25.3 μs<!-- /benchmark -->, so a cache hit was roughly
-<!-- benchmark:cache-get-speedup -->280<!-- /benchmark --> times faster. Over a real network the gap only gets bigger, and
+read from Redis took <!-- benchmark:cache-get-server -->17.9 μs<!-- /benchmark -->, so a cache hit was roughly
+<!-- benchmark:cache-get-speedup -->200<!-- /benchmark --> times faster. Over a real network the gap only gets bigger, and
 every hit is one less request for your Redis server to handle.
 
 A few things worth knowing:
