@@ -34,7 +34,7 @@
     <PackageReference Include="Respire.StackExchangeCompat" Version="$(RespirePackageVersion)" />
     <PackageReference Include="Respire.Streaming" Version="$(RespirePackageVersion)" />
     <PackageReference Include="Respire.Streaming.Dashboard" Version="$(RespirePackageVersion)" />
-    <PackageReference Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.10.0" />
+    <PackageReference Include="ZiggyCreatures.FusionCache.Serialization.SystemTextJson" Version="2.11.0" />
     <PackageReference Include="Respire.DependencyInjection" Version="$(RespirePackageVersion)" />
     <PackageReference Include="Respire.DataProtection" Version="$(RespirePackageVersion)" />
     <PackageReference Include="Respire.HealthChecks" Version="$(RespirePackageVersion)" />
